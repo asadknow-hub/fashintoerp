@@ -1,7 +1,7 @@
 "use client";
 
 import { Check, Pencil, X } from "lucide-react";
-import Link from "next/link";
+import { IntentLink as Link } from "@/components/intent-link";
 import { useRef, useState, useTransition } from "react";
 import { linkReceiptLine } from "./actions";
 

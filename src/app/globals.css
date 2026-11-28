@@ -87,3 +87,13 @@ body {
     font-size: 16px !important;
   }
 }
+
+/* The thin line under the top bar while a page is on its way. */
+@keyframes nav-slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(400%);
+  }
+}

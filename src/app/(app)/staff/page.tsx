@@ -1,5 +1,5 @@
 import { asc } from "drizzle-orm";
-import Link from "next/link";
+import { IntentLink as Link } from "@/components/intent-link";
 import { Badge, PageHeader, roleLabel } from "@/components/ui";
 import { db } from "@/db";
 import { users } from "@/db/schema";
@@ -7,8 +7,12 @@ import { requireOwner } from "@/lib/auth";
 import { formatDate } from "@/lib/format";
 import { canManage } from "@/lib/roles";
 import { getPrefs } from "@/lib/settings";
+import { Fresh } from "@/components/fresh";
+import { builtAt, heldPage } from "@/lib/page-life";
 
 export default async function StaffPage() {
+  "use cache: private";
+  heldPage();
   const me = await requireOwner();
   const { timezone } = await getPrefs();
   const staff = await db
@@ -25,6 +29,7 @@ export default async function StaffPage() {
 
   return (
     <>
+      <Fresh at={builtAt()} />
       <PageHeader
         title="Staff"
         subtitle="Everyone who can sign in to this system."

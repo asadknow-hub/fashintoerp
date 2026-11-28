@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { IntentLink as Link, NAV_STARTED } from "@/components/intent-link";
 import { useRouter } from "next/navigation";
 import { useEffect, useSyncExternalStore } from "react";
 
@@ -35,6 +35,7 @@ export function lastOrdersList() {
 // Goes back to that list, and to the same spot on it.
 export function returnToOrders(router: ReturnType<typeof useRouter>) {
   write(RETURN, "1");
+  window.dispatchEvent(new Event(NAV_STARTED));
   router.push(lastOrdersList(), { scroll: false });
 }
 

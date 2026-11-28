@@ -1,6 +1,6 @@
 import { and, asc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import { ArrowLeft } from "lucide-react";
-import Link from "next/link";
+import { IntentLink as Link } from "@/components/intent-link";
 import { notFound } from "next/navigation";
 import { Badge } from "@/components/ui";
 import { db } from "@/db";
@@ -28,6 +28,8 @@ import {
 import { getPrefs } from "@/lib/settings";
 import { ReceiptControls } from "../receipt-controls";
 import { type SettleRow, SettleTable, type Tone } from "../settle-table";
+import { Fresh } from "@/components/fresh";
+import { builtAt, heldPage } from "@/lib/page-life";
 
 const toneOf: Record<Verdict, Tone> = {
   match: "green",
@@ -50,6 +52,8 @@ const dayText = (day: string | null) =>
 // Before it is accepted the comparison is worked out afresh each time the
 // page is opened; afterwards each line shows what it was found to be.
 export default async function ReceiptPage({ params }: PageProps<"/accounts/receipts/[id]">) {
+  "use cache: private";
+  heldPage();
   const [, { id }, { currency, timezone }] = await Promise.all([requireOwner(), params, getPrefs()]);
   if (!isUuid(id)) notFound();
   const [receipt] = await db
@@ -188,6 +192,7 @@ export default async function ReceiptPage({ params }: PageProps<"/accounts/recei
   const fact = "flex flex-col rounded-lg bg-white px-3 py-2";
   return (
     <div className="space-y-4" data-receipt>
+      <Fresh at={builtAt()} />
       <div>
         <Link
           href="/accounts/receipts"

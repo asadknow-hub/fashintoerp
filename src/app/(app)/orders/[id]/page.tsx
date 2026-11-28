@@ -13,7 +13,7 @@ import {
   UserRound,
   Wallet,
 } from "lucide-react";
-import Link from "next/link";
+import { IntentLink as Link } from "@/components/intent-link";
 import { notFound } from "next/navigation";
 import { ActionForm } from "@/components/action-form";
 import { ExchangeInfo, OrderBadge } from "@/components/ui";
@@ -46,6 +46,8 @@ import {
   RefundSent,
 } from "./order-parts";
 import { CorrectJourney } from "./correct-journey";
+import { Fresh } from "@/components/fresh";
+import { builtAt, heldPage } from "@/lib/page-life";
 
 // Everything about the lines of an order that this page shows.
 function itemsOf(orderId: string) {
@@ -89,6 +91,8 @@ const dayIn = (date: Date, timezone: string) =>
   }).format(date);
 
 export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
+  "use cache: private";
+  heldPage();
   const user = await requireUser();
   const { id } = await params;
   if (!isUuid(id)) notFound();
@@ -407,6 +411,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
 
   return (
     <div className="space-y-4" data-order-page>
+      <Fresh at={builtAt()} />
       {/* ---------- Title ---------- */}
       <div className="flex items-start gap-3">
         <BackToOrders

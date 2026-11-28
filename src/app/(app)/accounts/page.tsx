@@ -1,5 +1,5 @@
 import { asc, eq, sql } from "drizzle-orm";
-import Link from "next/link";
+import { IntentLink as Link } from "@/components/intent-link";
 import { Empty, PageHeader, pageNumber, Pager } from "@/components/ui";
 import { db } from "@/db";
 import { users } from "@/db/schema";
@@ -8,6 +8,8 @@ import { formatMoney, likeTerm } from "@/lib/format";
 import { dayWithin, namedPeriods, type PeriodKey, periodRange } from "@/lib/order-amount";
 import { getPrefs } from "@/lib/settings";
 import { type Line, TransactionButton } from "./transaction-form";
+import { Fresh } from "@/components/fresh";
+import { builtAt, heldPage } from "@/lib/page-life";
 
 const PAGE_SIZE = 50;
 
@@ -44,6 +46,8 @@ const dayText = (day: string) =>
 // comes from the purchase batches by itself.
 // Only Owners and the System Admin can see it.
 export default async function AccountsPage({ searchParams }: PageProps<"/accounts">) {
+  "use cache: private";
+  heldPage();
   const [me, params, { currency, timezone }] = await Promise.all([
     requireOwner(),
     searchParams,
@@ -143,6 +147,7 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
 
   return (
     <>
+      <Fresh at={builtAt()} />
       <div className="flex flex-wrap items-start justify-between gap-x-3">
         <PageHeader
           title="Accounts"

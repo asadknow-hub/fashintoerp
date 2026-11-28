@@ -15,10 +15,14 @@ import { isUuid, orderName, sortSizes } from "@/lib/format";
 import { nextRefNumber } from "@/lib/order-ref";
 import { getPrefs } from "@/lib/settings";
 import { OrderForm, type OrderProduct } from "./order-form";
+import { Fresh } from "@/components/fresh";
+import { builtAt, heldPage } from "@/lib/page-life";
 
 export default async function NewOrderPage({
   searchParams,
 }: PageProps<"/orders/new">) {
+  "use cache: private";
+  heldPage();
   const [user, params, { currency, timezone }, rows] = await Promise.all([
     requireUser(),
     searchParams,
@@ -146,6 +150,7 @@ export default async function NewOrderPage({
 
   return (
     <FreshOnVisit>
+      <Fresh at={builtAt()} />
       <OrderForm
         // An exchange is its own screen: leaving it for a normal order (or
         // the other way round) starts clean.

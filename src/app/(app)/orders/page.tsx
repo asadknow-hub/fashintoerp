@@ -1,6 +1,6 @@
 import { and, asc, count, desc, eq, exists, ilike, inArray, or, type SQL, sql } from "drizzle-orm";
 import { ArrowDown, ArrowUp, ArrowUpDown, Columns3, List } from "lucide-react";
-import Link from "next/link";
+import { IntentLink as Link } from "@/components/intent-link";
 import { redirect } from "next/navigation";
 import { ClickableRow } from "@/components/clickable-row";
 import { CopyButton } from "@/components/copy-button";
@@ -37,6 +37,8 @@ import { RememberList } from "./list-place";
 import { OrderActions, type OrderCard } from "./order-actions";
 import { OrderBoard } from "./order-board";
 import { OrderSearch } from "./order-search";
+import { Fresh } from "@/components/fresh";
+import { builtAt, heldPage } from "@/lib/page-life";
 
 type Status = (typeof orders.status.enumValues)[number];
 
@@ -102,6 +104,8 @@ type SortKey = keyof typeof sorts;
 export default async function OrdersPage({
   searchParams,
 }: PageProps<"/orders">) {
+  "use cache: private";
+  heldPage();
   await requireUser();
   const params = await searchParams;
   const q = typeof params.q === "string" ? params.q.trim().slice(0, 80) : "";
@@ -418,6 +422,7 @@ export default async function OrdersPage({
 
   return (
     <>
+      <Fresh at={builtAt()} />
       <RememberList href={here.size ? `/orders?${here}` : "/orders"} />
       <PageHeader
         title={board ? "Order Board" : filter.key === "returned" ? "Order Returns" : "Orders"}

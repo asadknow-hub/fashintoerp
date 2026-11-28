@@ -1,11 +1,13 @@
 import { and, count, desc, eq, exists, ilike, or, sql } from "drizzle-orm";
-import Link from "next/link";
+import { IntentLink as Link } from "@/components/intent-link";
 import { Badge, Empty, PageHeader, pageNumber, Pager } from "@/components/ui";
 import { db } from "@/db";
 import { productMedia, products, variants } from "@/db/schema";
 import { requireUser } from "@/lib/auth";
 import { formatMoney, likeTerm } from "@/lib/format";
 import { getPrefs } from "@/lib/settings";
+import { Fresh } from "@/components/fresh";
+import { builtAt, heldPage } from "@/lib/page-life";
 
 const PAGE_SIZE = 48;
 
@@ -26,6 +28,8 @@ export async function ProductList({
   params: Params;
   layout: "gallery" | "table";
 }) {
+  "use cache: private";
+  heldPage();
   const user = await requireUser();
   // What the stock cost, and adding products, are for Owners and the System Admin.
   const manager = user.role !== "staff";
@@ -138,6 +142,7 @@ export async function ProductList({
 
   return (
     <>
+      <Fresh at={builtAt()} />
       <PageHeader
         title={layout === "table" ? "Inventory" : "Products"}
         subtitle={

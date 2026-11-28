@@ -13,9 +13,10 @@ import {
   Users,
   Wallet,
 } from "lucide-react";
-import Link from "next/link";
+import { IntentLink as Link } from "@/components/intent-link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useState } from "react";
+import { NavProgress } from "./nav-progress";
 import { BackToOrders } from "@/app/(app)/orders/list-place";
 
 // `manager` marks what only Owners and the System Admin get: the money of
@@ -68,6 +69,10 @@ const menu: Entry[] = [
   { label: "Activity Log", href: "/activity", icon: History, manager: true },
   { label: "Settings", href: "/settings", icon: Settings },
 ];
+
+// The pages everyone goes to all day are fetched ahead of time, so they
+// open at once; every other page is fetched when the mouse reaches its link.
+const eager = new Set(["/", "/orders", "/orders/new"]);
 
 // Where a page sits in the menu: its section, the menu line that is lit up,
 // and (for pages that are not in the menu) what to call it in the top bar.
@@ -154,6 +159,7 @@ export function Nav({ manager }: { manager: boolean }) {
             <Link
               key={entry.label}
               href={entry.href}
+              eager={eager.has(entry.href)}
               aria-current={inside && !here.page ? "page" : undefined}
               className={row + (inside ? lit : idle)}
             >
@@ -168,6 +174,7 @@ export function Nav({ manager }: { manager: boolean }) {
             <div className={"flex items-center rounded-lg " + (inside ? "text-brand" : idle)}>
               <Link
                 href={entry.href}
+                eager={eager.has(entry.href)}
                 className="flex min-w-0 flex-1 items-center gap-2.5 py-2 pl-3 text-sm font-semibold"
               >
                 <entry.icon className="size-[18px] shrink-0" strokeWidth={1.9} />
@@ -195,6 +202,7 @@ export function Nav({ manager }: { manager: boolean }) {
                     <Link
                       key={item.label}
                       href={item.href}
+                      eager={eager.has(item.href)}
                       aria-current={active && !here.page ? "page" : undefined}
                       className={
                         "rounded-lg px-3 py-1.5 text-[13px] whitespace-nowrap transition " +
@@ -222,6 +230,7 @@ export function Crumbs() {
   if (!here.section) return null;
   return (
     <p data-crumbs className="flex min-w-0 items-center gap-2 text-sm whitespace-nowrap">
+      <NavProgress />
       {last ? (
         <>
           {here.section === "Orders" && here.page ? (

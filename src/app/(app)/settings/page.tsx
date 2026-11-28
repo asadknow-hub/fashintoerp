@@ -1,5 +1,5 @@
 import { asc, eq, sql } from "drizzle-orm";
-import Link from "next/link";
+import { IntentLink as Link } from "@/components/intent-link";
 import { ActionForm } from "@/components/action-form";
 import { Field, PageHeader } from "@/components/ui";
 import { db } from "@/db";
@@ -9,8 +9,12 @@ import { CURRENCY, formatDateTime } from "@/lib/format";
 import { getSettings } from "@/lib/settings";
 import { changePassword, createRecoveryCode, updateBusiness } from "./actions";
 import { Companies } from "./companies";
+import { Fresh } from "@/components/fresh";
+import { builtAt, heldPage } from "@/lib/page-life";
 
 export default async function SettingsPage() {
+  "use cache: private";
+  heldPage();
   const user = await requireUser();
   const owner = user.role !== "staff";
   const [business, companies, [me]] = await Promise.all([
@@ -33,6 +37,7 @@ export default async function SettingsPage() {
 
   return (
     <>
+      <Fresh at={builtAt()} />
       <PageHeader title="Settings" />
       {owner && (
         <div className="mb-3 flex flex-wrap gap-2" data-settings-links>

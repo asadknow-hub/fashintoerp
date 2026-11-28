@@ -2,7 +2,7 @@
 
 import { confirmBox } from "@/components/ask";
 import { BadgeCheck, FileUp, RefreshCw, Trash2 } from "lucide-react";
-import Link from "next/link";
+import { IntentLink as Link } from "@/components/intent-link";
 import { useRouter } from "next/navigation";
 import { useRef, useState, useTransition } from "react";
 import { acceptReceipt, deleteReceipt, recheckReceipt, setReceiptPaid } from "./actions";
@@ -36,7 +36,11 @@ export function UploadStatement({ companies }: { companies: { id: string; name: 
           if (response.ok && answer.id) {
             const id = answer.id;
             if (file.current) file.current.value = "";
-            startMove(() => router.push(`/accounts/receipts/${id}`));
+            startMove(() => {
+              // The list of statements the browser holds is out of date now.
+              router.refresh();
+              router.push(`/accounts/receipts/${id}`);
+            });
           } else {
             setError({ text: answer.error ?? "The file could not be read.", id: answer.id });
           }

@@ -1,7 +1,7 @@
 "use client";
 
 import { GripVertical, ListChecks } from "lucide-react";
-import Link from "next/link";
+import { IntentLink as Link } from "@/components/intent-link";
 import { useState } from "react";
 import { ExchangeInfo } from "@/components/ui";
 import { type Company, type OrderCard, type Stage, StepsModal } from "./order-actions";

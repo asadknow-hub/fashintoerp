@@ -1,5 +1,5 @@
 import { count, desc, eq, ilike, or, sql } from "drizzle-orm";
-import Link from "next/link";
+import { IntentLink as Link } from "@/components/intent-link";
 import { Empty, PageHeader, pageNumber, Pager } from "@/components/ui";
 import { db } from "@/db";
 import { customers, orders } from "@/db/schema";
@@ -7,12 +7,16 @@ import { requireUser } from "@/lib/auth";
 import { formatDate, formatMoney, likeTerm, phoneTerms } from "@/lib/format";
 import { countsAsSale, orderAmount } from "@/lib/order-amount";
 import { getPrefs } from "@/lib/settings";
+import { Fresh } from "@/components/fresh";
+import { builtAt, heldPage } from "@/lib/page-life";
 
 const PAGE_SIZE = 50;
 
 export default async function CustomersPage({
   searchParams,
 }: PageProps<"/customers">) {
+  "use cache: private";
+  heldPage();
   await requireUser();
   const params = await searchParams;
   const q = typeof params.q === "string" ? params.q.trim().slice(0, 80) : "";
@@ -59,6 +63,7 @@ export default async function CustomersPage({
 
   return (
     <>
+      <Fresh at={builtAt()} />
       <PageHeader
         title="Customers"
         subtitle="Added automatically when you create an order."

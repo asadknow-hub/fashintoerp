@@ -1,7 +1,7 @@
 "use server";
 
 import { and, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
-import { refresh } from "next/cache";
+import { pagesChanged } from "@/lib/changed";
 import type { ActionState } from "@/components/action-form";
 import { db, type Tx } from "@/db";
 import {
@@ -285,7 +285,7 @@ export async function acceptReceipt(receiptId: string): Promise<ActionState> {
         `${result.marked} marked, ${result.corrected} taken at their figure, ${result.toCheck} left to check`,
     });
   }
-  refresh();
+  pagesChanged();
   return { ok: "Statement accepted." };
 }
 
@@ -391,7 +391,7 @@ export async function linkReceiptLine(lineId: string, refTyped: string): Promise
       summary: result.what,
     });
   }
-  refresh();
+  pagesChanged();
   return { ok: "Saved." };
 }
 
@@ -476,7 +476,7 @@ export async function recheckReceipt(receiptId: string): Promise<ActionState> {
     if (err instanceof Refused) return { error: err.message };
     throw err;
   }
-  refresh();
+  pagesChanged();
   return { ok: said };
 }
 
@@ -504,7 +504,7 @@ export async function setReceiptPaid(receiptId: string, paid: boolean): Promise<
         ? `Marked ${formatMoney(receipt.total)} as received from the delivery company`
         : "Marked the money as not received yet",
   });
-  refresh();
+  pagesChanged();
   return { ok: "Saved." };
 }
 
@@ -535,6 +535,6 @@ export async function deleteReceipt(receiptId: string): Promise<ActionState> {
       summary: `Deleted the ${company?.name ?? "delivery"} statement${gone.accepted ? " (it had been accepted: its orders count as owed again)" : ""}`,
     });
   }
-  refresh();
+  pagesChanged();
   return { go: "/accounts/receipts" };
 }

@@ -1,11 +1,13 @@
 import { and, count, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
-import Link from "next/link";
+import { IntentLink as Link } from "@/components/intent-link";
 import { Empty, PageHeader, pageNumber, Pager } from "@/components/ui";
 import { db } from "@/db";
 import { auditLog, errorLog, orders } from "@/db/schema";
 import { requireOwner } from "@/lib/auth";
 import { formatDateTime, likeTerm } from "@/lib/format";
 import { getPrefs } from "@/lib/settings";
+import { Fresh } from "@/components/fresh";
+import { builtAt, heldPage } from "@/lib/page-life";
 
 const PAGE_SIZE = 100;
 
@@ -23,6 +25,8 @@ const areas = [
 // Who did what, and when: every change made in the system, newest first.
 // Only Owners and the System Admin can see it.
 export default async function ActivityPage({ searchParams }: PageProps<"/activity">) {
+  "use cache: private";
+  heldPage();
   const [me, params, { timezone }] = await Promise.all([requireOwner(), searchParams, getPrefs()]);
   const one = (key: string) => (typeof params[key] === "string" ? (params[key] as string).trim() : "");
   const area = areas.some((option) => option.key === one("area")) ? one("area") : "";
@@ -92,6 +96,7 @@ export default async function ActivityPage({ searchParams }: PageProps<"/activit
 
   return (
     <>
+      <Fresh at={builtAt()} />
       <PageHeader
         title="Activity Log"
         subtitle="Who did what, and when. Every change is recorded here and can't be edited."

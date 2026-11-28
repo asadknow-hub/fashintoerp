@@ -9,7 +9,7 @@ import {
   Undo2,
   Wallet,
 } from "lucide-react";
-import Link from "next/link";
+import { IntentLink as Link } from "@/components/intent-link";
 import { Block, PageHeader } from "@/components/ui";
 import { db } from "@/db";
 import {
@@ -31,6 +31,8 @@ import {
   periodStart,
 } from "@/lib/order-amount";
 import { getPrefs } from "@/lib/settings";
+import { Fresh } from "@/components/fresh";
+import { builtAt, heldPage } from "@/lib/page-life";
 
 const periods = [
   { key: "7", label: "Last 7 days", days: 7 },
@@ -42,6 +44,8 @@ const periods = [
 // The business in numbers: what sold, what it brought in, and what the stock
 // on the shelf is worth.
 export default async function ReportsPage({ searchParams }: PageProps<"/reports">) {
+  "use cache: private";
+  heldPage();
   const [, params, { currency, timezone }] = await Promise.all([
     // The money of the business is for Owners and the System Admin.
     requireOwner(),
@@ -229,6 +233,7 @@ export default async function ReportsPage({ searchParams }: PageProps<"/reports"
 
   return (
     <>
+      <Fresh at={builtAt()} />
       <PageHeader title="Reports" subtitle="Your business in numbers." />
 
       <div className="mb-3 flex flex-wrap gap-1" aria-label="Period">

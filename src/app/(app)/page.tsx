@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, inArray, lte, sql } from "drizzle-orm";
 import { Package, TrendingUp, TriangleAlert, Truck } from "lucide-react";
-import Link from "next/link";
+import { IntentLink as Link } from "@/components/intent-link";
 import {
   Badge,
   Block,
@@ -21,8 +21,12 @@ import { requireUser } from "@/lib/auth";
 import { formatDate, formatMoney, orderName, variantLabel } from "@/lib/format";
 import { countsAsSale, orderAmount, periodStart } from "@/lib/order-amount";
 import { getPrefs } from "@/lib/settings";
+import { Fresh } from "@/components/fresh";
+import { builtAt, heldPage } from "@/lib/page-life";
 
 export default async function DashboardPage() {
+  "use cache: private";
+  heldPage();
   const [user, { currency, timezone }] = await Promise.all([requireUser(), getPrefs()]);
 
   const [[sales], [toShip], [onHand], lowStock, recentOrders, [care]] = await Promise.all([
@@ -157,6 +161,7 @@ export default async function DashboardPage() {
 
   return (
     <>
+      <Fresh at={builtAt()} />
       <PageHeader title={`Hello, ${user.name.split(" ")[0]}`} subtitle="Today at a glance." />
 
       {reminders.length > 0 && (

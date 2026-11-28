@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import Link from "next/link";
+import { IntentLink as Link } from "@/components/intent-link";
 import { PageHeader } from "@/components/ui";
 import { db } from "@/db";
 import { orders } from "@/db/schema";
@@ -13,6 +13,8 @@ import {
   periodRange,
 } from "@/lib/order-amount";
 import { getPrefs } from "@/lib/settings";
+import { Fresh } from "@/components/fresh";
+import { builtAt, heldPage } from "@/lib/page-life";
 
 // Profit and loss for a period, top to bottom:
 //
@@ -28,6 +30,8 @@ import { getPrefs } from "@/lib/settings";
 // piece, as cost of goods when it is sold. Every amount is counted on the
 // day it happened. Only Owners and the System Admin can see it.
 export default async function ProfitAndLossPage({ searchParams }: PageProps<"/accounts/pnl">) {
+  "use cache: private";
+  heldPage();
   const [, params, { currency, timezone }] = await Promise.all([
     requireOwner(),
     searchParams,
@@ -128,6 +132,7 @@ export default async function ProfitAndLossPage({ searchParams }: PageProps<"/ac
 
   return (
     <>
+      <Fresh at={builtAt()} />
       <PageHeader
         title="P&L"
         subtitle="Profit and loss: what came in, what it cost, and what is left."

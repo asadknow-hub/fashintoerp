@@ -1,6 +1,6 @@
 import { and, eq, inArray, lte, sql } from "drizzle-orm";
 import { Bell, Box, ChevronDown, Settings, Truck, TriangleAlert, UserCog } from "lucide-react";
-import Link from "next/link";
+import { IntentLink as Link } from "@/components/intent-link";
 import { Suspense } from "react";
 import { SignOut } from "@/components/sign-out";
 import { Menu } from "@/components/menu";

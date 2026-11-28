@@ -9,7 +9,7 @@ import {
   PackageCheck,
   ShoppingCart,
 } from "lucide-react";
-import Link from "next/link";
+import { IntentLink as Link } from "@/components/intent-link";
 import { notFound } from "next/navigation";
 import { ActionForm } from "@/components/action-form";
 import { Block, Field } from "@/components/ui";
@@ -35,6 +35,8 @@ import { addVariants, updateVariants } from "../actions";
 import { ProductTop } from "./product-top";
 import { PurchaseBatches } from "./purchase-batches";
 import { StockGrid } from "./stock-grid";
+import { Fresh } from "@/components/fresh";
+import { builtAt, heldPage } from "@/lib/page-life";
 
 // How each kind of stock change reads in "Recent Stock Activity".
 const reasonLabel = {
@@ -48,6 +50,8 @@ const reasonLabel = {
 } as const;
 
 export default async function ProductPage({ params }: PageProps<"/inventory/[id]">) {
+  "use cache: private";
+  heldPage();
   const user = await requireUser();
   // Owners and the System Admin change products and see what stock cost.
   // Staff see the product and its stock, and can count the shelf.
@@ -253,6 +257,7 @@ export default async function ProductPage({ params }: PageProps<"/inventory/[id]
 
   return (
     <div className="space-y-3">
+      <Fresh at={builtAt()} />
       <ProductTop
         product={{
           id: product.id,

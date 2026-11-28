@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import Link from "next/link";
+import { IntentLink as Link } from "@/components/intent-link";
 import { notFound } from "next/navigation";
 import { ActionForm } from "@/components/action-form";
 import { FreshOnVisit } from "@/components/fresh-on-visit";
@@ -10,8 +10,12 @@ import { isUuid } from "@/lib/format";
 import { canManage } from "@/lib/roles";
 import { deleteStaff, updateStaff } from "../actions";
 import { StaffFields } from "../staff-fields";
+import { Fresh } from "@/components/fresh";
+import { builtAt, heldPage } from "@/lib/page-life";
 
 export default async function EditStaffPage({ params }: PageProps<"/staff/[id]">) {
+  "use cache: private";
+  heldPage();
   const me = await requireOwner();
   const { id } = await params;
   if (!isUuid(id)) notFound();
@@ -33,6 +37,7 @@ export default async function EditStaffPage({ params }: PageProps<"/staff/[id]">
 
   return (
     <div className="max-w-2xl space-y-3">
+      <Fresh at={builtAt()} />
       <div>
         <Link href="/staff" className="text-sm text-stone-500 hover:underline">
           ← Staff

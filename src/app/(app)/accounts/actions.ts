@@ -1,7 +1,7 @@
 "use server";
 
 import { and, eq } from "drizzle-orm";
-import { refresh } from "next/cache";
+import { pagesChanged } from "@/lib/changed";
 import type { ActionState } from "@/components/action-form";
 import { db } from "@/db";
 import { transactions, users } from "@/db/schema";
@@ -71,7 +71,7 @@ export async function saveTransaction(
       `${transactionId ? "Changed a line in the accounts" : "Added to the accounts"}: ` +
       `${direction === "in" ? "money in" : "money out"} ${formatMoney(sum)} for ${purpose}, by ${by.name}, on ${day}`,
   });
-  refresh();
+  pagesChanged();
   return { ok: "Saved." };
 }
 
@@ -97,6 +97,6 @@ export async function deleteTransaction(transactionId: string): Promise<ActionSt
       summary: `Deleted from the accounts: ${gone.direction === "in" ? "money in" : "money out"} ${formatMoney(gone.amount)} for ${gone.purpose}, by ${gone.byName}, on ${gone.day}`,
     });
   }
-  refresh();
+  pagesChanged();
   return { ok: "Deleted." };
 }

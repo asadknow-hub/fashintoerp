@@ -1,7 +1,7 @@
 "use server";
 
 import { and, eq, inArray, isNotNull, like, or, sql } from "drizzle-orm";
-import { refresh } from "next/cache";
+import { pagesChanged } from "@/lib/changed";
 import type { ActionState } from "@/components/action-form";
 import { db, type Tx } from "@/db";
 import {
@@ -258,7 +258,7 @@ export async function createProduct(
     summary: `Added the product with ${rows.length} sizes and colors and ${pieces} pieces of opening stock`,
     productId,
   });
-  refresh();
+  pagesChanged();
   return { id: productId };
 }
 
@@ -388,7 +388,7 @@ export async function updateProduct(
         : ""),
     productId,
   });
-  refresh();
+  pagesChanged();
   return { ok: "Saved" };
 }
 
@@ -406,7 +406,7 @@ export async function setArchived(productId: string, archived: boolean): Promise
     summary: archived ? "Archived the product" : "Restored the product",
     productId,
   });
-  refresh();
+  pagesChanged();
   return { ok: archived ? "Archived" : "Restored" };
 }
 
@@ -501,7 +501,7 @@ export async function addVariants(
     summary: `Added ${[size && `size ${size}`, color && `color ${color}`].filter(Boolean).join(" and ")}${stock > 0 ? ` with ${stock} pieces each` : ""}`,
     productId,
   });
-  refresh();
+  pagesChanged();
   return { ok: "Added." };
 }
 
@@ -567,7 +567,7 @@ export async function updateVariants(
     summary: "Changed the prices, costs, codes or low-stock levels of its sizes and colors",
     productId,
   });
-  refresh();
+  pagesChanged();
   return { ok: "Saved." };
 }
 
@@ -631,7 +631,7 @@ export async function adjustStockGrid(
       (note ? ` (${note})` : ""),
     productId,
   });
-  refresh();
+  pagesChanged();
   return { ok: "Stock updated." };
 }
 
@@ -793,7 +793,7 @@ export async function saveBatch(
       (totalCost !== null ? `, total cost ${totalCost}` : ""),
     productId,
   });
-  refresh();
+  pagesChanged();
   return { ok: "Saved." };
 }
 
@@ -858,7 +858,7 @@ export async function deletePurchase(purchaseId: string): Promise<ActionState> {
       productId: batchGone.productId,
     });
   }
-  refresh();
+  pagesChanged();
   return { ok: "Batch deleted." };
 }
 
@@ -957,7 +957,7 @@ export async function saveCount(
     summary: (countId ? "Changed a stock count" : "Saved a stock count") + (note ? ` (${note})` : ""),
     productId,
   });
-  refresh();
+  pagesChanged();
   const summary = tally(
     result.lines.map((line) => ({ counted: line.counted, system: line.systemStock })),
   );
@@ -983,7 +983,7 @@ export async function deleteCount(countId: string): Promise<ActionState> {
       productId: gone.productId,
     });
   }
-  refresh();
+  pagesChanged();
   return { ok: "Count deleted. Stock was not changed." };
 }
 
@@ -1055,7 +1055,7 @@ export async function applyCount(countId: string): Promise<ActionState> {
         productId: counted.productId,
       });
     }
-    refresh();
+    pagesChanged();
     return {
       ok:
         changed === 0
@@ -1113,7 +1113,7 @@ export async function addMedia(input: {
     summary: `Added a ${input.kind === "video" ? "video" : "photo"} (${tag})`,
     productId: product.id,
   });
-  refresh();
+  pagesChanged();
   return { ok: "Added." };
 }
 
@@ -1122,7 +1122,7 @@ export async function setMediaTag(mediaId: string, value: string): Promise<Actio
   const tag = cleanTag(String(value ?? ""));
   if (!isUuid(String(mediaId)) || !tag) return { error: "Choose a tag." };
   await db.update(productMedia).set({ tag }).where(eq(productMedia.id, mediaId));
-  refresh();
+  pagesChanged();
   return { ok: "Saved." };
 }
 
@@ -1150,6 +1150,6 @@ export async function deleteMedia(mediaId: string): Promise<ActionState> {
       productId: removed.productId,
     });
   }
-  refresh();
+  pagesChanged();
   return { ok: "Deleted." };
 }

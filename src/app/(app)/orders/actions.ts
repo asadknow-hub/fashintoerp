@@ -1,7 +1,7 @@
 "use server";
 
 import { type AnyColumn, and, count, eq, gt, inArray, ne, or, sql } from "drizzle-orm";
-import { refresh } from "next/cache";
+import { pagesChanged } from "@/lib/changed";
 import type { ActionState } from "@/components/action-form";
 import { db } from "@/db";
 import {
@@ -405,7 +405,7 @@ export async function createOrder(
   } catch (err) {
     // The screen was behind: it is brought up to date, so a second try
     // starts from what the order really is now.
-    if (err instanceof StaleError) refresh();
+    if (err instanceof StaleError) pagesChanged();
     if (err instanceof StockError) return { error: err.message };
     if (isDuplicate(err)) return { error: `${shipperRef} is already used on another order.` };
     throw err;
@@ -424,7 +424,7 @@ export async function createOrder(
   // The screen clears its saved draft, then opens the new order.
   // Lists opened before now (and reached again with the Back button) are
   // fetched afresh, so the new order is on them.
-  refresh();
+  pagesChanged();
   return { go: `/orders/${orderId}` };
 }
 
@@ -473,7 +473,7 @@ export async function addOrderNote(
     summary: `Added a note: ${body.slice(0, 200)}`,
     orderId,
   });
-  refresh();
+  pagesChanged();
   return { ok: "Note added." };
 }
 
@@ -638,7 +638,7 @@ export async function editOrder(
   } catch (err) {
     // The screen was behind: it is brought up to date, so a second try
     // starts from what the order really is now.
-    if (err instanceof StaleError) refresh();
+    if (err instanceof StaleError) pagesChanged();
     if (err instanceof StockError) return { error: err.message };
     if (isDuplicate(err)) return { error: `${ref} is already used on another order.` };
     throw err;
@@ -652,7 +652,7 @@ export async function editOrder(
       orderId,
     });
   }
-  refresh();
+  pagesChanged();
   return { ok: "Saved." };
 }
 
@@ -730,7 +730,7 @@ export async function deleteOrder(
   } catch (err) {
     // The screen was behind: it is brought up to date, so a second try
     // starts from what the order really is now.
-    if (err instanceof StaleError) refresh();
+    if (err instanceof StaleError) pagesChanged();
     if (err instanceof StockError) return { error: err.message };
     throw err;
   }
@@ -1005,7 +1005,7 @@ export async function setOrderProgress(
   } catch (err) {
     // The screen was behind: it is brought up to date, so a second try
     // starts from what the order really is now.
-    if (err instanceof StaleError) refresh();
+    if (err instanceof StaleError) pagesChanged();
     if (err instanceof StockError) return { error: err.message };
     throw err;
   }
@@ -1037,7 +1037,7 @@ export async function setOrderProgress(
       );
     }
   }
-  refresh();
+  pagesChanged();
   return { ok: "Saved." };
 }
 
@@ -1120,7 +1120,7 @@ export async function cancelOrder(
   } catch (err) {
     // The screen was behind: it is brought up to date, so a second try
     // starts from what the order really is now.
-    if (err instanceof StaleError) refresh();
+    if (err instanceof StaleError) pagesChanged();
     if (err instanceof StockError) return { error: err.message };
     throw err;
   }
@@ -1134,7 +1134,7 @@ export async function cancelOrder(
       (wasOut ? "; its pieces are on their way back" : "; its pieces went back into stock"),
     orderId,
   });
-  refresh();
+  pagesChanged();
   return { ok: "Order cancelled." };
 }
 
@@ -1215,7 +1215,7 @@ export async function createReturn(
   } catch (err) {
     // The screen was behind: it is brought up to date, so a second try
     // starts from what the order really is now.
-    if (err instanceof StaleError) refresh();
+    if (err instanceof StaleError) pagesChanged();
     if (err instanceof StockError) return { error: err.message };
     throw err;
   }
@@ -1226,7 +1226,7 @@ export async function createReturn(
     summary: `Created a return: the customer covers ${formatMoney(fee)} of the delivery, return charge ${formatMoney(charge)}, refund ${formatMoney(refund)}`,
     orderId,
   });
-  refresh();
+  pagesChanged();
   return { ok: "Return created." };
 }
 
@@ -1248,7 +1248,7 @@ export async function markRefund(orderId: string, sent: boolean): Promise<Action
     summary: sent ? "Marked the refund as sent to the customer" : "Marked the refund as not sent yet",
     orderId,
   });
-  refresh();
+  pagesChanged();
   return { ok: "Saved." };
 }
 
@@ -1339,7 +1339,7 @@ export async function settleItem(
   } catch (err) {
     // The screen was behind: it is brought up to date, so a second try
     // starts from what the order really is now.
-    if (err instanceof StaleError) refresh();
+    if (err instanceof StaleError) pagesChanged();
     if (err instanceof StockError) return { error: err.message };
     throw err;
   }
@@ -1361,7 +1361,7 @@ export async function settleItem(
       orderId: done.orderId,
     });
   }
-  refresh();
+  pagesChanged();
   return { ok: "Saved." };
 }
 
@@ -1665,7 +1665,7 @@ export async function correctJourney(
   } catch (err) {
     // The screen was behind: it is brought up to date, so a second try
     // starts from what the order really is now.
-    if (err instanceof StaleError) refresh();
+    if (err instanceof StaleError) pagesChanged();
     if (err instanceof StockError) return { error: err.message };
     throw err;
   }
@@ -1700,7 +1700,7 @@ export async function correctJourney(
       orderId,
     });
   }
-  refresh();
+  pagesChanged();
   return { ok: "Journey corrected." };
 }
 
@@ -1847,7 +1847,7 @@ export async function editOrderItems(
   } catch (err) {
     // The screen was behind: it is brought up to date, so a second try
     // starts from what the order really is now.
-    if (err instanceof StaleError) refresh();
+    if (err instanceof StaleError) pagesChanged();
     if (err instanceof StockError) return { error: err.message };
     throw err;
   }
@@ -1861,6 +1861,6 @@ export async function editOrderItems(
       orderId,
     });
   }
-  refresh();
+  pagesChanged();
   return { ok: "Items saved." };
 }

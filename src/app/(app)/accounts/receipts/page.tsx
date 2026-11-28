@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, sql } from "drizzle-orm";
-import Link from "next/link";
+import { IntentLink as Link } from "@/components/intent-link";
 import { Badge, PageHeader } from "@/components/ui";
 import { db } from "@/db";
 import { customers, deliveryCompanies, deliveryReceipts, orders } from "@/db/schema";
@@ -10,6 +10,8 @@ import { eventAt, expected, owedWhere, settled } from "@/lib/receipts";
 import { getPrefs } from "@/lib/settings";
 import { UploadStatement } from "./receipt-controls";
 import { type SettleRow, SettleTable } from "./settle-table";
+import { Fresh } from "@/components/fresh";
+import { builtAt, heldPage } from "@/lib/page-life";
 
 // At most this many orders are listed as owed at once; a date range narrows it.
 const OWED_LIMIT = 1000;
@@ -46,6 +48,8 @@ const dayText = (day: string | null) =>
 //
 // Only Owners and the System Admin can see it.
 export default async function ReceiptsPage({ searchParams }: PageProps<"/accounts/receipts">) {
+  "use cache: private";
+  heldPage();
   const [, params, { currency, timezone }] = await Promise.all([
     requireOwner(),
     searchParams,
@@ -129,6 +133,7 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
 
   return (
     <>
+      <Fresh at={builtAt()} />
       <PageHeader
         title="Delivery Receipts"
         subtitle="What the delivery companies owe you, and the statements they send for it."

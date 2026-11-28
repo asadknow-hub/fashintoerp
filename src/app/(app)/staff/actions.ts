@@ -2,6 +2,7 @@
 
 import { audit } from "@/lib/audit";
 import { and, eq, ne } from "drizzle-orm";
+import { pagesChanged } from "@/lib/changed";
 import { redirect } from "next/navigation";
 import type { ActionState } from "@/components/action-form";
 import { db } from "@/db";
@@ -68,6 +69,8 @@ export async function createStaff(
     subject: details.name,
     summary: `Added the account ${details.email} as ${roleLabel[role]}`,
   });
+  // Every page the browser holds is thrown away: the lists show the change.
+  pagesChanged();
   redirect("/staff");
 }
 
@@ -129,6 +132,8 @@ export async function updateStaff(
       `Edited the account ${details.email}: ${roleLabel[role]}, access ${active ? "on" : "off"}` +
       (password ? ", new password set" : ""),
   });
+  // Every page the browser holds is thrown away: the lists show the change.
+  pagesChanged();
   redirect("/staff");
 }
 
@@ -151,5 +156,7 @@ export async function deleteStaff(staffId: string): Promise<ActionState> {
       summary: `Deleted the account ${gone.email}`,
     });
   }
+  // Every page the browser holds is thrown away: the lists show the change.
+  pagesChanged();
   redirect("/staff");
 }

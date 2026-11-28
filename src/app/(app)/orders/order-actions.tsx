@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowLeft, Ban, ListChecks, Repeat, Undo2 } from "lucide-react";
-import Link from "next/link";
+import { IntentLink as Link } from "@/components/intent-link";
 import { startTransition, useActionState, useState } from "react";
 import { Modal } from "@/components/modal";
 import { cancelOrder, createReturn, setOrderProgress } from "./actions";

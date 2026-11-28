@@ -1,5 +1,5 @@
 import { and, desc, eq, exists, ilike, or, sql } from "drizzle-orm";
-import Link from "next/link";
+import { IntentLink as Link } from "@/components/intent-link";
 import {
   Badge,
   Block,
@@ -12,9 +12,13 @@ import { customers, orders, productMedia, products, variants } from "@/db/schema
 import { requireUser } from "@/lib/auth";
 import { formatDate, formatMoney, likeTerm, orderName, phoneTerms } from "@/lib/format";
 import { getPrefs } from "@/lib/settings";
+import { Fresh } from "@/components/fresh";
+import { builtAt, heldPage } from "@/lib/page-life";
 
 // Results for the search box at the top of every page.
 export default async function SearchPage({ searchParams }: PageProps<"/search">) {
+  "use cache: private";
+  heldPage();
   const [, params, { currency, timezone }] = await Promise.all([
     requireUser(),
     searchParams,
@@ -111,6 +115,7 @@ export default async function SearchPage({ searchParams }: PageProps<"/search">)
 
   return (
     <>
+      <Fresh at={builtAt()} />
       <PageHeader
         title="Search"
         subtitle={q ? `Results for “${q}”` : "Type in the box at the top to search."}

@@ -1,5 +1,5 @@
 import { SearchX } from "lucide-react";
-import Link from "next/link";
+import { IntentLink as Link } from "@/components/intent-link";
 
 // Shown for an address that leads nowhere: an order that was deleted, a
 // mistyped link. The menu stays, and there is a way back.

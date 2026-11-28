@@ -2,7 +2,7 @@
 
 import { randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { refresh } from "next/cache";
+import { pagesChanged } from "@/lib/changed";
 import type { ActionState } from "@/components/action-form";
 import { db } from "@/db";
 import { deliveryCompanies, orders, settings, users } from "@/db/schema";
@@ -26,7 +26,7 @@ export async function updateBusiness(
     subject: "Business settings",
     summary: `Saved the business name "${businessName}" and time zone ${timezone}`,
   });
-  refresh();
+  pagesChanged();
   return { ok: "Saved." };
 }
 
@@ -81,7 +81,7 @@ export async function createRecoveryCode(): Promise<ActionState> {
     subject: user.name,
     summary: "Created a new recovery code",
   });
-  refresh();
+  pagesChanged();
   return {
     ok: `Your recovery code is ${code} — write it down and keep it somewhere safe. It will not be shown again.`,
   };
@@ -110,7 +110,7 @@ export async function addCompany(_state: ActionState, form: FormData): Promise<A
     subject: values.name,
     summary: `Added the delivery company: delivery charge ${values.rate}, opened-parcel charge ${values.openedFee}`,
   });
-  refresh();
+  pagesChanged();
   return { ok: "Added." };
 }
 
@@ -130,7 +130,7 @@ export async function updateCompany(
     subject: values.name,
     summary: `Changed the delivery company: delivery charge ${values.rate}, opened-parcel charge ${values.openedFee}`,
   });
-  refresh();
+  pagesChanged();
   return { ok: "Saved." };
 }
 
@@ -158,6 +158,6 @@ export async function removeCompany(companyId: string): Promise<ActionState> {
     subject: "Delivery company",
     summary: used ? "Took a delivery company off the list (orders keep its name)" : "Deleted a delivery company",
   });
-  refresh();
+  pagesChanged();
   return null;
 }
