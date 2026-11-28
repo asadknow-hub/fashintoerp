@@ -58,6 +58,7 @@ const menu: Entry[] = [
     items: [
       { label: "Transactions", href: "/accounts" },
       { label: "P&L", href: "/accounts/pnl" },
+      { label: "Delivery Receipts", href: "/accounts/receipts" },
     ],
   },
   { label: "Customers", href: "/customers", icon: Users },
@@ -100,6 +101,10 @@ function place(pathname: string, params: URLSearchParams): Place {
       : { section: "Products", item: "All Products", page: "Stock List" };
   }
   if (pathname === "/accounts/pnl") return { section: "Accounts", item: "P&L" };
+  if (pathname === "/accounts/receipts") return { section: "Accounts", item: "Delivery Receipts" };
+  if (pathname.startsWith("/accounts/receipts/")) {
+    return { section: "Accounts", item: "Delivery Receipts", page: "Statement" };
+  }
   if (pathname.startsWith("/accounts") || pathname === "/purchases") {
     return { section: "Accounts", item: "Transactions" };
   }

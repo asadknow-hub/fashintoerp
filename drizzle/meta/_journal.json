@@ -183,6 +183,13 @@
       "when": 1795889779264,
       "tag": "0025_order_notes",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1795902904002,
+      "tag": "0026_delivery_receipts",
+      "breakpoints": true
     }
   ]
 }

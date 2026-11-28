@@ -1,0 +1,246 @@
+"use client";
+
+import Link from "next/link";
+import { useRef, useState } from "react";
+
+export type Tone = "green" | "blue" | "red";
+
+export type SettleRow = {
+  key: string;
+  // "FO006", and where it leads (nothing when there is no such order).
+  ref: string;
+  href: string | null;
+  who: string;
+  day: string;
+  status: string;
+  cod: number;
+  charges: number;
+  settle: number;
+  // How the line reads next to the system (a statement's lines only).
+  tone?: Tone;
+  notes?: string[];
+};
+
+const toneName: Record<Tone, string> = {
+  red: "Needs a look",
+  blue: "Will be marked",
+  green: "Matches",
+};
+const toneDot: Record<Tone, string> = {
+  red: "bg-rose-500",
+  blue: "bg-sky-500",
+  green: "bg-emerald-500",
+};
+const toneRow: Record<Tone, string> = {
+  red: "bg-rose-50/70",
+  blue: "bg-sky-50/70",
+  green: "",
+};
+
+// The shipments a delivery company settles, laid out like its own statement:
+// one row each with the COD, its charges and what it pays over, and the
+// totals underneath. Rows can be unticked (click one, then shift-click
+// another to tick or untick everything between them) and the totals follow,
+// so any part of the list can be added up by itself.
+export function SettleTable({
+  rows,
+  currency,
+  compared = false,
+  markedWord = "Will be marked",
+}: {
+  rows: SettleRow[];
+  currency: string;
+  // The rows carry a verdict: show it, and let the list be narrowed to one kind.
+  compared?: boolean;
+  // What the blue rows are called: "Will be marked" before a statement is
+  // accepted, "Was marked" after.
+  markedWord?: string;
+}) {
+  const [off, setOff] = useState<Set<string>>(new Set());
+  const [only, setOnly] = useState<Tone | "all">("all");
+  const last = useRef<number | null>(null);
+  const shown = rows.filter((row) => only === "all" || row.tone === only);
+  const ticked = shown.filter((row) => !off.has(row.key));
+  const money = (value: number) =>
+    `${value < 0 ? "− " : ""}${currency} ${Math.abs(value).toLocaleString("en-US", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}`;
+  const sum = (pick: (row: SettleRow) => number) => ticked.reduce((total, row) => total + pick(row), 0);
+  const names = { ...toneName, blue: markedWord };
+
+  const toggle = (index: number, shift: boolean) => {
+    const row = shown[index];
+    const next = new Set(off);
+    const turnOff = !off.has(row.key);
+    // With shift held: everything from the row clicked before to this one.
+    const from = shift && last.current !== null ? Math.min(last.current, index) : index;
+    const to = shift && last.current !== null ? Math.max(last.current, index) : index;
+    for (const target of shown.slice(from, to + 1)) {
+      if (turnOff) next.add(target.key);
+      else next.delete(target.key);
+    }
+    last.current = index;
+    setOff(next);
+  };
+  const all = ticked.length === shown.length;
+  const head = "px-2.5 py-2 text-left text-xs font-semibold whitespace-nowrap text-stone-600";
+  const cell = "px-2.5 py-1.5";
+
+  return (
+    <div data-settle>
+      {compared && (
+        <div className="mb-2 flex flex-wrap gap-1" data-settle-kinds>
+          {(["all", "red", "blue", "green"] as const).map((kind) => {
+            const count = kind === "all" ? rows.length : rows.filter((row) => row.tone === kind).length;
+            if (kind !== "all" && count === 0) return null;
+            return (
+              <button
+                key={kind}
+                type="button"
+                data-kind={kind}
+                onClick={() => {
+                  setOnly(kind);
+                  last.current = null;
+                }}
+                className={
+                  "flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium " +
+                  (only === kind
+                    ? "bg-brand text-white"
+                    : "bg-stone-200/70 text-stone-700 hover:bg-stone-200")
+                }
+              >
+                {kind !== "all" && <span className={"size-2 rounded-full " + toneDot[kind]} />}
+                {kind === "all" ? "All" : names[kind]} ({count})
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="card overflow-x-auto">
+        <table className="w-full text-[13px] leading-snug tabular-nums">
+          <thead className="border-b border-stone-200 bg-stone-50">
+            <tr>
+              <th className={head + " w-px"}>
+                <input
+                  type="checkbox"
+                  aria-label="Tick or untick every row"
+                  checked={all && shown.length > 0}
+                  onChange={() => {
+                    const next = new Set(off);
+                    for (const row of shown) {
+                      if (all) next.add(row.key);
+                      else next.delete(row.key);
+                    }
+                    setOff(next);
+                    last.current = null;
+                  }}
+                  className="size-4 cursor-pointer accent-[#5b4fd9]"
+                />
+              </th>
+              <th className={head + " w-px"}>Sr</th>
+              <th className={head + " w-px"}>Order</th>
+              <th className={head + " w-px"}>Date</th>
+              <th className={head}>Customer</th>
+              <th className={head}>Status</th>
+              <th className={head + " w-px text-right"}>COD</th>
+              <th className={head + " w-px text-right"}>Charges</th>
+              <th className={head + " w-px text-right"}>To settle</th>
+              {compared && <th className={head}>In your system</th>}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-stone-100">
+            {shown.length === 0 && (
+              <tr>
+                <td colSpan={compared ? 10 : 9} className="px-3 py-6 text-center text-stone-500">
+                  Nothing here.
+                </td>
+              </tr>
+            )}
+            {shown.map((row, index) => {
+              const on = !off.has(row.key);
+              return (
+                <tr
+                  key={row.key}
+                  data-row={row.ref}
+                  data-tone={row.tone}
+                  className={
+                    "align-top " + (row.tone ? toneRow[row.tone] : "") + (on ? "" : " opacity-45")
+                  }
+                >
+                  <td className={cell}>
+                    <input
+                      type="checkbox"
+                      aria-label={`Count ${row.ref}`}
+                      checked={on}
+                      onChange={() => {}}
+                      onClick={(event) => toggle(index, event.shiftKey)}
+                      className="size-4 cursor-pointer accent-[#5b4fd9]"
+                    />
+                  </td>
+                  <td className={cell + " text-stone-500"}>{index + 1}</td>
+                  <td className={cell + " font-bold whitespace-nowrap"}>
+                    {row.href ? (
+                      <Link href={row.href} className="hover:text-brand hover:underline">
+                        {row.ref}
+                      </Link>
+                    ) : (
+                      row.ref
+                    )}
+                  </td>
+                  <td className={cell + " whitespace-nowrap text-stone-600"}>{row.day}</td>
+                  <td className={cell}>{row.who}</td>
+                  <td className={cell}>{row.status}</td>
+                  <td className={cell + " text-right whitespace-nowrap"}>{money(row.cod)}</td>
+                  <td className={cell + " text-right whitespace-nowrap"}>{money(row.charges)}</td>
+                  <td className={cell + " text-right font-bold whitespace-nowrap"}>
+                    {money(row.settle)}
+                  </td>
+                  {compared && (
+                    <td className={cell + " min-w-56 text-xs"}>
+                      {row.tone && (
+                        <span className="flex items-center gap-1.5 font-semibold">
+                          <span className={"size-2 shrink-0 rounded-full " + toneDot[row.tone]} />
+                          {names[row.tone]}
+                        </span>
+                      )}
+                      {row.notes?.map((note) => (
+                        <span key={note} className="mt-0.5 block text-stone-700">
+                          {note}
+                        </span>
+                      ))}
+                    </td>
+                  )}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {/* The totals of the ticked rows, as on the delivery company's statement. */}
+      <dl
+        data-settle-totals
+        className="mt-3 ml-auto grid w-full max-w-sm gap-px overflow-hidden rounded-xl border border-stone-200 bg-stone-200 text-sm"
+      >
+        {[
+          ["Total shipments", String(ticked.length) + (ticked.length < shown.length ? ` of ${shown.length}` : "")],
+          ["Amount total (COD)", money(sum((row) => row.cod))],
+          ["Charges", `− ${money(sum((row) => row.charges))}`],
+        ].map(([label, value]) => (
+          <div key={label} className="flex items-center justify-between gap-3 bg-white px-3 py-2">
+            <dt className="font-semibold">{label}</dt>
+            <dd className="tabular-nums">{value}</dd>
+          </div>
+        ))}
+        <div className="flex items-center justify-between gap-3 bg-brand px-3 py-2.5 font-bold text-white">
+          <dt>Net total</dt>
+          <dd data-net className="tabular-nums">
+            {money(sum((row) => row.settle))}
+          </dd>
+        </div>
+      </dl>
+    </div>
+  );
+}

@@ -494,6 +494,74 @@ export const orderNotes = pgTable(
   (t) => [index("order_notes_order_idx").on(t.orderId, t.createdAt)],
 ).enableRLS();
 
+// A statement from a delivery company: the list of shipments it settles for
+// a period, and what it pays over. One is read from the PDF the company
+// sends, checked against the orders, and then accepted. Until it is accepted
+// it changes nothing and counts for nothing.
+export const deliveryReceipts = pgTable(
+  "delivery_receipts",
+  {
+    id: id(),
+    companyId: uuid("company_id")
+      .notNull()
+      .references(() => deliveryCompanies.id),
+    // The company's own number for the statement, e.g. "CP200021741".
+    invoiceNo: text("invoice_no").notNull(),
+    invoiceDate: date("invoice_date", { mode: "string" }),
+    periodFrom: date("period_from", { mode: "string" }),
+    periodTo: date("period_to", { mode: "string" }),
+    // The net total printed on the statement.
+    statedTotal: money("stated_total").notNull(),
+    fileName: text("file_name"),
+    uploadedBy: uuid("uploaded_by").references(() => users.id, { onDelete: "set null" }),
+    uploadedByName: text("uploaded_by_name").notNull(),
+    createdAt: createdAt(),
+    // Set when someone accepted it: from then on its lines count as settled.
+    acceptedAt: timestamp("accepted_at", { withTimezone: true }),
+    acceptedByName: text("accepted_by_name"),
+    // Set when the money itself arrived.
+    receivedAt: timestamp("received_at", { withTimezone: true }),
+  },
+  (t) => [
+    // The same statement can't be saved twice.
+    uniqueIndex("delivery_receipts_invoice_idx").on(t.companyId, sql`upper(${t.invoiceNo})`),
+  ],
+).enableRLS();
+
+// One shipment on such a statement, as the company printed it, with the
+// order it belongs to (found by its FO number) and, once the statement is
+// accepted, what was done about it.
+export const deliveryReceiptLines = pgTable(
+  "delivery_receipt_lines",
+  {
+    id: id(),
+    receiptId: uuid("receipt_id")
+      .notNull()
+      .references(() => deliveryReceipts.id, { onDelete: "cascade" }),
+    sr: integer("sr").notNull(),
+    ref: text("ref").notNull(),
+    tracking: text("tracking"),
+    day: date("day", { mode: "string" }),
+    consignee: text("consignee"),
+    phone: text("phone"),
+    // Their wording: "Delivered", "Open and Cancel", "Exchange & Delivered"…
+    status: text("status").notNull(),
+    cod: money("cod").notNull(),
+    prepaid: money("prepaid").notNull().default("0"),
+    charges: money("charges").notNull(),
+    toSettle: money("to_settle").notNull(),
+    orderId: uuid("order_id").references(() => orders.id, { onDelete: "set null" }),
+    // Filled in when the statement is accepted: what this line turned out
+    // to be (see src/lib/receipts.ts) and, in words, what was done.
+    outcome: text("outcome"),
+    note: text("note"),
+  },
+  (t) => [
+    index("delivery_receipt_lines_receipt_idx").on(t.receiptId, t.sr),
+    index("delivery_receipt_lines_order_idx").on(t.orderId),
+  ],
+).enableRLS();
+
 // The record of who did what and when: every change made in the system
 // writes one line here. Lines are never edited or removed by the app. The
 // person's name is kept on the line itself, so it still reads right after
