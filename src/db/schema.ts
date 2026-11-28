@@ -540,6 +540,9 @@ export const deliveryReceiptLines = pgTable(
       .references(() => deliveryReceipts.id, { onDelete: "cascade" }),
     sr: integer("sr").notNull(),
     ref: text("ref").notNull(),
+    // The FO number someone gave the line by hand, when the statement had
+    // none or a wrong one. The line then belongs to that order.
+    linkedRef: text("linked_ref"),
     tracking: text("tracking"),
     day: date("day", { mode: "string" }),
     consignee: text("consignee"),

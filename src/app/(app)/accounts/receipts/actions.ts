@@ -3,7 +3,7 @@
 import { and, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import { refresh } from "next/cache";
 import type { ActionState } from "@/components/action-form";
-import { db } from "@/db";
+import { db, type Tx } from "@/db";
 import {
   auditLog,
   deliveryCompanies,
@@ -14,7 +14,15 @@ import {
 import { audit } from "@/lib/audit";
 import { requireUser } from "@/lib/auth";
 import { formatMoney, isUuid } from "@/lib/format";
-import { judge, kindOf, nameOf, orderFor, ordersByRef } from "@/lib/receipts";
+import {
+  judge,
+  type Judged,
+  kindOf,
+  nameOf,
+  orderFor,
+  ordersByRef,
+  type OrderSide,
+} from "@/lib/receipts";
 import { getPrefs } from "@/lib/settings";
 
 const NOT_FOR_STAFF = { error: "Only an Owner or the System Admin can do this." };
@@ -24,6 +32,159 @@ const chunks = <T,>(rows: T[], size = 400) =>
   Array.from({ length: Math.ceil(rows.length / size) }, (_, index) =>
     rows.slice(index * size, (index + 1) * size),
   );
+
+type Judgement = {
+  line: typeof deliveryReceiptLines.$inferSelect;
+  order: OrderSide | undefined;
+} & Judged;
+
+// Does to the orders what the judged lines call for, stamps each line with
+// what it turned out to be, and writes each changed order's history. Used
+// when a whole statement is accepted, and when one line of an accepted
+// statement is given its order afterwards.
+async function applyJudged(
+  tx: Tx,
+  receipt: { companyId: string; invoiceNo: string },
+  judged: Judgement[],
+  timezone: string,
+  user: { id: string; name: string },
+) {
+  // The day a step is dated: the day on the statement (at noon, in the
+  // business's time zone), never before the order was taken or after now.
+  const dated = (day: SQL, created: SQL) =>
+    sql`least(now(), greatest(${created}, coalesce((${day}::date + time '12:00') at time zone ${timezone}, now())))`;
+
+  const delivered = judged.filter((row) => row.order && row.fix.deliver);
+  for (const part of chunks(delivered)) {
+    await tx.execute(sql`
+      update orders o set
+        status = 'delivered',
+        portal_at = coalesce(o.portal_at, ${dated(sql`v.day`, sql`o.created_at`)}),
+        dispatched_at = coalesce(o.dispatched_at, ${dated(sql`v.day`, sql`o.created_at`)}),
+        delivered_at = coalesce(o.delivered_at, ${dated(sql`v.day`, sql`o.created_at`)}),
+        delivery_company_id = ${receipt.companyId},
+        delivery_charge = v.charge,
+        cod_amount = coalesce(v.cod, o.cod_amount),
+        payment = case when v.cod > 0 then 'cod' else o.payment end
+      from (values ${sql.join(
+        part.map(
+          (row) =>
+            sql`(${row.order!.id}::uuid, ${row.line.day}::text, ${row.fix.deliveryCharge ?? row.line.charges}::numeric, ${row.fix.codAmount ?? null}::numeric)`,
+        ),
+        sql`, `,
+      )}) as v(id, day, charge, cod)
+      where o.id = v.id`);
+  }
+
+  const cancelled = judged.filter((row) => row.order && row.fix.cancel);
+  for (const part of chunks(cancelled)) {
+    await tx.execute(sql`
+      update orders o set
+        status = 'cancelled',
+        cancelled_at = ${dated(sql`v.day`, sql`o.created_at`)},
+        cancel_fee = v.fee,
+        portal_at = coalesce(o.portal_at, ${dated(sql`v.day`, sql`o.created_at`)}),
+        dispatched_at = coalesce(o.dispatched_at, ${dated(sql`v.day`, sql`o.created_at`)}),
+        delivery_company_id = coalesce(o.delivery_company_id, ${receipt.companyId})
+      from (values ${sql.join(
+        part.map(
+          (row) => sql`(${row.order!.id}::uuid, ${row.line.day}::text, ${row.fix.cancelFee ?? null}::numeric)`,
+        ),
+        sql`, `,
+      )}) as v(id, day, fee)
+      where o.id = v.id`);
+    // The parcel is on its way back: every piece is awaited.
+    await tx
+      .update(orderItems)
+      .set({ backState: null, backAt: null })
+      .where(
+        and(
+          inArray(
+            orderItems.orderId,
+            part.map((row) => row.order!.id),
+          ),
+          eq(orderItems.backState, "none"),
+        ),
+      );
+  }
+
+  // An order already in the right state, with a figure that differs.
+  const corrected = judged.filter(
+    (row) => row.order && row.verdict === "differs" && !row.fix.deliver && !row.fix.cancel,
+  );
+  for (const part of chunks(corrected)) {
+    await tx.execute(sql`
+      update orders o set
+        delivery_charge = coalesce(v.charge, o.delivery_charge),
+        cod_amount = coalesce(v.cod, o.cod_amount),
+        payment = case when v.cod > 0 then 'cod' else o.payment end,
+        cancel_fee = case when v.fee_given then v.fee else o.cancel_fee end,
+        return_charge = coalesce(v.back, o.return_charge)
+      from (values ${sql.join(
+        part.map(
+          (row) =>
+            sql`(${row.order!.id}::uuid, ${row.fix.deliveryCharge ?? null}::numeric, ${row.fix.codAmount ?? null}::numeric, ${row.fix.cancelFee !== undefined}::boolean, ${row.fix.cancelFee ?? null}::numeric, ${row.fix.returnCharge ?? null}::numeric)`,
+        ),
+        sql`, `,
+      )}) as v(id, charge, cod, fee_given, fee, back)
+      where o.id = v.id`);
+  }
+  // A corrected COD is also what a return of an exchange made for that
+  // order gives back.
+  for (const row of judged) {
+    if (!row.order || row.fix.codAmount === undefined || row.order.exchangeOfId) continue;
+    await tx.execute(sql`
+      with recursive chain as (
+        select x.id from orders x where x.exchange_of_id = ${row.order.id}
+        union all
+        select y.id from orders y join chain c on y.exchange_of_id = c.id
+      )
+      update orders set refund_base = ${row.fix.codAmount} where id in (select id from chain)`);
+  }
+
+  for (const part of chunks(judged)) {
+    await tx.execute(sql`
+      update delivery_receipt_lines l set outcome = v.outcome, note = v.note, order_id = v.order_id
+      from (values ${sql.join(
+        part.map(
+          (row) =>
+            sql`(${row.line.id}::uuid, ${row.verdict}::text, ${row.notes.join(" ") || null}::text, ${row.order?.id ?? null}::uuid)`,
+        ),
+        sql`, `,
+      )}) as v(id, outcome, note, order_id)
+      where l.id = v.id`);
+  }
+  // One line in the record for every order that was changed, so each
+  // order's own history says where the change came from.
+  const changed = [...delivered, ...cancelled, ...corrected];
+  for (const part of chunks(changed)) {
+    await tx.insert(auditLog).values(
+      part.map((row) => ({
+        userId: user.id,
+        userName: user.name,
+        area: "orders",
+        action: row.fix.deliver
+          ? "order.delivered"
+          : row.fix.cancel
+            ? "order.cancelled"
+            : "order.delivery_updated",
+        subject: `Order ${nameOf(row.order!)}`,
+        summary: (
+          (row.fix.deliver
+            ? `Marked as delivered from delivery statement ${receipt.invoiceNo}, delivery charge ${formatMoney(row.fix.deliveryCharge ?? row.line.charges)}`
+            : row.fix.cancel
+              ? `Marked as cancelled from delivery statement ${receipt.invoiceNo}` +
+                (row.fix.cancelFee ? `, ${formatMoney(row.fix.cancelFee)} charged for the opened parcel` : "") +
+                "; its pieces are on their way back"
+              : `Corrected from delivery statement ${receipt.invoiceNo}`) +
+          (row.verdict === "differs" ? `. ${row.notes.join(" ")}` : "")
+        ).slice(0, 1000),
+        orderId: row.order!.id,
+      })),
+    );
+  }
+  return { delivered: delivered.length, cancelled: cancelled.length };
+}
 
 // "Accept" on a statement that was uploaded and checked. In one go:
 //   - orders the delivery company says are done, and the system did not know
@@ -61,7 +222,7 @@ export async function acceptReceipt(receiptId: string): Promise<ActionState> {
       // The orders are held still while they are compared and changed.
       const found = await ordersByRef(
         tx,
-        lines.map((line) => line.ref),
+        lines.map((line) => line.linkedRef ?? line.ref),
         true,
       );
       const orderIds = [...found.values()].map((order) => order.id);
@@ -85,7 +246,7 @@ export async function acceptReceipt(receiptId: string): Promise<ActionState> {
         : [];
 
       const judged = lines.map((line) => {
-        const order = orderFor(found, line.ref);
+        const order = orderFor(found, line.linkedRef ?? line.ref);
         const earlier =
           order &&
           before.find(
@@ -94,149 +255,16 @@ export async function acceptReceipt(receiptId: string): Promise<ActionState> {
         return { line, order, ...judge(line, order, earlier?.invoiceNo ?? null) };
       });
 
-      // The day a step is dated: the day on the statement (at noon, in the
-      // business's time zone), never before the order was taken or after now.
-      const dated = (day: SQL, created: SQL) =>
-        sql`least(now(), greatest(${created}, coalesce((${day}::date + time '12:00') at time zone ${timezone}, now())))`;
-
-      const delivered = judged.filter((row) => row.order && row.fix.deliver);
-      for (const part of chunks(delivered)) {
-        await tx.execute(sql`
-          update orders o set
-            status = 'delivered',
-            portal_at = coalesce(o.portal_at, ${dated(sql`v.day`, sql`o.created_at`)}),
-            dispatched_at = coalesce(o.dispatched_at, ${dated(sql`v.day`, sql`o.created_at`)}),
-            delivered_at = coalesce(o.delivered_at, ${dated(sql`v.day`, sql`o.created_at`)}),
-            delivery_company_id = ${receipt.companyId},
-            delivery_charge = v.charge,
-            cod_amount = coalesce(v.cod, o.cod_amount),
-            payment = case when v.cod > 0 then 'cod' else o.payment end
-          from (values ${sql.join(
-            part.map(
-              (row) =>
-                sql`(${row.order!.id}::uuid, ${row.line.day}::text, ${row.fix.deliveryCharge ?? row.line.charges}::numeric, ${row.fix.codAmount ?? null}::numeric)`,
-            ),
-            sql`, `,
-          )}) as v(id, day, charge, cod)
-          where o.id = v.id`);
-      }
-
-      const cancelled = judged.filter((row) => row.order && row.fix.cancel);
-      for (const part of chunks(cancelled)) {
-        await tx.execute(sql`
-          update orders o set
-            status = 'cancelled',
-            cancelled_at = ${dated(sql`v.day`, sql`o.created_at`)},
-            cancel_fee = v.fee,
-            portal_at = coalesce(o.portal_at, ${dated(sql`v.day`, sql`o.created_at`)}),
-            dispatched_at = coalesce(o.dispatched_at, ${dated(sql`v.day`, sql`o.created_at`)}),
-            delivery_company_id = coalesce(o.delivery_company_id, ${receipt.companyId})
-          from (values ${sql.join(
-            part.map(
-              (row) => sql`(${row.order!.id}::uuid, ${row.line.day}::text, ${row.fix.cancelFee ?? null}::numeric)`,
-            ),
-            sql`, `,
-          )}) as v(id, day, fee)
-          where o.id = v.id`);
-        // The parcel is on its way back: every piece is awaited.
-        await tx
-          .update(orderItems)
-          .set({ backState: null, backAt: null })
-          .where(
-            and(
-              inArray(
-                orderItems.orderId,
-                part.map((row) => row.order!.id),
-              ),
-              eq(orderItems.backState, "none"),
-            ),
-          );
-      }
-
-      // An order already in the right state, with a figure that differs.
-      const corrected = judged.filter(
-        (row) => row.order && row.verdict === "differs" && !row.fix.deliver && !row.fix.cancel,
-      );
-      for (const part of chunks(corrected)) {
-        await tx.execute(sql`
-          update orders o set
-            delivery_charge = coalesce(v.charge, o.delivery_charge),
-            cod_amount = coalesce(v.cod, o.cod_amount),
-            payment = case when v.cod > 0 then 'cod' else o.payment end,
-            cancel_fee = case when v.fee_given then v.fee else o.cancel_fee end,
-            return_charge = coalesce(v.back, o.return_charge)
-          from (values ${sql.join(
-            part.map(
-              (row) =>
-                sql`(${row.order!.id}::uuid, ${row.fix.deliveryCharge ?? null}::numeric, ${row.fix.codAmount ?? null}::numeric, ${row.fix.cancelFee !== undefined}::boolean, ${row.fix.cancelFee ?? null}::numeric, ${row.fix.returnCharge ?? null}::numeric)`,
-            ),
-            sql`, `,
-          )}) as v(id, charge, cod, fee_given, fee, back)
-          where o.id = v.id`);
-      }
-      // A corrected COD is also what a return of an exchange made for that
-      // order gives back.
-      for (const row of judged) {
-        if (!row.order || row.fix.codAmount === undefined || row.order.exchangeOfId) continue;
-        await tx.execute(sql`
-          with recursive chain as (
-            select x.id from orders x where x.exchange_of_id = ${row.order.id}
-            union all
-            select y.id from orders y join chain c on y.exchange_of_id = c.id
-          )
-          update orders set refund_base = ${row.fix.codAmount} where id in (select id from chain)`);
-      }
-
-      for (const part of chunks(judged)) {
-        await tx.execute(sql`
-          update delivery_receipt_lines l set outcome = v.outcome, note = v.note, order_id = v.order_id
-          from (values ${sql.join(
-            part.map(
-              (row) =>
-                sql`(${row.line.id}::uuid, ${row.verdict}::text, ${row.notes.join(" ") || null}::text, ${row.order?.id ?? null}::uuid)`,
-            ),
-            sql`, `,
-          )}) as v(id, outcome, note, order_id)
-          where l.id = v.id`);
-      }
+      const applied = await applyJudged(tx, receipt, judged, timezone, user);
       await tx
         .update(deliveryReceipts)
         .set({ acceptedAt: sql`now()`, acceptedByName: user.name })
         .where(eq(deliveryReceipts.id, receiptId));
 
-      // One line in the record for every order that was changed, so each
-      // order's own history says where the change came from.
-      const changed = [...delivered, ...cancelled, ...corrected];
-      for (const part of chunks(changed)) {
-        await tx.insert(auditLog).values(
-          part.map((row) => ({
-            userId: user.id,
-            userName: user.name,
-            area: "orders",
-            action: row.fix.deliver
-              ? "order.delivered"
-              : row.fix.cancel
-                ? "order.cancelled"
-                : "order.delivery_updated",
-            subject: `Order ${nameOf(row.order!)}`,
-            summary: (
-              (row.fix.deliver
-                ? `Marked as delivered from delivery statement ${receipt.invoiceNo}, delivery charge ${formatMoney(row.fix.deliveryCharge ?? row.line.charges)}`
-                : row.fix.cancel
-                  ? `Marked as cancelled from delivery statement ${receipt.invoiceNo}` +
-                    (row.fix.cancelFee ? `, ${formatMoney(row.fix.cancelFee)} charged for the opened parcel` : "") +
-                    "; its pieces are on their way back"
-                  : `Corrected from delivery statement ${receipt.invoiceNo}`) +
-              (row.verdict === "differs" ? `. ${row.notes.join(" ")}` : "")
-            ).slice(0, 1000),
-            orderId: row.order!.id,
-          })),
-        );
-      }
       done = {
         invoiceNo: receipt.invoiceNo,
         lines: judged.length,
-        marked: delivered.length + cancelled.length,
+        marked: applied.delivered + applied.cancelled,
         corrected: judged.filter((row) => row.verdict === "differs").length,
         toCheck: judged.filter((row) => row.verdict === "check" || row.verdict === "missing").length,
         total: receipt.statedTotal,
@@ -259,6 +287,112 @@ export async function acceptReceipt(receiptId: string): Promise<ActionState> {
   }
   refresh();
   return { ok: "Statement accepted." };
+}
+
+// Gives one line of a statement its order by hand: for a line the statement
+// printed without an FO number ("n/a"), or with one that is not an order.
+// The order has to exist (create it first if it does not).
+//   - Before the statement is accepted this only ties the two together; the
+//     line is then judged like any other.
+//   - After it was accepted, the line is settled there and then: the order
+//     is marked or corrected exactly as accepting would have done.
+// An empty FO number takes a hand-given link off again (before accepting).
+export async function linkReceiptLine(lineId: string, refTyped: string): Promise<ActionState> {
+  const user = await requireUser();
+  if (user.role === "staff") return NOT_FOR_STAFF;
+  if (!isUuid(String(lineId))) return { error: "That line no longer exists." };
+  const typed = String(refTyped ?? "").toUpperCase().replace(/\s+/g, "");
+  const digits = /^(?:FO)?(\d{1,12})$/.exec(typed)?.[1];
+  if (typed !== "" && digits === undefined) {
+    return { error: "Type the order's FO number, like FO046." };
+  }
+  const { timezone } = await getPrefs();
+
+  let linked: { invoiceNo: string; what: string } | null = null;
+  try {
+    await db.transaction(async (tx) => {
+      const [line] = await tx
+        .select()
+        .from(deliveryReceiptLines)
+        .where(eq(deliveryReceiptLines.id, lineId))
+        .for("update");
+      if (!line) throw new Refused("That line no longer exists.");
+      const [receipt] = await tx
+        .select()
+        .from(deliveryReceipts)
+        .where(eq(deliveryReceipts.id, line.receiptId));
+      if (!receipt) throw new Refused("That statement no longer exists.");
+      const accepted = receipt.acceptedAt !== null;
+      const label = line.tracking ?? `line ${line.sr}`;
+
+      if (digits === undefined) {
+        if (accepted) {
+          throw new Refused("This statement was accepted, so the line keeps the order it has.");
+        }
+        // Back to whatever the statement itself says.
+        const own = orderFor(await ordersByRef(tx, [line.ref]), line.ref);
+        await tx
+          .update(deliveryReceiptLines)
+          .set({ linkedRef: null, orderId: own?.id ?? null })
+          .where(eq(deliveryReceiptLines.id, lineId));
+        linked = { invoiceNo: receipt.invoiceNo, what: `Took the hand-given order off ${label}` };
+        return;
+      }
+
+      const ref = `FO${digits}`;
+      const order = orderFor(await ordersByRef(tx, [ref], true), ref);
+      if (!order) {
+        throw new Refused(`${ref} is not an order in the system. Create the order first, then link it.`);
+      }
+      if (!accepted) {
+        await tx
+          .update(deliveryReceiptLines)
+          .set({ linkedRef: nameOf(order), orderId: order.id })
+          .where(eq(deliveryReceiptLines.id, lineId));
+        linked = { invoiceNo: receipt.invoiceNo, what: `Linked ${label} to Order ${nameOf(order)}` };
+        return;
+      }
+
+      if (line.outcome !== "missing") throw new Refused("This line already has its order.");
+      // Is the order already settled by another line of an accepted statement?
+      const [earlier] = await tx
+        .select({ invoiceNo: deliveryReceipts.invoiceNo, status: deliveryReceiptLines.status })
+        .from(deliveryReceiptLines)
+        .innerJoin(deliveryReceipts, eq(deliveryReceipts.id, deliveryReceiptLines.receiptId))
+        .where(
+          and(
+            eq(deliveryReceiptLines.orderId, order.id),
+            isNotNull(deliveryReceipts.acceptedAt),
+            ne(deliveryReceiptLines.id, lineId),
+          ),
+        );
+      const sameKind = earlier && kindOf(earlier.status) === kindOf(line.status);
+      const judged = judge(line, order, sameKind ? earlier.invoiceNo : null);
+      await tx
+        .update(deliveryReceiptLines)
+        .set({ linkedRef: nameOf(order) })
+        .where(eq(deliveryReceiptLines.id, lineId));
+      await applyJudged(tx, receipt, [{ line, order, ...judged }], timezone, user);
+      linked = {
+        invoiceNo: receipt.invoiceNo,
+        what: `Linked ${label} to Order ${nameOf(order)} and settled it`,
+      };
+    });
+  } catch (err) {
+    if (err instanceof Refused) return { error: err.message };
+    throw err;
+  }
+  const result = linked as { invoiceNo: string; what: string } | null;
+  if (result) {
+    await audit(user, {
+      area: "money",
+      action: "money.receipt_line_linked",
+      subject: `Delivery receipt ${result.invoiceNo}`,
+      summary: result.what,
+    });
+  }
+  refresh();
+  return { ok: "Saved." };
 }
 
 class Refused extends Error {}

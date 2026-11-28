@@ -1,0 +1,1 @@
+ALTER TABLE "delivery_receipt_lines" ADD COLUMN "linked_ref" text;

@@ -72,7 +72,7 @@ export default async function ReceiptPage({ params }: PageProps<"/accounts/recei
     ? new Map()
     : await ordersByRef(
         db,
-        lines.map((line) => line.ref),
+        lines.map((line) => line.linkedRef ?? line.ref),
       );
   const recorded = accepted
     ? await db
@@ -105,7 +105,7 @@ export default async function ReceiptPage({ params }: PageProps<"/accounts/recei
           )
       : [];
 
-  const rows: (SettleRow & { verdict: Verdict; fixes: number; marks: boolean })[] = lines.map((line) => {
+  const rows: (SettleRow & { verdict: Verdict; fixes: number; marks: boolean })[] = lines.map((line): SettleRow & { verdict: Verdict; fixes: number; marks: boolean } => {
     const base = {
       key: line.id,
       who: [line.consignee, line.phone].filter(Boolean).join(" · "),
@@ -127,9 +127,14 @@ export default async function ReceiptPage({ params }: PageProps<"/accounts/recei
         verdict,
         fixes: 0,
         marks: false,
+        // A line that never found its order can still be given one.
+        link:
+          verdict === "missing" || line.linkedRef
+            ? { stated: line.ref, byHand: !!line.linkedRef, open: verdict === "missing", canClear: false }
+            : undefined,
       };
     }
-    const order = orderFor(found, line.ref);
+    const order = orderFor(found, line.linkedRef ?? line.ref);
     const earlier =
       order &&
       before.find((old) => old.orderId === order.id && kindOf(old.status) === kindOf(line.status));
@@ -143,6 +148,10 @@ export default async function ReceiptPage({ params }: PageProps<"/accounts/recei
       verdict: judged.verdict,
       fixes: judged.verdict === "differs" ? 1 : 0,
       marks: !!(judged.fix.deliver || judged.fix.cancel),
+      link:
+        judged.verdict === "missing" || line.linkedRef
+          ? { stated: line.ref, byHand: !!line.linkedRef, open: true, canClear: !!line.linkedRef }
+          : undefined,
     };
   });
   const count = (verdicts: Verdict[]) => rows.filter((row) => verdicts.includes(row.verdict)).length;
@@ -269,6 +278,7 @@ export default async function ReceiptPage({ params }: PageProps<"/accounts/recei
           settle: row.settle,
           tone: row.tone,
           notes: row.notes,
+          link: row.link,
         }))}
         currency={currency}
         compared

@@ -1,7 +1,9 @@
 "use client";
 
+import { Check, Pencil, X } from "lucide-react";
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { useRef, useState, useTransition } from "react";
+import { linkReceiptLine } from "./actions";
 
 export type Tone = "green" | "blue" | "red";
 
@@ -19,6 +21,10 @@ export type SettleRow = {
   // How the line reads next to the system (a statement's lines only).
   tone?: Tone;
   notes?: string[];
+  // A statement line whose order can be given by hand: what the statement
+  // printed, whether a hand-given number is on it now, whether it can still
+  // be changed, and whether it can be taken off again.
+  link?: { stated: string; byHand: boolean; open: boolean; canClear: boolean };
 };
 
 const toneName: Record<Tone, string> = {
@@ -31,6 +37,93 @@ const toneDot: Record<Tone, string> = {
   blue: "bg-sky-500",
   green: "bg-emerald-500",
 };
+// The pencil beside a line's order number: type the FO number of the order
+// this line is really for. The order has to exist already.
+function LinkOrder({ row }: { row: SettleRow }) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [working, start] = useTransition();
+  const link = row.link!;
+  const send = (ref: string) =>
+    start(async () => {
+      const result = await linkReceiptLine(row.key, ref);
+      setError(result?.error ?? null);
+      if (!result?.error) setEditing(false);
+    });
+
+  if (!editing) {
+    return (
+      <button
+        type="button"
+        data-link-order
+        aria-label={`Set the order for ${row.ref}`}
+        title="Give this line its order number"
+        onClick={() => {
+          setText(link.byHand ? row.ref : "");
+          setError(null);
+          setEditing(true);
+        }}
+        className="ml-1 inline-flex size-6 cursor-pointer items-center justify-center rounded align-middle text-stone-400 hover:bg-brand-100 hover:text-brand"
+      >
+        <Pencil className="size-3.5" />
+      </button>
+    );
+  }
+  return (
+    <form
+      data-link-form
+      className="mt-1 flex flex-wrap items-center gap-1 font-normal"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!working) send(text);
+      }}
+    >
+      <input
+        autoFocus
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        aria-label="Order number for this line"
+        placeholder="FO046"
+        className="input w-24 px-2 py-1 text-xs font-semibold uppercase"
+      />
+      <button
+        type="submit"
+        disabled={working || text.trim() === ""}
+        aria-label="Link this order"
+        title="Link this order"
+        className="btn btn-sm px-2"
+      >
+        <Check className="size-3.5" />
+      </button>
+      <button
+        type="button"
+        aria-label="Leave it"
+        title="Leave it"
+        onClick={() => setEditing(false)}
+        className="btn-secondary btn-sm px-2"
+      >
+        <X className="size-3.5" />
+      </button>
+      {link.canClear && (
+        <button
+          type="button"
+          disabled={working}
+          onClick={() => send("")}
+          className="cursor-pointer text-[11px] font-semibold text-brand underline"
+        >
+          Remove link
+        </button>
+      )}
+      {error && (
+        <span role="alert" className="block w-full text-[11px] font-semibold whitespace-normal text-rose-700">
+          {error}
+        </span>
+      )}
+    </form>
+  );
+}
+
 const toneRow: Record<Tone, string> = {
   red: "bg-rose-50/70",
   blue: "bg-sky-50/70",
@@ -187,6 +280,13 @@ export function SettleTable({
                       </Link>
                     ) : (
                       row.ref
+                    )}
+                    {row.link?.open && <LinkOrder row={row} />}
+                    {/* Given by hand: what the statement itself printed stays visible. */}
+                    {row.link?.byHand && (
+                      <span className="block text-[11px] font-normal text-stone-500" data-linked-by-hand>
+                        linked by hand · statement says {row.link.stated}
+                      </span>
                     )}
                   </td>
                   <td className={cell + " whitespace-nowrap text-stone-600"}>{row.day}</td>
