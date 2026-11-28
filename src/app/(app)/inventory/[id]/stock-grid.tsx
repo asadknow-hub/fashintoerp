@@ -1,5 +1,6 @@
 "use client";
 
+import { confirmBox } from "@/components/ask";
 import { Shirt } from "lucide-react";
 import {
   startTransition,
@@ -503,10 +504,11 @@ export function StockGrid({
                           <button
                             type="button"
                             disabled={working}
-                            onClick={() => {
+                            onClick={async () => {
                               if (
-                                window.confirm(
+                                await confirmBox(
                                   `This corrects the stock by what this count found (${then}). Pieces packed for orders not yet sent out were allowed for. Continue?`,
+                                  { title: "Use this count as stock", yes: "Yes, correct the stock" },
                                 )
                               ) {
                                 act(() => applyCount(count.id));
@@ -521,11 +523,13 @@ export function StockGrid({
                           <button
                             type="button"
                             disabled={working}
-                            onClick={() => {
+                            onClick={async () => {
                               if (
-                                window.confirm(
-                                  "Delete this count? Stock will not change.",
-                                )
+                                await confirmBox("Delete this count? Stock will not change.", {
+                                  title: "Delete count",
+                                  yes: "Delete",
+                                  danger: true,
+                                })
                               ) {
                                 act(() => deleteCount(count.id));
                               }

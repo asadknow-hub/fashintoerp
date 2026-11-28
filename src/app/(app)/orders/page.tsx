@@ -33,6 +33,7 @@ import {
 } from "@/lib/format";
 import { cityCode } from "@/lib/locations";
 import { getPrefs } from "@/lib/settings";
+import { RememberList } from "./list-place";
 import { OrderActions, type OrderCard } from "./order-actions";
 import { OrderBoard } from "./order-board";
 import { OrderSearch } from "./order-search";
@@ -408,8 +409,16 @@ export default async function OrdersPage({
     );
   };
 
+  // This list's own address, remembered for the way back from an order.
+  const here = new URLSearchParams();
+  for (const key of ["view", "status", "product", "q", "sort", "dir", "page"]) {
+    const value = params[key];
+    if (typeof value === "string" && value) here.set(key, value);
+  }
+
   return (
     <>
+      <RememberList href={here.size ? `/orders?${here}` : "/orders"} />
       <PageHeader
         title={board ? "Order Board" : filter.key === "returned" ? "Order Returns" : "Orders"}
         subtitle={

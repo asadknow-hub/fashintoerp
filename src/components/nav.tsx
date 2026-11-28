@@ -16,6 +16,7 @@ import {
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useState } from "react";
+import { BackToOrders } from "@/app/(app)/orders/list-place";
 
 // `manager` marks what only Owners and the System Admin get: the money of
 // the business, adding products, staff accounts and the activity log.
@@ -223,12 +224,19 @@ export function Crumbs() {
     <p data-crumbs className="flex min-w-0 items-center gap-2 text-sm whitespace-nowrap">
       {last ? (
         <>
-          <Link
-            href={entry?.href ?? "/"}
-            className="font-medium text-stone-500 hover:text-brand max-sm:hidden"
-          >
-            {here.section}
-          </Link>
+          {here.section === "Orders" && here.page ? (
+            // From an order: back to the list as it was left.
+            <BackToOrders className="font-medium text-stone-500 hover:text-brand max-sm:hidden">
+              {here.section}
+            </BackToOrders>
+          ) : (
+            <Link
+              href={entry?.href ?? "/"}
+              className="font-medium text-stone-500 hover:text-brand max-sm:hidden"
+            >
+              {here.section}
+            </Link>
+          )}
           <span className="text-stone-400 max-sm:hidden">/</span>
           <span className="truncate font-bold text-stone-900">{last}</span>
         </>

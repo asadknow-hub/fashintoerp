@@ -1,5 +1,6 @@
 "use client";
 
+import { confirmBox } from "@/components/ask";
 import { BadgeCheck, FileUp, RefreshCw, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -146,17 +147,18 @@ export function ReceiptControls({
         <button
           type="button"
           disabled={working}
-          onClick={() => {
+          onClick={async () => {
             const parts = [
               toMark > 0 ? `${count(toMark, "order is", "orders are")} marked from it` : "",
               toCorrect > 0 ? `${count(toCorrect, "figure is", "figures are")} taken from it` : "",
               toCheck > 0 ? `${count(toCheck, "line stays", "lines stay")} for you to check` : "",
             ].filter(Boolean);
             if (
-              window.confirm(
+              await confirmBox(
                 `Accept statement ${invoiceNo}?` +
                   (parts.length ? ` ${parts.join(", ")}.` : " Every line already matches.") +
                   " Its lines then count as settled.",
+                { title: "Accept statement", yes: "Yes, accept it" },
               )
             ) {
               run(() => acceptReceipt(id));
@@ -180,12 +182,17 @@ export function ReceiptControls({
       <button
         type="button"
         disabled={working}
-        onClick={() => {
+        onClick={async () => {
           if (
-            window.confirm(
+            await confirmBox(
               accepted
                 ? `Delete statement ${invoiceNo}? Its orders will show as owed again. What it marked on the orders stays.`
                 : `Discard statement ${invoiceNo}? Nothing was changed by it.`,
+              {
+                title: accepted ? "Delete statement" : "Discard statement",
+                yes: accepted ? "Delete" : "Discard",
+                danger: true,
+              },
             )
           ) {
             run(() => deleteReceipt(id));

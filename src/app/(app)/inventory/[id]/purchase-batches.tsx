@@ -1,5 +1,6 @@
 "use client";
 
+import { confirmBox } from "@/components/ask";
 import { Boxes, Pencil, Plus, Trash2 } from "lucide-react";
 import { startTransition, useActionState, useEffect, useState } from "react";
 import type { ActionState } from "@/components/action-form";
@@ -460,11 +461,19 @@ function BatchModal({
               type="button"
               disabled={pending}
               aria-label="Delete this batch"
-              onClick={() => {
+              onClick={async () => {
                 const question = recordOnly
                   ? "Delete this purchase record? Stock will not change."
                   : `Delete this batch? Its ${batch.units} pieces will be taken out of stock.`;
-                if (window.confirm(question)) onDelete();
+                if (
+                  await confirmBox(question, {
+                    title: recordOnly ? "Delete purchase record" : "Delete batch",
+                    yes: "Delete",
+                    danger: true,
+                  })
+                ) {
+                  onDelete();
+                }
               }}
               className="btn-secondary text-rose-700"
             >

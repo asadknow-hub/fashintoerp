@@ -1,5 +1,6 @@
 "use client";
 
+import { confirmBox } from "@/components/ask";
 import { Plus, Trash2 } from "lucide-react";
 import { useActionState, useState, useTransition } from "react";
 import { addCompany, removeCompany, updateCompany } from "./actions";
@@ -147,8 +148,14 @@ function Row({ company }: { company: CompanyRow }) {
           disabled={removing}
           aria-label={`Remove ${company.name}`}
           title="Remove this company"
-          onClick={() => {
-            if (window.confirm(`Remove ${company.name}? Orders already sent with it keep its name.`)) {
+          onClick={async () => {
+            if (
+              await confirmBox(`Remove ${company.name}? Orders already sent with it keep its name.`, {
+                title: "Remove company",
+                yes: "Remove",
+                danger: true,
+              })
+            ) {
               startRemove(async () => {
                 await removeCompany(company.id);
               });

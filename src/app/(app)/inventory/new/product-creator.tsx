@@ -1,5 +1,6 @@
 "use client";
 
+import { confirmBox } from "@/components/ask";
 import { useRouter } from "next/navigation";
 import { useEffect, useState, useSyncExternalStore, useTransition } from "react";
 import { MediaManager, type MediaItem } from "@/components/media-manager";
@@ -268,8 +269,16 @@ function Editor({
           You have an unsaved product from before. It&apos;s all still here.
           <button
             type="button"
-            onClick={() => {
-              if (window.confirm("Throw away this unsaved product and its photos?")) void startOver();
+            onClick={async () => {
+              if (
+                await confirmBox("Throw away this unsaved product and its photos?", {
+                  title: "Start over",
+                  yes: "Yes, throw it away",
+                  danger: true,
+                })
+              ) {
+                void startOver();
+              }
             }}
             className="cursor-pointer font-semibold underline"
           >
@@ -540,7 +549,12 @@ function Editor({
                 onClick={async () => {
                   if (
                     started(form) &&
-                    !window.confirm("Throw away what you typed for this product, and its photos?")
+                    !(await confirmBox("Throw away what you typed for this product, and its photos?", {
+                      title: "Cancel this product",
+                      yes: "Yes, throw it away",
+                      no: "Keep editing",
+                      danger: true,
+                    }))
                   ) {
                     return;
                   }

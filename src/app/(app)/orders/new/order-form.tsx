@@ -1,5 +1,6 @@
 "use client";
 
+import { askText, confirmBox } from "@/components/ask";
 import {
   ArrowUpRight,
   Building2,
@@ -193,9 +194,9 @@ function PlaceField({
       <select
         aria-label={label}
         value={value}
-        onChange={(event) => {
+        onChange={async (event) => {
           if (event.target.value !== OTHER) return onChange(event.target.value);
-          const typed = (window.prompt(`Type the ${label.toLowerCase()}:`) ?? "").trim();
+          const typed = ((await askText(`Type the ${label.toLowerCase()}:`, { title: label })) ?? "").trim();
           if (typed) onChange(typed.slice(0, 60));
         }}
         className={selectInside + (value ? "" : " font-medium text-stone-900")}
@@ -1980,8 +1981,16 @@ function Editor({
         <div className="min-w-64 flex-1 space-y-3">
           <button
             type="button"
-            onClick={() => {
-              if (window.confirm("Clear this order and start again?")) startOver();
+            onClick={async () => {
+              if (
+                await confirmBox("Clear this order and start again?", {
+                  title: "Clear Order",
+                  yes: "Yes, clear it",
+                  danger: true,
+                })
+              ) {
+                startOver();
+              }
             }}
             className="btn-secondary h-11 px-4"
           >

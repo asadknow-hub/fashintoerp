@@ -58,6 +58,7 @@ export default async function EditStaffPage({ params }: PageProps<"/staff/[id]">
           submit="Delete staff member"
           submitClassName="btn-secondary text-rose-700"
           confirm={`Delete ${staff.name}? This can't be undone.`}
+          danger
           className="card space-y-2 p-3"
         >
           <h2 className="text-sm font-bold text-stone-900">Delete</h2>

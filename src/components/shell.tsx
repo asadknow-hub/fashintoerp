@@ -2,6 +2,7 @@
 
 import { Menu as MenuIcon } from "lucide-react";
 import { useState, useSyncExternalStore } from "react";
+import { AskHost } from "./ask";
 
 const KEY = "fashinto:menu-hidden";
 const CHANGED = "fashinto:menu";
@@ -88,6 +89,7 @@ export function Shell({
         </header>
         <main className="min-w-0 flex-1 px-3 py-4 md:px-5">{children}</main>
       </div>
+      <AskHost />
     </div>
   );
 }

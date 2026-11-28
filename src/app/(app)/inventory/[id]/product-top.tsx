@@ -1,5 +1,6 @@
 "use client";
 
+import { askText } from "@/components/ask";
 import {
   Archive,
   ArchiveRestore,
@@ -300,11 +301,11 @@ export function ProductTop({
                   <select
                     aria-label="Category"
                     value={category}
-                    onChange={(event) => {
+                    onChange={async (event) => {
                       if (event.target.value !== NEW)
                         return setCategory(event.target.value);
                       const typed = (
-                        window.prompt("Name of the new category:") ?? ""
+                        (await askText("Name of the new category:", { title: "New category" })) ?? ""
                       ).trim();
                       if (typed) setCategory(typed.slice(0, 60));
                     }}

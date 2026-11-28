@@ -1,5 +1,6 @@
 "use client";
 
+import { confirmBox } from "@/components/ask";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { useActionState, useState, useTransition } from "react";
 import { Modal } from "@/components/modal";
@@ -177,8 +178,16 @@ export function TransactionButton({
                 <button
                   type="button"
                   disabled={removing}
-                  onClick={() => {
-                    if (!window.confirm(`Delete "${line.purpose}" from the accounts?`)) return;
+                  onClick={async () => {
+                    if (
+                      !(await confirmBox(`Delete "${line.purpose}" from the accounts?`, {
+                        title: "Delete transaction",
+                        yes: "Delete",
+                        danger: true,
+                      }))
+                    ) {
+                      return;
+                    }
                     startRemove(async () => {
                       const outcome = await deleteTransaction(line.id);
                       if (outcome?.error) setGone(outcome.error);

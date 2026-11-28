@@ -1,6 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
+import { confirmBox } from "./ask";
 import { useActionState, useEffect, useRef, startTransition, useTransition } from "react";
 
 // "go" is the page to open after a successful save.
@@ -20,6 +21,7 @@ export function ActionForm({
   submitClassName = "btn",
   footerClassName,
   confirm,
+  danger = false,
   disabled = false,
   onSaved,
   working = "Saving…",
@@ -32,6 +34,8 @@ export function ActionForm({
   // Wraps the message and button, for forms that need them laid out specially.
   footerClassName?: string;
   confirm?: string;
+  // The question is about removing something: its "yes" is shown in red.
+  danger?: boolean;
   // Holds the button back while something on the form still needs fixing.
   disabled?: boolean;
   // Runs after a successful save, before moving to the next page.
@@ -69,11 +73,12 @@ export function ActionForm({
     <form
       ref={ref}
       className={className}
-      onSubmit={(event) => {
+      onSubmit={async (event) => {
         event.preventDefault();
         if (disabled) return;
-        if (confirm && !window.confirm(confirm)) return;
-        const data = new FormData(event.currentTarget);
+        const form = event.currentTarget;
+        if (confirm && !(await confirmBox(confirm, { yes: submit, danger }))) return;
+        const data = new FormData(form);
         startTransition(() => run(data));
       }}
     >

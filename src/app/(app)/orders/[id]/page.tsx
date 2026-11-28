@@ -34,6 +34,7 @@ import { colorDot } from "@/lib/colors";
 import { formatDateTime, formatMoney, isUuid, orderName } from "@/lib/format";
 import { getPrefs } from "@/lib/settings";
 import { addOrderNote } from "../actions";
+import { BackToOrders } from "../list-place";
 import type { OrderCard } from "../order-actions";
 import {
   type BackItem,
@@ -408,13 +409,12 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
     <div className="space-y-4" data-order-page>
       {/* ---------- Title ---------- */}
       <div className="flex items-start gap-3">
-        <Link
-          href="/orders"
+        <BackToOrders
           aria-label="Back to orders"
           className="card mt-1 flex size-10 shrink-0 items-center justify-center text-stone-700 hover:text-brand"
         >
           <ArrowLeft className="size-5" />
-        </Link>
+        </BackToOrders>
         <div className="min-w-0">
           <h1 className="flex flex-wrap items-center gap-3 text-2xl leading-tight font-extrabold tracking-tight">
             Order {name}

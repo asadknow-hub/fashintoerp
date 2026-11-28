@@ -1,5 +1,6 @@
 "use client";
 
+import { askText, confirmBox } from "@/components/ask";
 import { upload } from "@vercel/blob/client";
 import { ImagePlus, Play, Plus, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState, useTransition } from "react";
@@ -154,9 +155,9 @@ function TagSelect({
       aria-label={label}
       disabled={disabled}
       value={value}
-      onChange={(event) => {
+      onChange={async (event) => {
         if (event.target.value !== CUSTOM) return onChange(event.target.value);
-        const typed = cleanTag(window.prompt("Name for this tag:") ?? "");
+        const typed = cleanTag((await askText("Name for this tag:", { title: "New tag" })) ?? "");
         if (typed) onChange(typed);
       }}
       className={className}
@@ -433,8 +434,10 @@ export function MediaManager({
                 disabled={working || readOnly}
                 aria-label="Delete this file"
                 title="Delete this file"
-                onClick={() => {
-                  if (window.confirm("Delete this file?")) act(() => onRemove(selected.id));
+                onClick={async () => {
+                  if (await confirmBox("Delete this file?", { title: "Delete file", yes: "Delete", danger: true })) {
+                    act(() => onRemove(selected.id));
+                  }
                 }}
                 className="absolute top-2 right-2 flex size-7 cursor-pointer items-center justify-center rounded-full bg-white/90 text-stone-700 opacity-0 shadow transition group-hover:opacity-100 hover:bg-rose-600 hover:text-white focus:opacity-100 [@media(hover:none)]:opacity-100"
               >

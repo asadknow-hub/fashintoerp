@@ -1,5 +1,6 @@
 "use client";
 
+import { confirmBox } from "@/components/ask";
 import {
   ArrowLeftRight,
   Ban,
@@ -18,6 +19,7 @@ import { useActionState, useEffect, useRef, useState, useTransition } from "reac
 import { Modal } from "@/components/modal";
 import { pieceCost } from "@/lib/offer";
 import { deleteOrder, editOrder, editOrderItems, markRefund, settleItem } from "../actions";
+import { returnToOrders } from "../list-place";
 import { type ActionView, type Company, type OrderCard, StepsModal } from "../order-actions";
 
 // The card at the top right of an order: what can be done with it now.
@@ -141,8 +143,12 @@ export function ItemsBack({
 }) {
   const [working, startWork] = useTransition();
   const [error, setError] = useState<string | null>(null);
-  const settle = (id: string, state: "stock" | "discarded" | "none" | "waiting", ask?: string) => {
-    if (ask && !window.confirm(ask)) return;
+  const settle = async (
+    id: string,
+    state: "stock" | "discarded" | "none" | "waiting",
+    ask?: { title: string; text: string; yes: string; danger?: boolean },
+  ) => {
+    if (ask && !(await confirmBox(ask.text, ask))) return;
     startWork(async () => {
       const result = await settleItem(id, state);
       setError(result?.error ?? null);
@@ -211,7 +217,11 @@ export function ItemsBack({
                     settle(
                       item.id,
                       "stock",
-                      "Put this back into stock? Only do it when the piece is in your hands: it can't be undone.",
+                      {
+                        title: `Back in stock: ${item.quantity} × ${item.label}`,
+                        text: "Put this back into stock? Only do it when the piece is in your hands: it can't be undone.",
+                        yes: "Yes, back in stock",
+                      },
                     )
                   }
                   className="btn btn-sm"
@@ -225,7 +235,12 @@ export function ItemsBack({
                     settle(
                       item.id,
                       "discarded",
-                      "Mark this item as discarded? It will not be added to stock, and this can't be undone.",
+                      {
+                        title: `Discard: ${item.quantity} × ${item.label}`,
+                        text: "Mark this item as discarded? It will not be added to stock, and this can't be undone.",
+                        yes: "Yes, discard it",
+                        danger: true,
+                      },
                     )
                   }
                   className="btn-secondary btn-sm text-rose-700"
@@ -321,7 +336,9 @@ export function EditOrder({
   useEffect(() => {
     if (gone?.go && !left.current) {
       left.current = true;
-      router.push(gone.go);
+      // Back to the list as it was left (its filter, sorting and page).
+      if (gone.go === "/orders") returnToOrders(router);
+      else router.push(gone.go);
       // The list may have been opened before: fetch it afresh, without the
       // order that is gone.
       router.refresh();
@@ -539,8 +556,15 @@ export function RefundSent({
           <button
             type="button"
             disabled={working}
-            onClick={() => {
-              if (window.confirm(`Mark the refund of ${amount} as sent to the customer?`)) mark(true);
+            onClick={async () => {
+              if (
+                await confirmBox(`Mark the refund of ${amount} as sent to the customer?`, {
+                  title: "Refund sent",
+                  yes: "Yes, it was sent",
+                })
+              ) {
+                mark(true);
+              }
             }}
             className="btn btn-sm"
           >
