@@ -5,7 +5,10 @@ import Link from "next/link";
 import { useRef, useState, useTransition } from "react";
 import { linkReceiptLine } from "./actions";
 
-export type Tone = "green" | "blue" | "red";
+// red: someone has to do something; amber: only a figure differs, and
+// accepting takes theirs; blue: accepting marks the order; green: the same
+// on both sides.
+export type Tone = "green" | "blue" | "amber" | "red";
 
 export type SettleRow = {
   key: string;
@@ -29,11 +32,13 @@ export type SettleRow = {
 
 const toneName: Record<Tone, string> = {
   red: "Needs a look",
+  amber: "Figure differs",
   blue: "Will be marked",
   green: "Matches",
 };
 const toneDot: Record<Tone, string> = {
   red: "bg-rose-500",
+  amber: "bg-amber-500",
   blue: "bg-sky-500",
   green: "bg-emerald-500",
 };
@@ -126,6 +131,7 @@ function LinkOrder({ row }: { row: SettleRow }) {
 
 const toneRow: Record<Tone, string> = {
   red: "bg-rose-50/70",
+  amber: "bg-amber-50/80",
   blue: "bg-sky-50/70",
   green: "",
 };
@@ -184,7 +190,7 @@ export function SettleTable({
     <div data-settle>
       {compared && (
         <div className="mb-2 flex flex-wrap gap-1" data-settle-kinds>
-          {(["all", "red", "blue", "green"] as const).map((kind) => {
+          {(["all", "red", "amber", "blue", "green"] as const).map((kind) => {
             const count = kind === "all" ? rows.length : rows.filter((row) => row.tone === kind).length;
             if (kind !== "all" && count === 0) return null;
             return (
@@ -234,13 +240,13 @@ export function SettleTable({
               </th>
               <th className={head + " w-px"}>Sr</th>
               <th className={head + " w-px"}>Order</th>
+              {compared && <th className={head}>In your system</th>}
               <th className={head + " w-px"}>Date</th>
               <th className={head}>Customer</th>
               <th className={head}>Status</th>
               <th className={head + " w-px text-right"}>COD</th>
               <th className={head + " w-px text-right"}>Charges</th>
               <th className={head + " w-px text-right"}>To settle</th>
-              {compared && <th className={head}>In your system</th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-stone-100">
@@ -289,16 +295,8 @@ export function SettleTable({
                       </span>
                     )}
                   </td>
-                  <td className={cell + " whitespace-nowrap text-stone-600"}>{row.day}</td>
-                  <td className={cell}>{row.who}</td>
-                  <td className={cell}>{row.status}</td>
-                  <td className={cell + " text-right whitespace-nowrap"}>{money(row.cod)}</td>
-                  <td className={cell + " text-right whitespace-nowrap"}>{money(row.charges)}</td>
-                  <td className={cell + " text-right font-bold whitespace-nowrap"}>
-                    {money(row.settle)}
-                  </td>
                   {compared && (
-                    <td className={cell + " min-w-56 text-xs"}>
+                    <td className={cell + " max-w-80 min-w-52 text-xs"} data-verdict>
                       {row.tone && (
                         <span className="flex items-center gap-1.5 font-semibold">
                           <span className={"size-2 shrink-0 rounded-full " + toneDot[row.tone]} />
@@ -312,6 +310,14 @@ export function SettleTable({
                       ))}
                     </td>
                   )}
+                  <td className={cell + " whitespace-nowrap text-stone-600"}>{row.day}</td>
+                  <td className={cell}>{row.who}</td>
+                  <td className={cell}>{row.status}</td>
+                  <td className={cell + " text-right whitespace-nowrap"}>{money(row.cod)}</td>
+                  <td className={cell + " text-right whitespace-nowrap"}>{money(row.charges)}</td>
+                  <td className={cell + " text-right font-bold whitespace-nowrap"}>
+                    {money(row.settle)}
+                  </td>
                 </tr>
               );
             })}

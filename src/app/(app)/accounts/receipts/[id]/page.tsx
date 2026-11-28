@@ -32,7 +32,7 @@ import { type SettleRow, SettleTable, type Tone } from "../settle-table";
 const toneOf: Record<Verdict, Tone> = {
   match: "green",
   mark: "blue",
-  differs: "red",
+  differs: "amber",
   check: "red",
   missing: "red",
 };

@@ -1,10 +1,10 @@
 "use client";
 
-import { BadgeCheck, FileUp, Trash2 } from "lucide-react";
+import { BadgeCheck, FileUp, RefreshCw, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState, useTransition } from "react";
-import { acceptReceipt, deleteReceipt, setReceiptPaid } from "./actions";
+import { acceptReceipt, deleteReceipt, recheckReceipt, setReceiptPaid } from "./actions";
 
 // The box that takes the PDF a delivery company sent. The file is read by
 // the system and opens as a statement "to check": nothing changes until it
@@ -117,16 +117,31 @@ export function ReceiptControls({
   const router = useRouter();
   const [working, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
-  const run = (action: () => Promise<{ error?: string; go?: string } | null>) =>
+  // What "Check again" found, said in words.
+  const [said, setSaid] = useState<string | null>(null);
+  const run = (action: () => Promise<{ error?: string; go?: string; ok?: string } | null>, say = false) =>
     start(async () => {
       const result = await action();
       setError(result?.error ?? null);
+      setSaid(say ? (result?.ok ?? null) : null);
       if (result?.go) router.push(result.go);
     });
   const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
   return (
-    <div className="flex flex-wrap items-center gap-2" data-receipt-controls>
+    <div className="flex flex-wrap items-center justify-end gap-2" data-receipt-controls>
+      {/* After an order was created, linked or put right: read the statement
+          against the orders once more. */}
+      <button
+        type="button"
+        disabled={working}
+        data-recheck
+        title="Read the statement against your orders once more"
+        onClick={() => run(() => recheckReceipt(id), true)}
+        className="btn-secondary"
+      >
+        <RefreshCw className={"size-4 " + (working ? "animate-spin" : "")} /> Check again
+      </button>
       {!accepted && (
         <button
           type="button"
@@ -181,8 +196,13 @@ export function ReceiptControls({
         <Trash2 className="size-4" /> {accepted ? "Delete" : "Discard"}
       </button>
       {error && (
-        <p role="alert" className="w-full text-sm font-semibold text-rose-700">
+        <p role="alert" className="w-full text-right text-sm font-semibold text-rose-700">
           {error}
+        </p>
+      )}
+      {said && !error && (
+        <p role="status" data-recheck-said className="w-full text-right text-sm font-semibold text-emerald-700">
+          {said}
         </p>
       )}
     </div>

@@ -395,6 +395,91 @@ export async function linkReceiptLine(lineId: string, refTyped: string): Promise
   return { ok: "Saved." };
 }
 
+// "Check again" on a statement. One that is still to be checked is simply
+// read against the orders afresh (the page does that every time it opens).
+// On one that was accepted, the lines left "to look at" are judged again:
+// if the order was created, linked or put right since, the line is settled
+// now, exactly as accepting would have done.
+export async function recheckReceipt(receiptId: string): Promise<ActionState> {
+  const user = await requireUser();
+  if (user.role === "staff") return NOT_FOR_STAFF;
+  if (!isUuid(String(receiptId))) return { error: "That statement no longer exists." };
+  const { timezone } = await getPrefs();
+  let said = "Checked again against your orders.";
+  try {
+    await db.transaction(async (tx) => {
+      const [receipt] = await tx
+        .select()
+        .from(deliveryReceipts)
+        .where(eq(deliveryReceipts.id, receiptId))
+        .for("update");
+      if (!receipt) throw new Refused("That statement no longer exists.");
+      if (!receipt.acceptedAt) return;
+      const open = await tx
+        .select()
+        .from(deliveryReceiptLines)
+        .where(
+          and(
+            eq(deliveryReceiptLines.receiptId, receiptId),
+            inArray(deliveryReceiptLines.outcome, ["check", "missing"]),
+          ),
+        );
+      if (open.length === 0) {
+        said = "Checked again: every line is already settled.";
+        return;
+      }
+      const found = await ordersByRef(
+        tx,
+        open.map((line) => line.linkedRef ?? line.ref),
+        true,
+      );
+      const orderIds = [...found.values()].map((order) => order.id);
+      const openIds = open.map((line) => line.id);
+      // Other settled lines for the same orders, on this statement or another.
+      const before = orderIds.length
+        ? await tx
+            .select({
+              orderId: deliveryReceiptLines.orderId,
+              status: deliveryReceiptLines.status,
+              invoiceNo: deliveryReceipts.invoiceNo,
+            })
+            .from(deliveryReceiptLines)
+            .innerJoin(deliveryReceipts, eq(deliveryReceipts.id, deliveryReceiptLines.receiptId))
+            .where(
+              and(
+                inArray(deliveryReceiptLines.orderId, orderIds),
+                isNotNull(deliveryReceipts.acceptedAt),
+                sql`${deliveryReceiptLines.id} not in (${sql.join(
+                  openIds.map((one) => sql`${one}::uuid`),
+                  sql`, `,
+                )})`,
+              ),
+            )
+        : [];
+      const judged = open.map((line) => {
+        const order = orderFor(found, line.linkedRef ?? line.ref);
+        const earlier =
+          order &&
+          before.find(
+            (old) => old.orderId === order.id && kindOf(old.status) === kindOf(line.status),
+          );
+        return { line, order, ...judge(line, order, earlier?.invoiceNo ?? null) };
+      });
+      await applyJudged(tx, receipt, judged, timezone, user);
+      const still = judged.filter((row) => row.verdict === "check" || row.verdict === "missing").length;
+      const count = (n: number) => `${n} ${n === 1 ? "line" : "lines"}`;
+      said =
+        `Checked again: ${count(judged.length - still)} settled now` +
+        (still ? `, ${count(still)} still ${still === 1 ? "needs" : "need"} you.` : ".");
+    });
+  } catch (err) {
+    if (err instanceof Refused) return { error: err.message };
+    throw err;
+  }
+  refresh();
+  return { ok: said };
+}
+
 class Refused extends Error {}
 type SQL = ReturnType<typeof sql>;
 
