@@ -239,7 +239,7 @@ export function StockGrid({
           <table className="w-full border-collapse text-sm tabular-nums">
             <thead>
               <tr>
-                <th className="th w-36 rounded-l-lg">Color</th>
+                <th className="th w-36 rounded-l-lg max-md:sticky max-md:left-0 max-md:z-[1]">Color</th>
                 {sizes.map((size) => (
                   <th key={size ?? "-"} className="th min-w-14 text-center">
                     {size ?? "One size"}
@@ -251,7 +251,7 @@ export function StockGrid({
             <tbody>
               {colors.map((color) => (
                 <tr key={color ?? "-"} className="border-b border-stone-100">
-                  <th className="px-3 py-1.5 text-left font-semibold whitespace-nowrap">
+                  <th className="px-3 py-1.5 text-left font-semibold whitespace-nowrap max-md:sticky max-md:left-0 max-md:z-[1] max-md:bg-white">
                     <span className="flex items-center gap-2">
                       <span
                         className="size-3 shrink-0 rounded-sm border border-stone-300"
@@ -359,7 +359,7 @@ export function StockGrid({
             </tbody>
             <tfoot>
               <tr className="bg-brand-100 font-bold">
-                <th className="rounded-l-lg px-3 py-2 text-left">Total</th>
+                <th className="rounded-l-lg px-3 py-2 text-left max-md:sticky max-md:left-0 max-md:z-[1] max-md:bg-brand-100">Total</th>
                 {sizes.map((size) => (
                   <td key={size ?? "-"} className="px-2 py-2 text-center">
                     {sum(variants.filter((v) => v.size === size))}

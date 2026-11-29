@@ -254,7 +254,7 @@ export function ProductTop({
         </div>
       </div>
 
-      <div className="grid gap-3 lg:grid-cols-[20rem_minmax(0,1fr)]">
+      <div className="grid gap-3 max-md:grid-cols-1 lg:grid-cols-[20rem_minmax(0,1fr)]">
         <MediaBlock
           productId={product.id}
           items={media}
@@ -268,7 +268,7 @@ export function ProductTop({
           {/* For staff every box here is shown but can't be changed. */}
           <fieldset
             disabled={!canEdit}
-            className="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]"
+            className="grid min-w-0 gap-4 max-md:grid-cols-1 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]"
           >
             <div className="space-y-2.5">
               <label className="block">

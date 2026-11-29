@@ -258,7 +258,7 @@ export function StaffDetails({
               "Payment history, advances, and salary-related transactions.",
             )}
             <div className="mx-4 overflow-x-auto rounded-xl border border-stone-200">
-              <table className="w-full min-w-[33rem] text-sm">
+              <table className="m-cards max-md:min-w-0 w-full min-w-[33rem] text-sm">
                 <thead className="border-b border-stone-200 bg-stone-50">
                   <tr>
                     <th className={th}>Date</th>
@@ -280,8 +280,8 @@ export function StaffDetails({
                   )}
                   {rows.map((row) => (
                     <tr key={row.id} data-pay-row={row.reference} className="group">
-                      <td className={td + " whitespace-nowrap"}>{dayLabel(row.day)}</td>
-                      <td className={td}>
+                      <td data-label="Date" className={td + " whitespace-nowrap"}>{dayLabel(row.day)}</td>
+                      <td data-label="Type" className={td}>
                         {row.kind === "salary" ? (
                           <span className="inline-flex items-center gap-1.5 rounded-full bg-brand-100 px-2.5 py-1 text-xs font-semibold whitespace-nowrap text-brand">
                             <Banknote className="size-3.5" /> Salary Payment
@@ -297,10 +297,10 @@ export function StaffDetails({
                           </span>
                         )}
                       </td>
-                      <td className={td + " text-right font-bold whitespace-nowrap tabular-nums"}>
+                      <td data-label="Amount" className={td + " text-right font-bold whitespace-nowrap tabular-nums"}>
                         {money(row.amount, currency)}
                       </td>
-                      <td className={td + " whitespace-nowrap"}>
+                      <td data-label="Method" className={td + " whitespace-nowrap"}>
                         <span className="flex items-center gap-2">
                           {row.method === "bank" ? (
                             <Landmark className="size-4 text-stone-600" />
@@ -313,8 +313,8 @@ export function StaffDetails({
                           <span className="block text-[11px] text-stone-500">{row.note}</span>
                         )}
                       </td>
-                      <td className={td + " whitespace-nowrap tabular-nums"}>{row.reference}</td>
-                      <td className={td}>
+                      <td data-label="Reference" className={td + " whitespace-nowrap tabular-nums"}>{row.reference}</td>
+                      <td data-label="Status" className={td}>
                         {row.kind === "salary" ? (
                           <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-800">
                             <span className="size-1.5 rounded-full bg-emerald-600" /> Paid

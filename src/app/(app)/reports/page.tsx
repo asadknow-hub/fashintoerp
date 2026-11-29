@@ -236,7 +236,7 @@ export default async function ReportsPage({ searchParams }: PageProps<"/reports"
       <Fresh at={builtAt()} />
       <PageHeader title="Reports" subtitle="Your business in numbers." />
 
-      <div className="mb-3 flex flex-wrap gap-1" aria-label="Period">
+      <div className="m-slide mb-3 flex flex-wrap gap-1" aria-label="Period">
         {periods.map((p) => (
           <Link
             key={p.key}
@@ -277,7 +277,7 @@ export default async function ReportsPage({ searchParams }: PageProps<"/reports"
       <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
         <Block title="Best sellers" subtitle={period.label} icon={<TrendingUp />} flush>
           <div className="overflow-x-auto px-4 pb-4">
-            <table className="w-full tabular-nums" data-best-sellers>
+            <table className="m-cards w-full tabular-nums" data-best-sellers>
               <thead>
                 <tr>
                   <th className="th rounded-l-lg">Product</th>
@@ -295,13 +295,13 @@ export default async function ReportsPage({ searchParams }: PageProps<"/reports"
                 )}
                 {best.map((row) => (
                   <tr key={row.id} className="hover:bg-stone-50">
-                    <td className="td font-semibold">
+                    <td data-main className="td font-semibold">
                       <Link href={`/inventory/${row.id}`} className="hover:text-brand hover:underline">
                         {row.name}
                       </Link>
                     </td>
-                    <td className="td text-center font-bold">{row.units}</td>
-                    <td className="td text-right">{formatMoney(row.revenue, currency)}</td>
+                    <td data-label="Units sold" className="td text-center font-bold">{row.units}</td>
+                    <td data-label="Revenue (COD)" className="td text-right">{formatMoney(row.revenue, currency)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -337,7 +337,7 @@ export default async function ReportsPage({ searchParams }: PageProps<"/reports"
           flush
         >
           <div className="overflow-x-auto px-4 pb-4">
-            <table className="w-full tabular-nums" data-payouts>
+            <table className="m-cards w-full tabular-nums" data-payouts>
               <thead>
                 <tr>
                   <th className="th rounded-l-lg">Delivery company</th>
@@ -357,11 +357,11 @@ export default async function ReportsPage({ searchParams }: PageProps<"/reports"
                 )}
                 {payouts.map((row) => (
                   <tr key={row.company} className="hover:bg-stone-50">
-                    <td className="td font-semibold">{row.company}</td>
-                    <td className="td text-center font-bold">{row.orders}</td>
-                    <td className="td text-right">{formatMoney(row.cod, currency)}</td>
-                    <td className="td text-right">− {formatMoney(row.charges, currency)}</td>
-                    <td className="td text-right font-bold">
+                    <td data-main className="td font-semibold">{row.company}</td>
+                    <td data-label="Delivered orders" className="td text-center font-bold">{row.orders}</td>
+                    <td data-label="Collected from customers" className="td text-right">{formatMoney(row.cod, currency)}</td>
+                    <td data-label="Their delivery charges" className="td text-right">− {formatMoney(row.charges, currency)}</td>
+                    <td data-label="You receive" className="td text-right font-bold">
                       {formatMoney(Number(row.cod) - Number(row.charges), currency)}
                     </td>
                   </tr>
@@ -371,10 +371,10 @@ export default async function ReportsPage({ searchParams }: PageProps<"/reports"
                 <tfoot>
                   <tr className="bg-brand-100 font-bold">
                     <td className="td rounded-l-lg">Total</td>
-                    <td className="td text-center">{payoutTotal.orders}</td>
-                    <td className="td text-right">{formatMoney(payoutTotal.cod, currency)}</td>
-                    <td className="td text-right">− {formatMoney(payoutTotal.charges, currency)}</td>
-                    <td className="td rounded-r-lg bg-brand text-right text-white">
+                    <td data-label="Delivered orders" className="td text-center">{payoutTotal.orders}</td>
+                    <td data-label="Collected from customers" className="td text-right">{formatMoney(payoutTotal.cod, currency)}</td>
+                    <td data-label="Their delivery charges" className="td text-right">− {formatMoney(payoutTotal.charges, currency)}</td>
+                    <td data-label="You receive" className="td rounded-r-lg bg-brand text-right text-white">
                       {formatMoney(payoutTotal.cod - payoutTotal.charges, currency)}
                     </td>
                   </tr>

@@ -188,7 +188,7 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
 
       <dl
         data-account-totals
-        className="card mb-3 grid grid-cols-3 gap-px overflow-hidden bg-stone-200 text-sm"
+        className="card mb-3 grid grid-cols-3 gap-px overflow-hidden bg-stone-200 text-sm max-sm:grid-cols-1"
       >
         {[
           ["Money out", `− ${formatMoney(totals.out, currency)}`, "text-rose-700"],
@@ -199,7 +199,10 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
             net < 0 ? "text-rose-700" : "",
           ],
         ].map(([label, text, tone]) => (
-          <div key={label} className="bg-white px-3 py-2">
+          <div
+            key={label}
+            className="bg-white px-3 py-2 max-sm:flex max-sm:items-center max-sm:justify-between max-sm:gap-3"
+          >
             <dt className="text-xs text-stone-500">{label}</dt>
             <dd className={"font-bold tabular-nums " + tone}>{text}</dd>
           </div>
@@ -207,14 +210,14 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
       </dl>
 
       <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-2">
-        <div className="flex flex-wrap gap-1" data-account-kinds>
+        <div className="m-slide flex flex-wrap gap-1" data-account-kinds>
           {kinds.map((option) => (
             <Link key={option.key} href={href({ kind: option.key })} className={pill(kind === option.key)}>
               {option.label}
             </Link>
           ))}
         </div>
-        <div className="flex flex-wrap gap-1" aria-label="Period">
+        <div className="m-slide flex flex-wrap gap-1" aria-label="Period">
           {namedPeriods.map((option) => (
             <Link
               key={option.key}
@@ -262,7 +265,7 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
         </Empty>
       ) : (
         <div className="card overflow-x-auto" data-transactions>
-          <table className="w-full text-sm tabular-nums">
+          <table className="m-cards w-full text-sm tabular-nums">
             <thead className="border-b border-stone-200">
               <tr>
                 <th className="th w-px whitespace-nowrap">Date</th>
@@ -275,8 +278,8 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
             <tbody className="divide-y divide-stone-100">
               {rows.map((row) => (
                 <tr key={row.source + row.id} data-source={row.source} className="hover:bg-stone-50">
-                  <td className="td whitespace-nowrap text-stone-600">{dayText(row.day)}</td>
-                  <td
+                  <td data-label="Date" className="td whitespace-nowrap text-stone-600">{dayText(row.day)}</td>
+                  <td data-label="Amount"
                     className={
                       "td text-right font-bold whitespace-nowrap " +
                       (row.amount === null
@@ -297,7 +300,7 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
                       `${row.direction === "in" ? "+" : "−"} ${formatMoney(row.amount, currency)}`
                     )}
                   </td>
-                  <td className="td">
+                  <td data-main className="td">
                     {row.source === "stock" ? (
                       <Link href={`/inventory/${row.product_id}`} className="hover:text-brand hover:underline">
                         {row.purpose}
@@ -314,7 +317,7 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
                       row.purpose
                     )}
                   </td>
-                  <td className="td font-semibold whitespace-nowrap">{row.by_name}</td>
+                  <td data-label="By" className="td font-semibold whitespace-nowrap">{row.by_name}</td>
                   <td className="td text-right">
                     {row.source === "manual" && (
                       <TransactionButton

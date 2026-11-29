@@ -116,7 +116,7 @@ export default async function ActivityPage({ searchParams }: PageProps<"/activit
       />
 
       <div className="mb-2 flex flex-wrap items-center gap-3">
-        <div className="flex flex-wrap gap-1" data-activity-areas>
+        <div className="m-slide flex flex-wrap gap-1" data-activity-areas>
           {areas.map((option) => (
             <Link
               key={option.key}
@@ -167,7 +167,7 @@ export default async function ActivityPage({ searchParams }: PageProps<"/activit
             <ClearProblems count={problems.length} />
           </div>
           <div className="card overflow-x-auto" data-problems>
-            <table className="w-full text-[13px] leading-snug">
+            <table className="m-cards w-full text-[13px] leading-snug">
               <thead className="border-b border-stone-200">
                 <tr>
                   <th className="th w-px whitespace-nowrap">When</th>
@@ -179,14 +179,14 @@ export default async function ActivityPage({ searchParams }: PageProps<"/activit
               <tbody className="divide-y divide-stone-100">
                 {problems.map((problem) => (
                   <tr key={problem.id} className="align-top">
-                    <td className="td whitespace-nowrap text-stone-600">
+                    <td data-label="When" className="td whitespace-nowrap text-stone-600">
                       {formatDateTime(problem.at, timezone)}
                     </td>
-                    <td className="td font-mono text-xs whitespace-nowrap">
+                    <td data-label="Where" className="td font-mono text-xs whitespace-nowrap">
                       {/* Without the address's technical tail. */}
                       {problem.path.replace(/\?_rsc=[^&\s]*$/, "").replace(/[?&]_rsc=[^&\s]*/, "")}
                     </td>
-                    <td className="td break-words">
+                    <td data-m="block" className="td break-words">
                       <b className="block font-semibold">{headline(problem.message)}</b>
                       <span className="mt-0.5 block font-mono text-[11px] break-all text-stone-500">
                         {problem.message.length > 320
@@ -194,7 +194,7 @@ export default async function ActivityPage({ searchParams }: PageProps<"/activit
                           : problem.message}
                       </span>
                     </td>
-                    <td className="td font-mono text-xs whitespace-nowrap text-stone-500">
+                    <td data-label="Code" className="td font-mono text-xs whitespace-nowrap text-stone-500">
                       {problem.digest ?? ""}
                     </td>
                   </tr>
@@ -210,7 +210,7 @@ export default async function ActivityPage({ searchParams }: PageProps<"/activit
         </Empty>
       ) : (
         <div className="card overflow-x-auto" data-activity>
-          <table className="w-full text-[13px] leading-snug">
+          <table className="m-cards w-full text-[13px] leading-snug">
             <thead className="border-b border-stone-200">
               <tr>
                 <th className="th w-px whitespace-nowrap">When</th>
@@ -222,11 +222,11 @@ export default async function ActivityPage({ searchParams }: PageProps<"/activit
             <tbody className="divide-y divide-stone-100">
               {rows.map((row) => (
                 <tr key={row.id} className="align-top hover:bg-stone-50">
-                  <td className="td whitespace-nowrap text-stone-600">
+                  <td data-label="When" className="td whitespace-nowrap text-stone-600">
                     {formatDateTime(row.at, timezone)}
                   </td>
-                  <td className="td font-semibold whitespace-nowrap">{row.userName}</td>
-                  <td className="td font-semibold whitespace-nowrap">
+                  <td data-label="Who" className="td font-semibold whitespace-nowrap">{row.userName}</td>
+                  <td data-label="On" className="td font-semibold whitespace-nowrap">
                     {row.orderId && stillThere.has(row.orderId) ? (
                       <Link href={`/orders/${row.orderId}`} className="text-brand hover:underline">
                         {row.subject}
@@ -239,7 +239,7 @@ export default async function ActivityPage({ searchParams }: PageProps<"/activit
                       row.subject
                     )}
                   </td>
-                  <td className="td">{row.summary}</td>
+                  <td data-m="block" className="td">{row.summary}</td>
                 </tr>
               ))}
             </tbody>

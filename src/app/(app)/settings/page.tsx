@@ -11,6 +11,7 @@ import { changePassword, createRecoveryCode, updateBusiness } from "./actions";
 import { Companies } from "./companies";
 import { Fresh } from "@/components/fresh";
 import { builtAt, heldPage } from "@/lib/page-life";
+import { InstallApp } from "@/components/install-app";
 
 export default async function SettingsPage() {
   "use cache: private";
@@ -39,6 +40,8 @@ export default async function SettingsPage() {
     <>
       <Fresh at={builtAt()} />
       <PageHeader title="Settings" />
+      {/* On a phone only: how to put the system on the home screen. */}
+      <InstallApp />
       {owner && (
         <div className="mb-3 flex flex-wrap gap-2" data-settings-links>
           <Link href="/staff" className="btn-secondary">

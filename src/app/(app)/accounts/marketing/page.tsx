@@ -186,7 +186,7 @@ export default async function MarketingPage() {
         </Empty>
       ) : (
         <div className="card overflow-x-auto" data-marketing>
-          <table className="w-full text-sm tabular-nums">
+          <table className="m-cards w-full text-sm tabular-nums">
             <thead className="border-b border-stone-200">
               <tr>
                 <th className="th">Product</th>
@@ -206,7 +206,7 @@ export default async function MarketingPage() {
                 const step = last ? last.after - last.before : 0;
                 return (
                   <tr key={row.id} data-spend={row.product} className="hover:bg-stone-50">
-                    <td className="td">
+                    <td data-main className="td">
                       <span className="flex items-center gap-2 font-semibold">
                         <Megaphone className="size-4 shrink-0 text-brand" />
                         <Link href={`/inventory/${row.productId}`} className="hover:text-brand hover:underline">
@@ -240,22 +240,22 @@ export default async function MarketingPage() {
                         </span>
                       )}
                     </td>
-                    <td className="td text-right font-bold whitespace-nowrap" data-spent>
+                    <td data-label="Spent so far" className="td text-right font-bold whitespace-nowrap" data-spent>
                       {formatMoney(row.spent, currency)}
                     </td>
-                    <td className="td text-right" data-orders>
+                    <td data-label="Orders" className="td text-right" data-orders>
                       {row.taken}
                     </td>
-                    <td className="td text-right font-bold whitespace-nowrap text-brand" data-cpa>
+                    <td data-label="CPA" className="td text-right font-bold whitespace-nowrap text-brand" data-cpa>
                       {per(row.spent, row.taken)}
                     </td>
-                    <td className="td text-right" data-kept>
+                    <td data-label="Delivered" className="td text-right" data-kept>
                       {row.kept}
                     </td>
-                    <td className="td text-right whitespace-nowrap" data-cpa-kept>
+                    <td data-label="Per delivered order" className="td text-right whitespace-nowrap" data-cpa-kept>
                       {per(row.spent, row.kept)}
                     </td>
-                    <td
+                    <td data-label="Profit per order"
                       className={
                         "td text-right font-bold whitespace-nowrap " +
                         (row.kept === 0 ? "" : row.profit < 0 ? "text-rose-700" : "text-emerald-700")
@@ -264,7 +264,7 @@ export default async function MarketingPage() {
                     >
                       {row.kept > 0 ? signed(row.profit / row.kept) : "—"}
                     </td>
-                    <td className="td text-xs whitespace-nowrap text-stone-600" data-last>
+                    <td data-label="Last update" className="td text-xs whitespace-nowrap text-stone-600" data-last>
                       {last && (
                         <>
                           {dayLabel(last.day)} · {step >= 0 ? "+" : "−"}

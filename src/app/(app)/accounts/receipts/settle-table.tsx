@@ -189,7 +189,7 @@ export function SettleTable({
   return (
     <div data-settle>
       {compared && (
-        <div className="mb-2 flex flex-wrap gap-1" data-settle-kinds>
+        <div className="m-slide mb-2 flex flex-wrap gap-1" data-settle-kinds>
           {(["all", "red", "amber", "blue", "green"] as const).map((kind) => {
             const count = kind === "all" ? rows.length : rows.filter((row) => row.tone === kind).length;
             if (kind !== "all" && count === 0) return null;
@@ -218,7 +218,7 @@ export function SettleTable({
       )}
 
       <div className="card overflow-x-auto">
-        <table className="w-full text-[13px] leading-snug tabular-nums">
+        <table className="m-cards w-full text-[13px] leading-snug tabular-nums">
           <thead className="border-b border-stone-200 bg-stone-50">
             <tr>
               <th className={head + " w-px"}>
@@ -268,7 +268,7 @@ export function SettleTable({
                     "align-top " + (row.tone ? toneRow[row.tone] : "") + (on ? "" : " opacity-45")
                   }
                 >
-                  <td className={cell}>
+                  <td data-label="Add up" className={cell}>
                     <input
                       type="checkbox"
                       aria-label={`Count ${row.ref}`}
@@ -278,8 +278,8 @@ export function SettleTable({
                       className="size-4 cursor-pointer accent-[#5b4fd9]"
                     />
                   </td>
-                  <td className={cell + " text-stone-500"}>{index + 1}</td>
-                  <td className={cell + " font-bold whitespace-nowrap"}>
+                  <td data-m="hide" className={cell + " text-stone-500"}>{index + 1}</td>
+                  <td data-main className={cell + " font-bold whitespace-nowrap"}>
                     {row.href ? (
                       <Link href={row.href} className="hover:text-brand hover:underline">
                         {row.ref}
@@ -296,7 +296,7 @@ export function SettleTable({
                     )}
                   </td>
                   {compared && (
-                    <td className={cell + " max-w-80 min-w-52 text-xs"} data-verdict>
+                    <td data-m="block" className={cell + " max-w-80 min-w-52 text-xs"} data-verdict>
                       {row.tone && (
                         <span className="flex items-center gap-1.5 font-semibold">
                           <span className={"size-2 shrink-0 rounded-full " + toneDot[row.tone]} />
@@ -310,12 +310,12 @@ export function SettleTable({
                       ))}
                     </td>
                   )}
-                  <td className={cell + " whitespace-nowrap text-stone-600"}>{row.day}</td>
-                  <td className={cell}>{row.who}</td>
-                  <td className={cell}>{row.status}</td>
-                  <td className={cell + " text-right whitespace-nowrap"}>{money(row.cod)}</td>
-                  <td className={cell + " text-right whitespace-nowrap"}>{money(row.charges)}</td>
-                  <td className={cell + " text-right font-bold whitespace-nowrap"}>
+                  <td data-label="Date" className={cell + " whitespace-nowrap text-stone-600"}>{row.day}</td>
+                  <td data-label="Customer" className={cell}>{row.who}</td>
+                  <td data-label="Status" className={cell}>{row.status}</td>
+                  <td data-label="COD" className={cell + " text-right whitespace-nowrap"}>{money(row.cod)}</td>
+                  <td data-label="Charges" className={cell + " text-right whitespace-nowrap"}>{money(row.charges)}</td>
+                  <td data-label="To settle" className={cell + " text-right font-bold whitespace-nowrap"}>
                     {money(row.settle)}
                   </td>
                 </tr>

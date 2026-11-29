@@ -1334,7 +1334,7 @@ function Editor({
           <h2 className="text-base font-bold">Customer &amp; Shipping Details</h2>
         </header>
         <div className="space-y-4 p-4">
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-4 max-sm:grid-cols-1 sm:grid-cols-2 lg:grid-cols-4">
             <label className="block">
               <Label required>Shipper Ref</Label>
               <IconBox

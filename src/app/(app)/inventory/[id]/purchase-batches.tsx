@@ -104,7 +104,7 @@ export function PurchaseBatches({
       }
     >
       <div className="overflow-x-auto px-4 pb-4" data-purchases>
-        <table className="w-full min-w-[30rem] border-collapse overflow-hidden rounded-lg text-sm tabular-nums">
+        <table className="m-cards max-md:min-w-0 w-full min-w-[30rem] border-collapse overflow-hidden rounded-lg text-sm tabular-nums">
           <thead>
             <tr>
               <th className="th rounded-l-lg">Date</th>
@@ -130,22 +130,22 @@ export function PurchaseBatches({
                 onClick={() => show(batch.id)}
                 className="cursor-pointer border-b border-stone-100 hover:bg-stone-50"
               >
-                <td className="td whitespace-nowrap">{batch.date}</td>
-                <td className="td">{batch.note ?? "—"}</td>
-                <td className="td text-center font-bold">{batch.units}</td>
-                <td className="td text-right whitespace-nowrap">
+                <td data-label="Date" className="td whitespace-nowrap">{batch.date}</td>
+                <td data-label="Supplier / Batch" className="td">{batch.note ?? "—"}</td>
+                <td data-label="Units" className="td text-center font-bold">{batch.units}</td>
+                <td data-label="Unit cost" className="td text-right whitespace-nowrap">
                   {batch.totalCost === null
                     ? "—"
                     : formatMoney(batch.totalCost / batch.units, currency)}
                 </td>
-                <td className="td text-right whitespace-nowrap">
+                <td data-label="Total cost" className="td text-right whitespace-nowrap">
                   {batch.totalCost === null ? (
                     <span className="font-semibold text-amber-700">Add cost</span>
                   ) : (
                     formatMoney(batch.totalCost, currency)
                   )}
                 </td>
-                <td className="td text-stone-400">
+                <td data-m="hide" className="td text-stone-400">
                   <button
                     type="button"
                     aria-label="Edit this batch"
@@ -162,14 +162,14 @@ export function PurchaseBatches({
               <td className="td rounded-l-lg" colSpan={2}>
                 Total
               </td>
-              <td className="td text-center" data-total="units">
+              <td data-label="Units" className="td text-center" data-total="units">
                 {units}
               </td>
               <td className="td text-right" data-total="average">
                 <span className="mr-1.5 text-xs font-semibold text-stone-600">Average</span>
                 {pricedUnits ? formatMoney(paid / pricedUnits, currency) : "—"}
               </td>
-              <td className="td rounded-r-lg bg-brand text-right text-white" colSpan={2} data-total="paid">
+              <td data-label="Total paid" className="td rounded-r-lg bg-brand text-right text-white" colSpan={2} data-total="paid">
                 {formatMoney(paid, currency)}
               </td>
             </tr>

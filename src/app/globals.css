@@ -97,3 +97,218 @@ body {
     transform: translateX(400%);
   }
 }
+
+/* ==========================================================================
+   PHONES ONLY (narrower than 768px). Nothing below this line applies on a
+   laptop: every rule sits inside this one width check.
+   ========================================================================== */
+@media (max-width: 767.98px) {
+  /* No grey flash on a tap, no sideways rubber-banding of the whole page. */
+  html {
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    overscroll-behavior-x: none;
+  }
+
+  /* A row of pills that slides sideways under the thumb instead of wrapping
+     into a tall block. */
+  .m-slide {
+    flex-wrap: nowrap !important;
+    overflow-x: auto;
+    scrollbar-width: none;
+    min-width: 0;
+    max-width: calc(100% + 1.5rem);
+    margin-inline: -0.75rem;
+    padding-inline: 0.75rem;
+    scroll-snap-type: x proximity;
+  }
+  .m-slide::-webkit-scrollbar {
+    display: none;
+  }
+  .m-slide > * {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  /* Buttons a thumb can hit. */
+  .btn,
+  .btn-secondary {
+    min-height: 2.6rem;
+  }
+  .btn-sm {
+    min-height: 2.15rem;
+  }
+
+  /* Not shown on a phone / only shown on a phone. */
+  .m-hide {
+    display: none !important;
+  }
+
+  /* ---------- A table as a list of cards ----------
+     Put "m-cards" on the table. Each row becomes a card; a cell with
+     data-label shows as "label ...... value"; a cell marked data-main is
+     the card's heading; a cell marked data-m="hide" is left out. */
+  table.m-cards,
+  table.m-cards > tbody,
+  table.m-cards > tfoot,
+  table.m-cards > tbody > tr,
+  table.m-cards > tfoot > tr {
+    display: block;
+    width: 100%;
+  }
+  table.m-cards > thead,
+  table.m-cards > colgroup {
+    display: none;
+  }
+  table.m-cards > tbody > tr {
+    display: flex;
+    flex-direction: column;
+    padding: 0.7rem 0.85rem;
+    border-bottom: 1px solid var(--color-stone-200);
+  }
+  table.m-cards > tbody > tr:last-child {
+    border-bottom: 0;
+  }
+  table.m-cards > tbody > tr > td,
+  table.m-cards > tbody > tr > th,
+  table.m-cards > tfoot > tr > td,
+  table.m-cards > tfoot > tr > th {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: flex-end;
+    column-gap: 0.5rem;
+    width: auto !important;
+    max-width: none !important;
+    min-width: 0 !important;
+    padding: 0.14rem 0 !important;
+    border: 0 !important;
+    background: transparent;
+    text-align: right;
+    white-space: normal !important;
+  }
+  table.m-cards > tbody > tr > td[data-label]::before,
+  table.m-cards > tfoot > tr > td[data-label]::before {
+    content: attr(data-label);
+    flex-shrink: 0;
+    margin-right: auto;
+    padding-right: 0.75rem;
+    font-size: 0.82rem;
+    font-weight: 500;
+    color: var(--color-stone-500);
+    text-align: left;
+  }
+  table.m-cards > tbody > tr > td[data-main] {
+    order: -1;
+    display: block;
+    text-align: left;
+    font-size: 1.05rem;
+    font-weight: 700;
+    padding-bottom: 0.25rem !important;
+  }
+  table.m-cards > tbody > tr > td[data-m="hide"],
+  table.m-cards > tbody > tr > td:empty {
+    display: none;
+  }
+  table.m-cards > tbody > tr > td[data-m="block"] {
+    display: block;
+    text-align: left;
+  }
+  table.m-cards > tfoot > tr {
+    padding: 0.6rem 0.85rem;
+  }
+  /* (A total that is white on purple in the wide table reads dark here.) */
+  table.m-cards > tfoot > tr > td,
+  table.m-cards > tfoot > tr > th {
+    color: inherit !important;
+    border-radius: 0;
+  }
+  /* A line that spans the whole table ("nothing here yet"). */
+  table.m-cards > tbody > tr > td[colspan] {
+    display: block;
+    text-align: center;
+  }
+
+  /* ---------- The orders list ----------
+     One card per order: its number, state and COD on top, then who it is
+     for, what is in it, where it goes, and its date beside the Actions
+     button. (The item count and the instruction are on the order's page.) */
+  table.m-orders,
+  table.m-orders > tbody {
+    display: block;
+  }
+  table.m-orders > thead {
+    display: none;
+  }
+  table.m-orders > tbody > tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "order cod"
+      "customer customer"
+      "contents contents"
+      "address address"
+      "date actions";
+    align-items: center;
+    column-gap: 0.75rem;
+    row-gap: 0.3rem;
+    padding: 0.8rem 0.9rem;
+    border-bottom: 1px solid var(--color-stone-200);
+  }
+  table.m-orders > tbody > tr:last-child {
+    border-bottom: 0;
+  }
+  table.m-orders > tbody > tr > td {
+    display: block;
+    padding: 0 !important;
+    border: 0 !important;
+    max-width: none !important;
+    white-space: normal !important;
+    text-align: left;
+  }
+  table.m-orders > tbody > tr > td:nth-child(1) {
+    grid-area: date;
+    font-size: 0.82rem;
+  }
+  table.m-orders > tbody > tr > td:nth-child(2) {
+    grid-area: order;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 0.4rem;
+    row-gap: 0.2rem;
+    font-size: 1.1rem;
+  }
+  table.m-orders > tbody > tr > td:nth-child(2) > * {
+    margin-top: 0;
+  }
+  table.m-orders > tbody > tr > td:nth-child(3) {
+    grid-area: customer;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 0.6rem;
+    font-size: 1rem;
+  }
+  table.m-orders > tbody > tr > td:nth-child(4),
+  table.m-orders > tbody > tr > td:nth-child(5) {
+    display: none;
+  }
+  table.m-orders > tbody > tr > td:nth-child(6) {
+    grid-area: contents;
+  }
+  table.m-orders > tbody > tr > td:nth-child(7) {
+    grid-area: address;
+  }
+  table.m-orders > tbody > tr > td:nth-child(8) {
+    grid-area: cod;
+    font-size: 1.05rem;
+    text-align: right;
+    align-self: start;
+  }
+  table.m-orders > tbody > tr > td:nth-child(9) {
+    grid-area: actions;
+    justify-self: end;
+  }
+}

@@ -637,7 +637,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
               </p>
             )}
             <div className="overflow-x-auto px-4 pb-4">
-              <table className="w-full min-w-[34rem] text-sm tabular-nums">
+              <table className="m-cards max-md:min-w-0 w-full min-w-[34rem] text-sm tabular-nums">
                 <thead>
                   <tr>
                     <th className="th rounded-l-lg">Product</th>
@@ -651,7 +651,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                 <tbody className="divide-y divide-stone-100">
                   {items.map((item) => (
                     <tr key={item.id}>
-                      <td className="td">
+                      <td data-main className="td">
                         <span className="flex items-center gap-3">
                           <span className="size-11 shrink-0 overflow-hidden rounded-lg border border-stone-200 bg-stone-100">
                             {item.photo && (
@@ -680,7 +680,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                           </span>
                         </span>
                       </td>
-                      <td className="td whitespace-nowrap">
+                      <td data-label="Color" className="td whitespace-nowrap">
                         <span className="flex items-center gap-2">
                           <span
                             className="size-3.5 shrink-0 rounded-full border border-stone-300"
@@ -689,10 +689,10 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                           {item.color ?? "—"}
                         </span>
                       </td>
-                      <td className="td">{item.size ?? "—"}</td>
-                      <td className="td text-center">{item.quantity}</td>
-                      <td className="td text-right">{money(item.unitPrice)}</td>
-                      <td className="td text-right font-bold">
+                      <td data-label="Size" className="td">{item.size ?? "—"}</td>
+                      <td data-label="Qty" className="td text-center">{item.quantity}</td>
+                      <td data-label="Unit Price" className="td text-right">{money(item.unitPrice)}</td>
+                      <td data-label="Total" className="td text-right font-bold">
                         {money(item.quantity * Number(item.unitPrice))}
                       </td>
                     </tr>

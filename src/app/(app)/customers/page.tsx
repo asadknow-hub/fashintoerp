@@ -82,7 +82,7 @@ export default async function CustomersPage({
         <Empty title={q ? "Nothing found" : "No customers yet"} />
       ) : (
         <div className="card overflow-x-auto">
-          <table className="w-full">
+          <table className="m-cards w-full">
             <thead className="border-b border-stone-200">
               <tr>
                 <th className="th">Name</th>
@@ -96,7 +96,7 @@ export default async function CustomersPage({
             <tbody className="divide-y divide-stone-100">
               {rows.map((row) => (
                 <tr key={row.id} className="hover:bg-stone-50">
-                  <td className="td font-medium">
+                  <td data-main className="td font-medium">
                     <Link
                       href={`/orders?q=${encodeURIComponent(row.phone ?? row.name)}`}
                       className="hover:underline"
@@ -104,15 +104,15 @@ export default async function CustomersPage({
                       {row.name}
                     </Link>
                   </td>
-                  <td className="td text-stone-600">{row.phone ?? "—"}</td>
-                  <td className="td text-stone-600">{[row.area, row.city].filter(Boolean).join(", ") || "—"}</td>
-                  <td className="td text-stone-600">
+                  <td data-label="Phone" className="td text-stone-600">{row.phone ?? "—"}</td>
+                  <td data-label="Area" className="td text-stone-600">{[row.area, row.city].filter(Boolean).join(", ") || "—"}</td>
+                  <td data-label="Customer since" className="td text-stone-600">
                     {formatDate(row.createdAt, timezone)}
                   </td>
-                  <td className="td text-right tabular-nums">
+                  <td data-label="Orders" className="td text-right tabular-nums">
                     {row.orderCount}
                   </td>
-                  <td className="td text-right tabular-nums">
+                  <td data-label="Spent" className="td text-right tabular-nums">
                     {formatMoney(row.spent, currency)}
                   </td>
                 </tr>

@@ -43,7 +43,7 @@ export function Modal({
   return (
     <div
       data-modal
-      className="fixed inset-0 z-50 flex cursor-default items-start justify-center overflow-y-auto bg-stone-900/45 p-3 sm:p-6"
+      className="fixed inset-0 z-50 flex cursor-default items-start justify-center overflow-y-auto bg-stone-900/45 p-3 max-sm:items-end max-sm:p-0 sm:p-6"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -55,7 +55,9 @@ export function Modal({
         aria-label={title}
         onInputCapture={keepPlainDigits}
         className={
-          "card my-auto w-full overflow-hidden shadow-2xl " + (wide ? "max-w-3xl" : "max-w-lg")
+          // On a phone it comes up from the bottom, as wide as the screen.
+          "card my-auto w-full overflow-hidden shadow-2xl max-sm:mt-auto max-sm:mb-0 max-sm:max-h-[92dvh] max-sm:overflow-y-auto max-sm:rounded-b-none max-sm:pb-[env(safe-area-inset-bottom)] " +
+          (wide ? "max-w-3xl" : "max-w-lg")
         }
       >
         <header className="flex items-start gap-3 border-b border-stone-200 bg-brand-50 px-4 py-3">

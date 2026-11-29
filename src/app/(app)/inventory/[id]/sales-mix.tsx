@@ -113,7 +113,7 @@ export function SalesMix({
     <section className="card" id="what-sells" data-sales-mix>
       <header className="flex flex-wrap items-center gap-2.5 px-4 pt-4 pb-2">
         <ChartPie className="size-5 text-brand" />
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 max-md:basis-3/4">
           <h2 className="text-base font-bold">What sells</h2>
           <p className="text-xs text-stone-600">
             The share each size and color makes of the pieces sold: what to make more of.

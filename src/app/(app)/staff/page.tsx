@@ -40,7 +40,7 @@ export default async function StaffPage() {
         action={{ href: "/staff/new", label: "Add staff" }}
       />
       <div className="card overflow-x-auto">
-        <table className="w-full">
+        <table className="m-cards w-full">
           <thead className="border-b border-stone-200">
             <tr>
               <th className="th">Name</th>
@@ -64,7 +64,7 @@ export default async function StaffPage() {
                 data-staff-row={person.name}
                 className="hover:bg-brand-50/60"
               >
-                <td className="td font-medium">
+                <td data-main className="td font-medium">
                   {mine ? (
                     <Link href={`/staff/${person.id}`} className="hover:underline">
                       {person.name}
@@ -76,13 +76,13 @@ export default async function StaffPage() {
                     <span className="ml-2 text-xs font-normal text-stone-500">(you)</span>
                   )}
                 </td>
-                <td className="td text-stone-600">{person.email}</td>
-                <td className="td">
+                <td data-label="Email" className="td text-stone-600">{person.email}</td>
+                <td data-label="Role" className="td">
                   <Badge tone={person.role === "admin" ? "purple" : person.role === "owner" ? "blue" : "gray"}>
                     {roleLabel[person.role]}
                   </Badge>
                 </td>
-                <td className="td">
+                <td data-label="Access" className="td">
                   <span className="flex flex-wrap gap-1">
                     <Badge tone={person.active ? "green" : "red"}>
                       {person.active ? "Can sign in" : "Access off"}
@@ -94,10 +94,10 @@ export default async function StaffPage() {
                     )}
                   </span>
                 </td>
-                <td className="td text-right whitespace-nowrap tabular-nums">
+                <td data-label="Salary" className="td text-right whitespace-nowrap tabular-nums">
                   {mine && person.salary !== null ? formatMoney(person.salary, currency) : "—"}
                 </td>
-                <td className="td whitespace-nowrap text-stone-600">
+                <td data-label="Added" className="td whitespace-nowrap text-stone-600">
                   {formatDate(person.createdAt, timezone)}
                 </td>
               </Row>

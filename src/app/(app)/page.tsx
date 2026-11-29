@@ -23,6 +23,7 @@ import { countsAsSale, orderAmount, periodStart } from "@/lib/order-amount";
 import { getPrefs } from "@/lib/settings";
 import { Fresh } from "@/components/fresh";
 import { builtAt, heldPage } from "@/lib/page-life";
+import { InstallApp } from "@/components/install-app";
 
 export default async function DashboardPage() {
   "use cache: private";
@@ -163,6 +164,8 @@ export default async function DashboardPage() {
     <>
       <Fresh at={builtAt()} />
       <PageHeader title={`Hello, ${user.name.split(" ")[0]}`} subtitle="Today at a glance." />
+      {/* On a phone only, until it is installed or waved away. */}
+      <InstallApp banner />
 
       {reminders.length > 0 && (
         <div

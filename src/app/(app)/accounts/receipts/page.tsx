@@ -151,7 +151,7 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
 
         {receipts.length > 0 && (
           <div className="card mt-3 overflow-x-auto" data-receipt-list>
-            <table className="w-full text-sm tabular-nums">
+            <table className="m-cards w-full text-sm tabular-nums">
               <thead className="border-b border-stone-200">
                 <tr>
                   <th className="th">Statement</th>
@@ -166,7 +166,7 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
               <tbody className="divide-y divide-stone-100">
                 {receipts.map((receipt) => (
                   <tr key={receipt.id} className="hover:bg-stone-50">
-                    <td className="td font-bold">
+                    <td data-main className="td font-bold">
                       <Link
                         href={`/accounts/receipts/${receipt.id}`}
                         className="text-brand hover:underline"
@@ -174,20 +174,20 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
                         {receipt.invoiceNo}
                       </Link>
                     </td>
-                    <td className="td">{receipt.company}</td>
-                    <td className="td whitespace-nowrap text-stone-600">
+                    <td data-label="From" className="td">{receipt.company}</td>
+                    <td data-label="Date" className="td whitespace-nowrap text-stone-600">
                       {dayText(receipt.invoiceDate)}
                     </td>
-                    <td className="td whitespace-nowrap text-stone-600">
+                    <td data-label="Period" className="td whitespace-nowrap text-stone-600">
                       {receipt.periodFrom && receipt.periodTo
                         ? `${dayText(receipt.periodFrom)} – ${dayText(receipt.periodTo)}`
                         : "—"}
                     </td>
-                    <td className="td text-center">{receipt.lines}</td>
-                    <td className="td text-right font-bold">
+                    <td data-label="Shipments" className="td text-center">{receipt.lines}</td>
+                    <td data-label="Net total" className="td text-right font-bold">
                       {formatMoney(receipt.statedTotal, currency)}
                     </td>
-                    <td className="td">
+                    <td data-label="Status" className="td">
                       <span className="flex flex-wrap items-center gap-1.5">
                         {!receipt.acceptedAt ? (
                           <Badge tone="amber">To check</Badge>

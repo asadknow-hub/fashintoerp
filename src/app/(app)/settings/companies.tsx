@@ -30,11 +30,11 @@ export function Companies({
 
   return (
     <div className="card" data-companies>
-      <div className="grid grid-cols-[minmax(0,1fr)_5.5rem_5.5rem_auto] items-center gap-x-2 border-b border-stone-200 px-3 py-2 text-xs font-semibold text-stone-600">
+      <div className="grid grid-cols-[minmax(0,1fr)_5.5rem_5.5rem_auto] max-sm:grid-cols-[minmax(0,1fr)_4.75rem_4.75rem] items-center gap-x-2 border-b border-stone-200 px-3 py-2 text-xs font-semibold text-stone-600">
         <span>Company</span>
         <span>Delivery ({currency})</span>
         <span>Opened ({currency})</span>
-        <span className="w-[7.5rem]" />
+        <span className="w-[7.5rem] max-sm:hidden" />
       </div>
       {companies.length === 0 && (
         <p className="px-3 py-3 text-sm text-stone-500">
@@ -47,12 +47,12 @@ export function Companies({
         ) : (
           <div
             key={company.id}
-            className="grid grid-cols-[minmax(0,1fr)_5.5rem_5.5rem_auto] items-center gap-x-2 border-b border-stone-100 px-3 py-2 text-sm"
+            className="grid grid-cols-[minmax(0,1fr)_5.5rem_5.5rem_auto] max-sm:grid-cols-[minmax(0,1fr)_4.75rem_4.75rem] items-center gap-x-2 border-b border-stone-100 px-3 py-2 text-sm"
           >
             <span className="font-semibold">{company.name}</span>
             <span className="tabular-nums">{company.rate.toFixed(2)}</span>
             <span className="tabular-nums">{company.openedFee.toFixed(2)}</span>
-            <span className="w-[7.5rem]" />
+            <span className="w-[7.5rem] max-sm:hidden" />
           </div>
         ),
       )}
@@ -66,7 +66,7 @@ export function Companies({
             const data = new FormData(event.currentTarget);
             startSend(() => add(data));
           }}
-          className="grid grid-cols-[minmax(0,1fr)_5.5rem_5.5rem_auto] items-center gap-x-2 px-3 py-2.5"
+          className="grid grid-cols-[minmax(0,1fr)_5.5rem_5.5rem_auto] max-sm:grid-cols-[minmax(0,1fr)_4.75rem_4.75rem] items-center gap-x-2 px-3 py-2.5"
         >
           <input
             name="name"
@@ -89,11 +89,11 @@ export function Companies({
             placeholder="10.00"
             className="input tabular-nums"
           />
-          <button type="submit" disabled={adding} className="btn w-[7.5rem] justify-center">
+          <button type="submit" disabled={adding} className="btn w-[7.5rem] justify-center max-sm:col-span-3 max-sm:mt-2 max-sm:w-full">
             <Plus className="size-4" /> {adding ? "Adding…" : "Add"}
           </button>
           {added?.error && (
-            <p role="alert" className="col-span-4 mt-1 text-xs font-semibold text-rose-700">
+            <p role="alert" className="col-span-4 mt-1 text-xs font-semibold text-rose-700 max-sm:col-span-3">
               {added.error}
             </p>
           )}
@@ -116,7 +116,7 @@ function Row({ company }: { company: CompanyRow }) {
         startSend(() => save(data));
       }}
       data-company={company.name}
-      className="grid grid-cols-[minmax(0,1fr)_5.5rem_5.5rem_auto] items-center gap-x-2 border-b border-stone-100 px-3 py-2"
+      className="grid grid-cols-[minmax(0,1fr)_5.5rem_5.5rem_auto] max-sm:grid-cols-[minmax(0,1fr)_4.75rem_4.75rem] items-center gap-x-2 border-b border-stone-100 px-3 py-2"
     >
       <input
         name="name"
@@ -139,7 +139,7 @@ function Row({ company }: { company: CompanyRow }) {
         defaultValue={company.openedFee.toFixed(2)}
         className="input tabular-nums"
       />
-      <span className="flex w-[7.5rem] gap-1.5">
+      <span className="flex w-[7.5rem] gap-1.5 max-sm:col-span-3 max-sm:mt-2 max-sm:w-full">
         <button type="submit" disabled={saving} className="btn-secondary flex-1 justify-center">
           {saving ? "Saving…" : "Save"}
         </button>
@@ -170,7 +170,7 @@ function Row({ company }: { company: CompanyRow }) {
         <p
           role={state.error ? "alert" : "status"}
           className={
-            "col-span-4 mt-1 text-xs font-semibold " +
+            "col-span-4 mt-1 text-xs font-semibold max-sm:col-span-3 " +
             (state.error ? "text-rose-700" : "text-emerald-700")
           }
         >

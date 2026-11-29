@@ -1,10 +1,22 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import "@fontsource-variable/plus-jakarta-sans";
 import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Fashinto ERP",
   description: "Inventory, orders and customer chats in one place.",
+  // For a phone's home screen (the laptop takes no notice of these).
+  applicationName: "Fashinto",
+  appleWebApp: { capable: true, title: "Fashinto", statusBarStyle: "default" },
+  icons: { apple: "/icons/apple-touch-icon.png" },
+  formatDetection: { telephone: false },
+};
+
+// On a phone the page runs edge to edge, under the notch and the home bar;
+// the frame keeps its own distance from them (see "safe" in globals.css).
+export const viewport: Viewport = {
+  themeColor: [{ media: "(max-width: 767px)", color: "#ffffff" }],
+  viewportFit: "cover",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

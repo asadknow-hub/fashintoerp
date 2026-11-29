@@ -532,7 +532,7 @@ export default async function OrdersPage({
           take the rest of the line and wrap under themselves when they
           don't fit. */}
       <div
-        className="mb-2 flex flex-wrap items-start gap-x-3 gap-y-2 md:flex-nowrap"
+        className="mb-2 flex flex-wrap items-start gap-x-3 gap-y-2 max-md:flex-col-reverse max-md:flex-nowrap max-md:items-stretch md:flex-nowrap"
         data-order-controls
       >
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-2">
@@ -563,7 +563,7 @@ export default async function OrdersPage({
             </Link>
           ))}
         </div>
-        <div className={"flex flex-wrap gap-1" + (board ? " hidden" : "")} data-order-filters>
+        <div className={"m-slide flex flex-wrap gap-1" + (board ? " hidden" : "")} data-order-filters>
           {filters.map((f) => (
             <Link
               key={f.key}
@@ -587,9 +587,10 @@ export default async function OrdersPage({
           ))}
         </div>
         </div>
-        <div className="ml-auto flex shrink-0 items-center gap-2">
+        <div className="ml-auto flex shrink-0 items-center gap-2 max-md:ml-0">
           <OrderSearch q={q} />
-          <Link href="/orders/new" className="btn">
+          {/* On a phone Create Order is the round button in the bottom bar. */}
+          <Link href="/orders/new" className="btn max-md:hidden">
             Create Order
           </Link>
         </div>
@@ -597,7 +598,7 @@ export default async function OrdersPage({
 
       {/* When the orders were taken. */}
       {!board && (
-        <div className="mb-2 flex flex-wrap items-center gap-1" data-order-period>
+        <div className="m-slide mb-2 flex flex-wrap items-center gap-1" data-order-period>
           {[
             { key: "today", label: "Today" },
             { key: "7", label: "Last 7 days" },
@@ -671,7 +672,8 @@ export default async function OrdersPage({
         </Empty>
       ) : (
         <div className="card overflow-x-auto" data-orders>
-          <table className="w-full text-[13px] leading-snug">
+          {/* "m-orders": on a phone each order is a card (see globals.css). */}
+          <table className="m-orders w-full text-[13px] leading-snug">
             <thead className="border-b border-stone-200">
               <tr>
                 {heading("date", "Date", " w-px")}

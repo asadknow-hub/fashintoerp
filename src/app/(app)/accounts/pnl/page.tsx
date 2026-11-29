@@ -153,7 +153,7 @@ export default async function ProfitAndLossPage({ searchParams }: PageProps<"/ac
         subtitle="Profit and loss: what came in, what it cost, and what is left."
       />
 
-      <div className="mb-3 flex flex-wrap gap-1" aria-label="Period">
+      <div className="m-slide mb-3 flex flex-wrap gap-1" aria-label="Period">
         {namedPeriods.map((option) => (
           <Link
             key={option.key}

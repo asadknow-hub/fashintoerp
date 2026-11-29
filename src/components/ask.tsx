@@ -105,7 +105,7 @@ export function AskHost() {
   return (
     <div
       data-ask
-      className="fixed inset-0 z-[70] flex cursor-default items-start justify-center overflow-y-auto bg-stone-900/45 p-3 sm:p-6"
+      className="fixed inset-0 z-[70] flex cursor-default items-start justify-center overflow-y-auto bg-stone-900/45 p-3 max-sm:items-end max-sm:pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:p-6"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) answer(false);
       }}

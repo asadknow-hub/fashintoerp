@@ -256,7 +256,7 @@ export async function ProductList({
             </ul>
           ) : (
             <div className="card overflow-x-auto">
-              <table className="w-full">
+              <table className="m-cards w-full">
                 <thead className="border-b border-stone-200">
                   <tr>
                     <th className="th">Product</th>
@@ -271,7 +271,7 @@ export async function ProductList({
                 <tbody className="divide-y divide-stone-100">
                   {rows.map((row) => (
                     <tr key={row.id} className="hover:bg-stone-50">
-                      <td className="px-4 py-2 text-sm font-medium">
+                      <td data-main className="px-4 py-2 text-sm font-medium">
                         <Link
                           href={`/inventory/${row.id}`}
                           className="flex items-center gap-3 hover:underline"
@@ -290,22 +290,22 @@ export async function ProductList({
                           {row.name}
                         </Link>
                       </td>
-                      <td className="px-4 py-2 text-sm text-stone-600">{row.category ?? "—"}</td>
-                      <td className="px-4 py-2 text-sm text-stone-600 tabular-nums">
+                      <td data-label="Category" className="px-4 py-2 text-sm text-stone-600">{row.category ?? "—"}</td>
+                      <td data-label="Colors" className="px-4 py-2 text-sm text-stone-600 tabular-nums">
                         {row.colors || "—"}
                       </td>
-                      <td className="px-4 py-2 text-sm text-stone-600 tabular-nums">
+                      <td data-label="Sizes" className="px-4 py-2 text-sm text-stone-600 tabular-nums">
                         {row.sizes || "—"}
                       </td>
-                      <td className="px-4 py-2 text-right text-sm text-stone-600 tabular-nums">
+                      <td data-label="Price" className="px-4 py-2 text-right text-sm text-stone-600 tabular-nums">
                         {price(row)}
                       </td>
                       {manager && (
-                        <td className="px-4 py-2 text-right text-sm text-stone-600 tabular-nums">
+                        <td data-label="Stock value" className="px-4 py-2 text-right text-sm text-stone-600 tabular-nums">
                           {formatMoney(row.value, currency)}
                         </td>
                       )}
-                      <td className="px-4 py-2 text-right text-sm whitespace-nowrap">
+                      <td data-label="In stock" className="px-4 py-2 text-right text-sm whitespace-nowrap">
                         <span className="mr-2 font-medium tabular-nums">{row.stock}</span>
                         {status(row)}
                       </td>
@@ -318,11 +318,11 @@ export async function ProductList({
                       Total · {totals.products} {totals.products === 1 ? "product" : "products"}
                     </td>
                     {manager && (
-                      <td className="px-4 py-2.5 text-right tabular-nums">
+                      <td data-label="Stock value" className="px-4 py-2.5 text-right tabular-nums">
                         {formatMoney(value, currency)}
                       </td>
                     )}
-                    <td className="px-4 py-2.5 text-right tabular-nums">{units} units</td>
+                    <td data-label="In stock" className="px-4 py-2.5 text-right tabular-nums">{units} units</td>
                   </tr>
                 </tfoot>
               </table>
