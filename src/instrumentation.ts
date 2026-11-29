@@ -11,10 +11,19 @@ export const onRequestError: Instrumentation.onRequestError = async (error, requ
       : null;
   // Being sent to another page, or a page that does not exist, is no error.
   if (digest && /^NEXT_(REDIRECT|NOT_FOUND|HTTP_ERROR_FALLBACK)/.test(digest)) return;
-  const message = error instanceof Error ? error.message : String(error);
+  const said = error instanceof Error ? error.message : String(error);
   console.error(`Server error on ${request.method} ${request.path}:`, error);
   try {
     const { logError } = await import("@/lib/error-log");
+    // A failed query only says which question failed. Why it failed (the
+    // connection dropped, the database timed out, a rule was broken…) is
+    // inside it, and goes in front so it can be read at a glance.
+    const { causeOf, connectionLost } = await import("@/db");
+    const cause =
+      said.startsWith("Failed query") || connectionLost(error) ? causeOf(error) : null;
+    const message = cause
+      ? `${connectionLost(error) ? "The connection to the database was lost" : "The database refused it"} (${cause.code}: ${cause.message.slice(0, 200)}) · ${said}`
+      : said;
     await logError({ path: `${request.method} ${request.path}`, message, digest });
   } catch (err) {
     // The database itself may be what is failing; the line above is on the

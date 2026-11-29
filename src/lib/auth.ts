@@ -5,7 +5,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { cache } from "react";
-import { db } from "@/db";
+import { db, readAgain } from "@/db";
 import { sessions, users } from "@/db/schema";
 import { manages, type Role } from "@/lib/roles";
 
@@ -87,23 +87,27 @@ export async function endOtherSessions(userId: string) {
 export const getUser = cache(async (): Promise<CurrentUser | null> => {
   const token = (await cookies()).get(COOKIE)?.value;
   if (!token) return null;
-  const [row] = await db
-    .select({
-      id: users.id,
-      name: users.name,
-      email: users.email,
-      role: users.role,
-    })
-    .from(sessions)
-    .innerJoin(users, eq(users.id, sessions.userId))
-    .where(
-      and(
-        eq(sessions.tokenHash, hashToken(token)),
-        sql`${sessions.expiresAt} > now()`,
-        eq(users.active, true),
-      ),
-    )
-    .limit(1);
+  // The first thing every page and every save asks: asked again on a new
+  // connection if the old one turns out to have been dropped.
+  const [row] = await readAgain(() =>
+    db
+      .select({
+        id: users.id,
+        name: users.name,
+        email: users.email,
+        role: users.role,
+      })
+      .from(sessions)
+      .innerJoin(users, eq(users.id, sessions.userId))
+      .where(
+        and(
+          eq(sessions.tokenHash, hashToken(token)),
+          sql`${sessions.expiresAt} > now()`,
+          eq(users.active, true),
+        ),
+      )
+      .limit(1),
+  );
   return row ?? null;
 });
 

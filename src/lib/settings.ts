@@ -1,11 +1,11 @@
 import "server-only";
 import { cache } from "react";
-import { db } from "@/db";
+import { db, readAgain } from "@/db";
 import { settings } from "@/db/schema";
 import { CURRENCY } from "./format";
 
 export const getSettings = cache(async () => {
-  const [row] = await db.select().from(settings).limit(1);
+  const [row] = await readAgain(() => db.select().from(settings).limit(1));
   return row ?? null;
 });
 
