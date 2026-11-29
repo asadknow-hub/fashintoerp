@@ -30,7 +30,7 @@ import { formatDate, formatDateTime, formatMoney, isUuid, sortSizes, variantLabe
 import { mediaMode, mediaOffReason } from "@/lib/media";
 import { itemShares } from "@/lib/order-amount";
 import { getPrefs } from "@/lib/settings";
-import { shelfHeld, waitingForStock } from "@/lib/shelf";
+import { shelfHeld } from "@/lib/shelf";
 import { addVariants, updateVariants } from "../actions";
 import { ProductTop } from "./product-top";
 import { PurchaseBatches } from "./purchase-batches";
@@ -82,7 +82,6 @@ export default async function ProductPage({
     categoryRows,
     held,
     soldRows,
-    waiting,
   ] = await Promise.all([
     db.select().from(products).where(eq(products.id, id)),
     getPrefs(),
@@ -211,17 +210,8 @@ export default async function ProductPage({
         ),
       )
       .groupBy(stockMovements.variantId),
-    // Orders taken for pieces that are not in stock.
-    waitingForStock(),
   ]);
   if (!product) notFound();
-
-  // Pieces that waiting orders were taken for although they were not in
-  // stock, per size and color.
-  const owed = new Map<string, number>();
-  for (const lines of waiting.values()) {
-    for (const line of lines) owed.set(line.variantId, (owed.get(line.variantId) ?? 0) + line.missing);
-  }
 
   // Colors in the order they were added, sizes in S-M-L order.
   const colors = [...new Set(rows.map((v) => v.color))];
@@ -391,7 +381,6 @@ export default async function ProductPage({
               color: v.color,
               stock: v.stock,
               held: held.get(v.id) ?? 0,
-              owed: owed.get(v.id) ?? 0,
               lowStockAt: v.lowStockAt,
             }))}
             sizes={sizes}

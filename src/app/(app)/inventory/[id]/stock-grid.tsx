@@ -1,7 +1,7 @@
 "use client";
 
 import { confirmBox } from "@/components/ask";
-import { Eye, Shirt } from "lucide-react";
+import { Shirt } from "lucide-react";
 import {
   startTransition,
   useActionState,
@@ -25,9 +25,6 @@ export type GridVariant = {
   stock: number;
   // Pieces on the shelf for orders not sent out yet (already off the stock).
   held: number;
-  // Pieces that waiting orders were taken for although they were not in
-  // stock: what pulls the stock number below what is really there.
-  owed: number;
   lowStockAt: number;
 };
 
@@ -98,11 +95,6 @@ export function StockGrid({
   // The snapshot being edited, if any.
   const [editing, setEditing] = useState<CountSnapshot | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
-  // While its button is held down: the stock as it would read without the
-  // orders that were taken for pieces that are not there.
-  const [peek, setPeek] = useState(false);
-  const anyOwed = variants.some((v) => v.owed > 0);
-  const seenAs = (v: GridVariant) => (peek && !mode ? v.stock + v.owed : v.stock);
   const [working, startWork] = useTransition();
 
   if (result !== seen) {
@@ -166,7 +158,7 @@ export function StockGrid({
   const find = (color: string | null, size: string | null) =>
     variants.find((v) => v.color === color && v.size === size);
   const sum = (list: GridVariant[]) =>
-    list.reduce((total, v) => total + (peek && !mode ? seenAs(v) : after(v)), 0);
+    list.reduce((total, v) => total + after(v), 0);
   const before = variants.reduce((total, v) => total + v.stock, 0);
   const total = sum(variants);
 
@@ -222,40 +214,6 @@ export function StockGrid({
             </span>
           ) : (
             <div className="flex flex-wrap items-center gap-1.5">
-              {anyOwed && (
-                <button
-                  type="button"
-                  data-peek
-                  aria-pressed={peek}
-                  title="Hold down to see the stock without the orders that were taken for pieces not in stock"
-                  // Shows only for as long as it is held: with the mouse,
-                  // a finger, or the space bar.
-                  onPointerDown={(event) => {
-                    try {
-                      event.currentTarget.setPointerCapture(event.pointerId);
-                    } catch {}
-                    setPeek(true);
-                  }}
-                  onPointerUp={() => setPeek(false)}
-                  onPointerCancel={() => setPeek(false)}
-                  onLostPointerCapture={() => setPeek(false)}
-                  onKeyDown={(event) => {
-                    if (event.key === " " || event.key === "Enter") setPeek(true);
-                  }}
-                  onKeyUp={() => setPeek(false)}
-                  onBlur={() => setPeek(false)}
-                  onContextMenu={(event) => event.preventDefault()}
-                  className={
-                    "flex cursor-pointer touch-none items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold select-none " +
-                    (peek
-                      ? "bg-brand text-white"
-                      : "bg-amber-100 text-amber-900 hover:bg-amber-200")
-                  }
-                >
-                  <Eye className="size-3.5" />
-                  {peek ? "Without out-of-stock orders" : "Hold: without out-of-stock orders"}
-                </button>
-              )}
               {(Object.keys(modes) as Mode[])
                 .filter((key) => canEdit || key === "count")
                 .map((key) => (
@@ -315,15 +273,12 @@ export function StockGrid({
                       );
                     }
                     if (!mode) {
-                      const now = seenAs(v);
                       const tone =
-                        (now <= 0
+                        v.stock <= 0
                           ? "bg-rose-50 font-semibold text-rose-700"
-                          : now <= v.lowStockAt
+                          : v.stock <= v.lowStockAt
                             ? "bg-amber-50 font-semibold text-amber-800"
-                            : "") +
-                        // What the held button changed stands out.
-                        (now !== v.stock ? " ring-2 ring-brand ring-inset" : "");
+                            : "";
                       return (
                         <td
                           key={v.id}
@@ -337,9 +292,8 @@ export function StockGrid({
                                 : undefined
                           }
                           className={"px-2 py-1.5 text-center " + tone}
-                          data-cell={v.id}
                         >
-                          {now}
+                          {v.stock}
                         </td>
                       );
                     }
