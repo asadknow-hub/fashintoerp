@@ -252,6 +252,7 @@ export default async function OrdersPage({
           where x.exchange_of_id = ${orders.id} and x.status <> 'cancelled' limit 1
         )`,
         refundBase: orders.refundBase,
+        returnAmount: orders.returnAmount,
         cancelFee: orders.cancelFee,
         createdAt: orders.createdAt,
         customer: customers.name,
@@ -347,12 +348,29 @@ export default async function OrdersPage({
       ? await waitingForStock()
       : new Map<string, { missing: number }[]>());
   const contents = new Map<string, { pieces: number; products: Map<string, string[]> }>();
+  // (The same size and color on two lines of an order is said once: a line
+  // is split in two when only some of its pieces are returned or exchanged.)
+  const counted = new Map<string, Map<string, Map<string, number>>>();
   for (const line of lines) {
     const entry = contents.get(line.orderId) ?? { pieces: 0, products: new Map() };
     entry.pieces += line.quantity;
-    const what = [line.quantity, line.size, line.color].filter(Boolean).join(" ");
-    entry.products.set(line.product, [...(entry.products.get(line.product) ?? []), what]);
     contents.set(line.orderId, entry);
+    const byProduct = counted.get(line.orderId) ?? new Map<string, Map<string, number>>();
+    const kinds = byProduct.get(line.product) ?? new Map<string, number>();
+    const kind = [line.size, line.color].filter(Boolean).join(" ");
+    kinds.set(kind, (kinds.get(kind) ?? 0) + line.quantity);
+    byProduct.set(line.product, kinds);
+    counted.set(line.orderId, byProduct);
+  }
+  for (const [orderId, byProduct] of counted) {
+    for (const [product, kinds] of byProduct) {
+      contents
+        .get(orderId)!
+        .products.set(
+          product,
+          [...kinds].map(([kind, quantity]) => [quantity, kind].filter(Boolean).join(" ")),
+        );
+    }
   }
   const when = (date: Date | null) => (date ? formatDateTime(date, timezone) : null);
 
@@ -824,7 +842,10 @@ export default async function OrdersPage({
                         >
                           Refund{" "}
                           {formatMoney(
-                            Math.max(paidOf(row) - Number(row.returnFee ?? 0), 0),
+                            Math.max(
+                              Number(row.returnAmount ?? paidOf(row)) - Number(row.returnFee ?? 0),
+                              0,
+                            ),
                             currency,
                           )}
                           {row.refundSentAt ? " sent" : " to send"}

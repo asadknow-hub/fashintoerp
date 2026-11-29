@@ -29,6 +29,17 @@ import {
   text,
   variantLabel,
 } from "@/lib/format";
+import {
+  type HeldPiece,
+  pickedAll,
+  pickedSaid,
+  pickedShare,
+  picksFit,
+  piecesOf,
+  piecesPicked,
+  readPicked,
+} from "@/lib/held";
+import { forgetKept, heldPieces, markComingBack } from "@/lib/held-pieces";
 import { nextRefNumber } from "@/lib/order-ref";
 import { getPrefs } from "@/lib/settings";
 import { changeStock, piecesShort, StockError } from "@/lib/stock";
@@ -36,8 +47,11 @@ import type { Tx } from "@/db";
 
 // A pop-up was saved after someone else had changed the order under it.
 class StaleError extends StockError {
-  constructor() {
-    super("Someone else changed this order a moment ago. Close this, check the order, and try again.");
+  constructor(message?: string) {
+    super(
+      message ??
+        "Someone else changed this order a moment ago. Close this, check the order, and try again.",
+    );
   }
 }
 
@@ -196,6 +210,12 @@ export async function createOrder(
   // Set when this order replaces an earlier one (an exchange).
   const exchangeOf = text(form, "exchangeOf");
   if (exchangeOf && !isUuid(exchangeOf)) return { error: "The order being exchanged was not found." };
+  // On an exchange: which pieces of the earlier order the customer sends back.
+  const backTyped = exchangeOf ? text(form, "exchangeBack") : "";
+  const backPicks = backTyped === "" ? null : readPicked(backTyped);
+  if (backTyped !== "" && (!backPicks || backPicks.size === 0)) {
+    return { error: "Tick the items the customer is sending back for this exchange." };
+  }
   const { timezone } = await getPrefs();
   const picked = readOrderDate(form, timezone);
 
@@ -230,6 +250,8 @@ export async function createOrder(
   let orderId: string;
   // Pieces the order was taken for although they were not in stock.
   const notInStock: string[] = [];
+  // On an exchange: the pieces of the earlier order that come back.
+  let exchangeBack = "";
   try {
     orderId = await db.transaction(async (tx) => {
       await refuseUsedRef(tx, shipperRef);
@@ -263,6 +285,17 @@ export async function createOrder(
           throw new StockError(
             `Order ${orderName(original.ref, original.number)} was already exchanged with ${swapped}. Exchange that order instead.`,
           );
+        }
+        // The pieces picked come back; the others the customer keeps.
+        if (backPicks) {
+          const held = await heldPieces(tx, original.id);
+          if (!picksFit(held, backPicks)) {
+            throw new StaleError(
+              "The items of the order being exchanged changed meanwhile. Pick what comes back again.",
+            );
+          }
+          await markComingBack(tx, original.id, held, backPicks);
+          exchangeBack = `${pickedSaid(held, backPicks)} (${piecesPicked(backPicks)} of ${piecesOf(held)} pieces)`;
         }
         exchangeCompany = original.companyId;
         // What the customer paid for the goods, carried along a chain of exchanges.
@@ -419,7 +452,7 @@ export async function createOrder(
     subject: `Order ${shipperRef}`,
     summary:
       `Created the order for ${name}: ${pieces} ${pieces === 1 ? "piece" : "pieces"}, COD ${formatMoney(codAmount)}` +
-      (exchangeOf ? " (an exchange)" : "") +
+      (exchangeOf ? ` (an exchange${exchangeBack ? `; coming back: ${exchangeBack}` : ""})` : "") +
       (notInStock.length ? `. Not in stock when it was taken: ${notInStock.join(", ")}` : ""),
     orderId,
   });
@@ -988,10 +1021,7 @@ export async function setOrderProgress(
       const status = delivered ? "delivered" : dispatched ? "shipped" : portal ? "confirmed" : "new";
       // Back on its way: nothing of it is "not coming back" any more.
       if (order.status === "delivered" && !delivered) {
-        await tx
-          .update(orderItems)
-          .set({ backState: null, backAt: null })
-          .where(and(eq(orderItems.orderId, orderId), eq(orderItems.backState, "none")));
+        await forgetKept(tx, orderId);
       }
       moved = { from: order.status, to: status, company: companyName };
       await tx
@@ -1113,10 +1143,7 @@ export async function cancelOrder(
         .update(orders)
         .set({ status: "cancelled", cancelledAt: sql`now()`, cancelFee: fee })
         .where(eq(orders.id, orderId));
-      await tx
-        .update(orderItems)
-        .set({ backState: null, backAt: null })
-        .where(and(eq(orderItems.orderId, orderId), eq(orderItems.backState, "none")));
+      await forgetKept(tx, orderId);
       wasOut = isOut(order);
     });
   } catch (err) {
@@ -1162,7 +1189,15 @@ export async function createReturn(
     return { error: "Enter what the delivery company charges for collecting the return." };
   }
 
+  // Which pieces come back (and how many of each). Left out: all of them.
+  const picksTyped = text(form, "pieces");
+  const picks = picksTyped === "" ? null : readPicked(picksTyped);
+  if (picksTyped !== "" && (!picks || picks.size === 0)) {
+    return { error: "Tick the items the customer is returning." };
+  }
+
   let refund = 0;
+  let back = "";
   try {
     await db.transaction(async (tx) => {
       const [order] = await tx
@@ -1193,10 +1228,26 @@ export async function createReturn(
         order.refundBase ??
           (order.payment === "cod" || order.exchangeOfId ? order.codAmount : order.total),
       );
-      if (Number(fee) > paid + 0.005) {
-        throw new StockError("The customer can't cover more than they paid for the order.");
+      // What the customer holds, and which of it comes back.
+      const held = await heldPieces(tx, orderId);
+      const picked = picks ?? new Map(held.map((piece) => [piece.id, piece.quantity]));
+      if (!picksFit(held, picked)) {
+        throw new StaleError("The items of this order changed meanwhile. Pick what is returned again.");
       }
-      refund = Math.max(paid - Number(fee), 0);
+      const everything = pickedAll(held, picked);
+      // What they paid for the pieces sent back: all of it, or their share.
+      const paidForThese = everything ? paid : pickedShare(paid, held, picked);
+      if (Number(fee) > paidForThese + 0.005) {
+        throw new StockError(
+          everything
+            ? "The customer can't cover more than they paid for the order."
+            : "The customer can't cover more than they paid for the items they return.",
+        );
+      }
+      refund = Math.max(paidForThese - Number(fee), 0);
+      back = everything
+        ? ""
+        : `${pickedSaid(held, picked)} (${piecesPicked(picked)} of ${piecesOf(held)} pieces; the customer keeps the rest)`;
       await tx
         .update(orders)
         .set({
@@ -1204,15 +1255,13 @@ export async function createReturn(
           returnedAt: sql`now()`,
           returnFee: fee,
           returnCharge: charge,
+          returnAmount: everything ? null : paidForThese.toFixed(2),
           refundSentAt: null,
         })
         .where(eq(orders.id, orderId));
-      // A piece marked "not coming back" during an earlier exchange is on
-      // its way back now.
-      await tx
-        .update(orderItems)
-        .set({ backState: null, backAt: null })
-        .where(and(eq(orderItems.orderId, orderId), eq(orderItems.backState, "none")));
+      // The picked pieces are on their way back; the others stay with the
+      // customer.
+      await markComingBack(tx, orderId, held, picked);
     });
   } catch (err) {
     // The screen was behind: it is brought up to date, so a second try
@@ -1225,11 +1274,39 @@ export async function createReturn(
     area: "orders",
     action: "order.returned",
     subject: await orderSubject(orderId),
-    summary: `Created a return: the customer covers ${formatMoney(fee)} of the delivery, return charge ${formatMoney(charge)}, refund ${formatMoney(refund)}`,
+    summary:
+      `Created a return${back ? ` of ${back}` : ""}: the customer covers ${formatMoney(fee)} of the delivery, return charge ${formatMoney(charge)}, refund ${formatMoney(refund)}`,
     orderId,
   });
   pagesChanged();
   return { ok: "Return created." };
+}
+
+// For the return pop-up and the exchange screen: the pieces the customer of
+// a delivered order holds, and what they paid for them.
+export async function customerHolds(
+  orderId: string,
+): Promise<{ error: string } | { paid: number; pieces: HeldPiece[] }> {
+  await requireUser();
+  if (!isUuid(orderId)) return { error: "Order not found." };
+  const [order] = await db
+    .select({
+      status: orders.status,
+      payment: orders.payment,
+      codAmount: orders.codAmount,
+      total: orders.total,
+      exchangeOfId: orders.exchangeOfId,
+      refundBase: orders.refundBase,
+    })
+    .from(orders)
+    .where(eq(orders.id, orderId));
+  if (!order) return { error: "Order not found." };
+  if (order.status !== "delivered") return { error: "Only a delivered order can be returned or exchanged." };
+  const paid = Number(
+    order.refundBase ??
+      (order.payment === "cod" || order.exchangeOfId ? order.codAmount : order.total),
+  );
+  return { paid, pieces: await heldPieces(db, orderId) };
 }
 
 // Ticked on a returned order once the customer's money has been sent back
@@ -1304,6 +1381,10 @@ export async function settleItem(
         (order.status === "cancelled" && isOut(order)) ||
         exchange !== undefined;
       if (!comingBack) throw new StockError("Nothing is coming back from this order.");
+      // A piece the customer keeps was never on its way back.
+      if (item.backState === "kept") {
+        throw new StockError("The customer keeps this item: it is not part of what comes back.");
+      }
       if (item.backState === "stock" || item.backState === "discarded") {
         throw new StockError(
           item.backState === "stock"
@@ -1482,6 +1563,7 @@ export async function correctJourney(
           total: orders.total,
           exchangeOfId: orders.exchangeOfId,
           refundBase: orders.refundBase,
+          returnAmount: orders.returnAmount,
         })
         .from(orders)
         .where(eq(orders.id, orderId))
@@ -1523,9 +1605,14 @@ export async function correctJourney(
           .where(eq(deliveryCompanies.id, companyId));
         if (!company) throw new StockError("That delivery company no longer exists.");
       }
+      // An order that stays returned keeps which pieces came back (and so
+      // what is refunded for them); one that becomes returned here is a
+      // return of everything.
+      const staysReturned = target === "returned" && order.status === "returned";
       if (target === "returned") {
         const paid = Number(
-          order.refundBase ??
+          (staysReturned ? order.returnAmount : null) ??
+            order.refundBase ??
             (order.payment === "cod" || order.exchangeOfId ? order.codAmount : order.total),
         );
         if (Number(returnFee) > paid + 0.005) {
@@ -1609,6 +1696,9 @@ export async function correctJourney(
           putBack += item.quantity;
         }
       }
+      // Nothing of it is "kept by the customer" any more, unless it stays a
+      // return of some of its pieces.
+      if (!open && !staysReturned) await forgetKept(tx, orderId);
 
       // A step that already has its date keeps it; a new one is dated now.
       const kept = (column: AnyColumn) => sql`coalesce(${column}, now())`;
@@ -1641,6 +1731,7 @@ export async function correctJourney(
           returnedAt: target === "returned" ? dated(orders.returnedAt, days.returnedOn) : null,
           returnFee,
           returnCharge,
+          ...(staysReturned ? {} : { returnAmount: null }),
           // A refund already sent stays sent while the order stays returned.
           ...(target === "returned" && order.status === "returned" ? {} : { refundSentAt: null }),
           cancelledAt: target === "cancelled" ? dated(orders.cancelledAt, days.cancelledOn) : null,

@@ -103,7 +103,7 @@ async function applyJudged(
             orderItems.orderId,
             part.map((row) => row.order!.id),
           ),
-          eq(orderItems.backState, "none"),
+          sql`${orderItems.backState} in ('none', 'kept')`,
         ),
       );
   }

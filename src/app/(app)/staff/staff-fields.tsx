@@ -2,6 +2,7 @@
 
 import { CalendarDays } from "lucide-react";
 import { useState } from "react";
+import { DUTIES } from "@/lib/duties";
 import { givable, type Role, roleLabel } from "@/lib/roles";
 import { type Employment, employmentLabel, payDayLabel } from "@/lib/salary";
 
@@ -10,6 +11,7 @@ export type StaffJob = {
   startDate: string | null;
   payDay: number | null;
   employment: Employment;
+  duties: string[];
 };
 
 const employmentDot: Record<Employment, string> = {
@@ -194,6 +196,31 @@ export function StaffFields({
           </select>
         </span>
       </label>
+
+      <fieldset className="sm:col-span-2" data-duties>
+        <legend className="mb-1 block text-xs font-semibold text-stone-800">Duties</legend>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {DUTIES.map((duty) => (
+            <label
+              key={duty.key}
+              className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-stone-200 bg-white px-3 py-2 text-sm has-checked:border-brand-300 has-checked:bg-brand-50"
+            >
+              <input
+                type="checkbox"
+                name="duties"
+                value={duty.key}
+                defaultChecked={staff?.duties.includes(duty.key) ?? false}
+                className="size-4 shrink-0 cursor-pointer accent-[#5b4fd9]"
+              />
+              {duty.label}
+            </label>
+          ))}
+        </div>
+        <span className={hint}>
+          What this person is responsible for. They see the ticked ones on their dashboard, under
+          &quot;Duties assigned to me&quot;.
+        </span>
+      </fieldset>
     </div>
   );
 }

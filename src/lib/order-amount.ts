@@ -22,19 +22,31 @@ export const exchangeReturned = (id: SQL) => sql`exists (
   select 1 from chain where status = 'returned'
 )`;
 
-// An order that counts as a sale: not cancelled, not returned, not an
-// exchange (that replaces pieces already sold; its COD is only the delivery
-// charge), and not an order whose exchange was returned in the end.
+// A return of only some of an order's pieces: the pieces the customer kept
+// were still sold.
+const partReturned = sql`(${orders.status} = 'returned' and ${orders.returnAmount} is not null)`;
+
+// An order that counts as a sale: not cancelled, not returned (unless only
+// some of its pieces were), not an exchange (that replaces pieces already
+// sold; its COD is only the delivery charge), and not an order whose
+// exchange was returned in the end.
 // (The order's own id is written out in full so it can never be mistaken
 // for a column of the orders looked at inside.)
 export const countsAsSale = sql`(
-  ${orders.status} not in ('cancelled', 'returned')
+  (${orders.status} not in ('cancelled', 'returned') or ${partReturned})
   and ${orders.exchangeOfId} is null
   and not ${exchangeReturned(sql.raw('"orders"."id"'))}
 )`;
 
+// What a sale brought in: the order's amount, less what was paid for the
+// pieces that were returned when only some of them were.
+export const soldAmount = sql<string>`(
+  case when ${partReturned} then greatest(${orderAmount} - ${orders.returnAmount}, 0)
+    else ${orderAmount} end
+)`;
+
 // One row per line of an order, with `share`: that line's part of what the
-// order brought in, and `counts`: whether the order counts as a sale.
+// order brought in, and `counts`: whether that line counts as sold.
 // Revenue is the money the customer pays (the COD), not the price list, so
 // the order's amount is split over its lines by their value, or by pieces
 // when no prices were typed.
@@ -47,9 +59,13 @@ export const itemShares = sql`
     o.created_at,
     o.exchange_of_id,
     (
-      o.status not in ('cancelled', 'returned')
-      and o.exchange_of_id is null
-      and not ${exchangeReturned(sql.raw("o.id"))}
+      (
+        o.status not in ('cancelled', 'returned')
+        and o.exchange_of_id is null
+        and not ${exchangeReturned(sql.raw("o.id"))}
+      )
+      -- a piece the customer kept when the rest was returned was still sold
+      or (i.back_state = 'kept' and o.status in ('delivered', 'returned') and o.exchange_of_id is null)
     ) as counts,
       (case when o.payment = 'cod' or o.exchange_of_id is not null then o.cod_amount else o.total end)
     * (case
@@ -85,9 +101,10 @@ export const courierCharges = sql<string>`(
 // What goes back to the customer by bank transfer on a return: what they
 // paid for the goods (on an exchange, what they paid on the order it
 // replaced), less the part of the delivery cost they agreed to cover.
+// On a return of only some pieces, that is what they paid for those pieces.
 export const customerRefund = sql<string>`(
   case when ${orders.status} = 'returned' and ${orders.deliveredAt} is not null
-    then greatest(coalesce(${orders.refundBase}, ${orderAmount}) - coalesce(${orders.returnFee}, 0), 0)
+    then greatest(coalesce(${orders.returnAmount}, ${orders.refundBase}, ${orderAmount}) - coalesce(${orders.returnFee}, 0), 0)
     else 0 end
 )`;
 

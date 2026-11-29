@@ -19,6 +19,7 @@ import {
   Smartphone,
   Trash2,
   TriangleAlert,
+  Undo2,
   User,
   UserRound,
   Users,
@@ -38,7 +39,9 @@ import type { ActionState } from "@/components/action-form";
 import { colorDot } from "@/lib/colors";
 import { cleanPhone, formatMoney, keepPlainDigits, variantLabel } from "@/lib/format";
 import { COUNTRIES, DEFAULT_COUNTRY, UAE_AREAS, UAE_CITIES } from "@/lib/locations";
+import { type HeldPiece, piecesOf, piecesPicked } from "@/lib/held";
 import { pieceCost } from "@/lib/offer";
+import { PiecePicker } from "../order-actions";
 import {
   createOrder,
   lookupCustomer,
@@ -686,7 +689,8 @@ type Props = {
     // The COD to start with (an exchange starts with the delivery charge).
     cod: string;
     // The order this one replaces, when it is an exchange.
-    exchange: { id: string; label: string; courier: string | null } | null;
+    // `pieces`: what the customer holds from it, to pick what comes back.
+    exchange: { id: string; label: string; courier: string | null; pieces: HeldPiece[] } | null;
   };
 };
 
@@ -791,6 +795,13 @@ function Editor({
     };
   }, [timezone]);
   // Empty means today.
+  // On an exchange: which pieces of the earlier order come back (a single
+  // piece needs no choosing).
+  const heldPieces = defaults.exchange?.pieces ?? [];
+  const startPicks = (): Record<string, number> =>
+    piecesOf(heldPieces) === 1 ? { [heldPieces[0].id]: 1 } : {};
+  const [backPicks, setBackPicks] = useState<Record<string, number>>(startPicks);
+  const backCount = piecesPicked(new Map(Object.entries(backPicks)));
   const [orderDate, setOrderDate] = useState(draft?.orderDate ?? "");
   const [shippingFee, setShippingFee] = useState(draft?.shippingFee ?? "");
   const [cod, setCod] = useState(draft?.cod ?? defaults.cod);
@@ -909,6 +920,7 @@ function Editor({
   const startOver = () => {
     if (fullRef) void releaseShipperRef().catch(() => {});
     setRows([blank(0)]);
+    setBackPicks(startPicks());
     // An exchange (or an order opened for a customer) goes back to how it
     // started: still that customer, still the delivery charge as its COD.
     setCustomer(startCustomer());
@@ -1105,6 +1117,8 @@ function Editor({
 
   const hold = blocked
     ? "Fix the item marked in red before creating the order."
+    : defaults.exchange && heldPieces.length > 0 && backCount === 0
+      ? "Tick the items the customer is sending back."
     : ready.length === 0
       ? "Add at least one product."
       : !shipperRef
@@ -1261,7 +1275,8 @@ function Editor({
     >
       <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
         {header}
-        <label className="block w-full sm:w-52" data-order-date>
+        <div className="flex w-full items-end gap-2 sm:w-auto">
+        <label className="block min-w-0 flex-1 sm:w-52 sm:flex-none" data-order-date>
           <Label>Order Date</Label>
           <IconBox icon={CalendarDays} className={orderDate > today ? "border-rose-500" : ""}>
             <input
@@ -1276,6 +1291,28 @@ function Editor({
             />
           </IconBox>
         </label>
+        <button
+          type="button"
+          data-discard
+          onClick={async () => {
+            if (
+              await confirmBox(
+                defaults.exchange
+                  ? "Discard this exchange? Nothing is saved, and you go back to the order."
+                  : "Discard this order? Everything typed here is cleared.",
+                { title: "Discard order", yes: "Yes, discard it", no: "Keep typing", danger: true },
+              )
+            ) {
+              const backTo = defaults.exchange?.id;
+              startOver();
+              if (backTo) router.push(`/orders/${backTo}`);
+            }
+          }}
+          className="btn-secondary h-10 shrink-0 px-3 text-rose-700"
+        >
+          <Trash2 className="size-4" /> Discard
+        </button>
+        </div>
       </div>
 
       {defaults.exchange && (
@@ -1296,6 +1333,39 @@ function Editor({
         </p>
       )}
 
+      {defaults.exchange && heldPieces.length > 0 && (
+        <section className="card" data-exchange-back>
+          <header className={sectionHead}>
+            <Undo2 className="size-5 text-brand" strokeWidth={2} />
+            <div className="min-w-0 flex-1">
+              <h2 className="text-base font-bold">
+                1. Items from {defaults.exchange.label}: what is the customer sending back?
+              </h2>
+              <p className="text-xs text-stone-600">
+                Tick the items being exchanged. What is not ticked stays with the customer.
+              </p>
+            </div>
+            <span
+              data-back-count
+              className={
+                "rounded-full px-2.5 py-1 text-xs font-bold " +
+                (backCount ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-800")
+              }
+            >
+              {backCount
+                ? `${backCount} of ${piecesOf(heldPieces)} coming back`
+                : "Nothing ticked yet"}
+            </span>
+          </header>
+          <div className="text-sm">
+            <PiecePicker pieces={heldPieces} picks={backPicks} onPick={setBackPicks} />
+          </div>
+          <p className="border-t border-stone-200 px-4 py-2 text-xs text-stone-600">
+            2. Then choose what the customer gets instead, under Order Items below.
+          </p>
+        </section>
+      )}
+
       {restored && (
         <p className="card flex flex-wrap items-center gap-2 border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
           You have an unfinished order from before. It&apos;s all still here.
@@ -1313,6 +1383,15 @@ function Editor({
       <input type="hidden" name="cod" value={codWrong ? "" : codAmount.toFixed(2)} />
       <input type="hidden" name="shipperRef" value={fullRef} />
       <input type="hidden" name="exchangeOf" value={defaults.exchange?.id ?? ""} />
+      {defaults.exchange && heldPieces.length > 0 && (
+        <input
+          type="hidden"
+          name="exchangeBack"
+          value={JSON.stringify(
+            Object.entries(backPicks).map(([id, quantity]) => ({ id, quantity })),
+          )}
+        />
+      )}
       <input type="hidden" name="orderDate" value={orderDate} />
       <input
         type="hidden"
@@ -1568,7 +1647,13 @@ function Editor({
                   ? "Follows the order total. Type 0 if it is already paid."
                   : codWrong
                     ? "Enter a number."
-                    : `Collect ${formatMoney(codAmount, currency)} on delivery.`}
+                    : defaults.exchange
+                      ? codAmount > 0
+                        ? `${formatMoney(codAmount, currency)} needs to be COD to cover the delivery charges by the customer.`
+                        : "COD is 0: the customer pays nothing for this exchange, so you cover the delivery charges."
+                      : codAmount > 0
+                        ? `The customer pays ${formatMoney(codAmount, currency)} in cash to the driver on delivery.`
+                        : "COD is 0: the order is already paid, so the driver collects nothing."}
               </span>
             </label>
             <div>
@@ -2022,23 +2107,6 @@ function Editor({
       {/* ---------- Summary and buttons ---------- */}
       <div className="flex flex-wrap items-start gap-4">
         <div className="min-w-64 flex-1 space-y-3">
-          <button
-            type="button"
-            onClick={async () => {
-              if (
-                await confirmBox("Clear this order and start again?", {
-                  title: "Clear Order",
-                  yes: "Yes, clear it",
-                  danger: true,
-                })
-              ) {
-                startOver();
-              }
-            }}
-            className="btn-secondary h-11 px-4"
-          >
-            <Trash2 className="size-4" /> Clear Order
-          </button>
           <label className="block" data-description>
             <Label>Description</Label>
             <textarea

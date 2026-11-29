@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, inArray, lte, sql } from "drizzle-orm";
-import { Package, TrendingUp, TriangleAlert, Truck } from "lucide-react";
+import { Check, ClipboardCheck, Package, TrendingUp, TriangleAlert, Truck } from "lucide-react";
 import { IntentLink as Link } from "@/components/intent-link";
 import {
   Badge,
@@ -19,11 +19,12 @@ import {
 } from "@/db/schema";
 import { requireUser } from "@/lib/auth";
 import { formatDate, formatMoney, orderName, variantLabel } from "@/lib/format";
-import { countsAsSale, orderAmount, periodStart } from "@/lib/order-amount";
+import { countsAsSale, periodStart, soldAmount } from "@/lib/order-amount";
 import { getPrefs } from "@/lib/settings";
 import { Fresh } from "@/components/fresh";
 import { builtAt, heldPage } from "@/lib/page-life";
 import { InstallApp } from "@/components/install-app";
+import { dutyLabels } from "@/lib/duties";
 
 export default async function DashboardPage() {
   "use cache: private";
@@ -33,7 +34,7 @@ export default async function DashboardPage() {
   const [[sales], [toShip], [onHand], lowStock, recentOrders, [care]] = await Promise.all([
     db
       .select({
-        total: sql<string>`coalesce(sum(${orderAmount}), 0)`,
+        total: sql<string>`coalesce(sum(${soldAmount}), 0)`,
         count: sql<number>`count(*)::int`,
       })
       .from(orders)
@@ -91,6 +92,7 @@ export default async function DashboardPage() {
         backupDue: sql<boolean>`(select ${settings.lastBackupAt} is null or ${settings.lastBackupAt} < now() - interval '7 days' from ${settings} limit 1)`,
         hasData: sql<boolean>`exists (select 1 from ${products})`,
         hasCode: sql<boolean>`${users.recoveryHash} is not null`,
+        duties: users.duties,
         problems: sql<number>`(select count(*)::int from error_log where at > now() - interval '24 hours')`,
       })
       .from(users)
@@ -111,6 +113,9 @@ export default async function DashboardPage() {
             : null,
         ].filter((text) => text !== null)
       : [];
+
+  // What this person was asked to look after (ticked on their Staff page).
+  const myDuties = dutyLabels(care?.duties ?? []);
 
   const stats = [
     // What the orders brought in is for Owners and the System Admin; staff
@@ -201,6 +206,32 @@ export default async function DashboardPage() {
           </Link>
         ))}
       </div>
+
+      {(user.role === "staff" || myDuties.length > 0) && (
+        <section className="card mb-3" data-my-duties>
+          <header className="flex items-center gap-2 px-4 pt-3 pb-2">
+            <ClipboardCheck className="size-5 text-brand" strokeWidth={1.9} />
+            <h2 className="text-sm font-bold">Duties assigned to me</h2>
+          </header>
+          {myDuties.length > 0 ? (
+            <ul className="flex flex-wrap gap-2 px-4 pb-3.5">
+              {myDuties.map((duty) => (
+                <li
+                  key={duty}
+                  className="flex items-center gap-1.5 rounded-full border border-brand-100 bg-brand-50 px-3 py-1.5 text-sm font-semibold"
+                >
+                  <Check className="size-4 text-brand" strokeWidth={2.4} />
+                  {duty}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="px-4 pb-3.5 text-sm text-stone-500">
+              No duties have been assigned to you yet.
+            </p>
+          )}
+        </section>
+      )}
 
       <div className="grid items-start gap-3 lg:grid-cols-2">
         <Block

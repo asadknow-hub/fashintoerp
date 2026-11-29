@@ -12,6 +12,7 @@ import {
 } from "@/db/schema";
 import { requireUser } from "@/lib/auth";
 import { isUuid, orderName, sortSizes } from "@/lib/format";
+import { heldPieces } from "@/lib/held-pieces";
 import { nextRefNumber } from "@/lib/order-ref";
 import { getPrefs } from "@/lib/settings";
 import { OrderForm, type OrderProduct } from "./order-form";
@@ -178,6 +179,7 @@ export default async function NewOrderPage({
                 id: original.id,
                 label: `Order ${orderName(original.ref, original.number)}`,
                 courier: courier?.name ?? null,
+                pieces: await heldPieces(db, original.id),
               }
             : null,
         }}

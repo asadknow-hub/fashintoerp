@@ -9,6 +9,7 @@ import { db } from "@/db";
 import { salaryPayments, sessions, users } from "@/db/schema";
 import { hashPassword, requireOwner } from "@/lib/auth";
 import { amount, formatMoney, isUuid, optional, text } from "@/lib/format";
+import { dutyLabels, knownDuties } from "@/lib/duties";
 import { type Employment, employmentLabel, methodLabel, payReference, realDay } from "@/lib/salary";
 import { getPrefs } from "@/lib/settings";
 import { canManage, givable, type Role, roleLabel } from "@/lib/roles";
@@ -40,7 +41,9 @@ function readDetails(form: FormData, mine: Role) {
   const employment: Employment = Object.hasOwn(employmentLabel, asked2)
     ? (asked2 as Employment)
     : "active";
-  return { name, email, role, password, job: { salary, startDate, payDay, employment } } as const;
+  // The duties ticked for them.
+  const duties = knownDuties(form.getAll("duties"));
+  return { name, email, role, password, job: { salary, startDate, payDay, employment, duties } } as const;
 }
 
 const todayIn = (timezone: string) =>
@@ -160,7 +163,8 @@ export async function updateStaff(
     summary:
       `Edited the account ${details.email}: ${roleLabel[role]}, access ${active ? "on" : "off"}` +
       (password ? ", new password set" : "") +
-      (details.job.salary !== null ? `, salary ${formatMoney(details.job.salary)}` : ""),
+      (details.job.salary !== null ? `, salary ${formatMoney(details.job.salary)}` : "") +
+      `, duties: ${dutyLabels(details.job.duties).join(", ") || "none"}`,
   });
   // Every page the browser holds is thrown away: the lists show the change.
   pagesChanged();

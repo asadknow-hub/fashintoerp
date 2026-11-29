@@ -2,15 +2,20 @@
 
 import {
   ArrowLeftRight,
+  Ban,
   Banknote,
   CalendarDays,
   ChartColumn,
   Check,
   Coins,
+  Gauge,
   HandCoins,
   Landmark,
   Layers,
+  Repeat,
+  ShoppingCart,
   Trash2,
+  Undo2,
   UserRound,
   Users,
   Wallet,
@@ -69,6 +74,7 @@ export function StaffDetails({
   today,
   rows,
   summary,
+  work,
 }: {
   staff: { id: string; name: string; email: string; role: Role; active: boolean } & StaffJob;
   self: boolean;
@@ -84,6 +90,8 @@ export function StaffDetails({
     paidInAll: number;
     outstanding: number;
   };
+  // What they did in the system: in all, and so far this month.
+  work: Record<"orders" | "exchanges" | "returns" | "cancelled", { all: number; month: number }>;
 }) {
   const form = useRef<HTMLFormElement>(null);
   const [saved, save, saving] = useActionState(updateStaff.bind(null, staff.id), null);
@@ -208,6 +216,32 @@ export function StaffDetails({
         </section>
 
         <div className="min-w-0 space-y-4">
+          {/* ---------- Performance ---------- */}
+          <section className="card" data-work-summary>
+            {cardTitle(
+              <Gauge />,
+              "Performance",
+              "What they did in the system: in all, and so far this month.",
+            )}
+            <div className="grid grid-cols-2 gap-3 px-4 pb-4 xl:grid-cols-4">
+              {(
+                [
+                  ["orders", "Orders taken", ShoppingCart, "border-brand-200 bg-brand-50"],
+                  ["exchanges", "Exchanges created", Repeat, plain],
+                  ["returns", "Returns created", Undo2, plain],
+                  ["cancelled", "Orders cancelled", Ban, plain],
+                ] as const
+              ).map(([key, label, Icon, tone]) => (
+                <div key={key} className={tile + " " + tone} data-tile={key}>
+                  <Icon className={tileIcon} />
+                  <span className="text-xs text-stone-600">{label}</span>
+                  <b className="text-lg leading-tight tabular-nums">{work[key].all}</b>
+                  <span className="text-xs text-stone-500">{work[key].month} this month</span>
+                </div>
+              ))}
+            </div>
+          </section>
+
           {/* ---------- Compensation Summary ---------- */}
           <section className="card" data-pay-summary>
             {cardTitle(

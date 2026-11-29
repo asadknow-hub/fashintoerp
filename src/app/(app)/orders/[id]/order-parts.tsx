@@ -125,7 +125,8 @@ export type BackItem = {
   sku: string;
   quantity: number;
   // null while it has not arrived.
-  state: "stock" | "discarded" | "none" | null;
+  // "kept": the customer keeps it; it was never on its way back.
+  state: "stock" | "discarded" | "none" | "kept" | null;
   when: string | null;
 };
 
@@ -191,6 +192,14 @@ export function ItemsBack({
             {item.state === "discarded" && (
               <span className="rounded-full bg-rose-100 px-2.5 py-1 text-xs font-bold text-rose-700">
                 Discarded{item.when ? ` · ${item.when}` : ""}
+              </span>
+            )}
+            {item.state === "kept" && (
+              <span
+                data-kept
+                className="rounded-full bg-sky-100 px-2.5 py-1 text-xs font-bold text-sky-800"
+              >
+                Kept by the customer
               </span>
             )}
             {item.state === "none" && (

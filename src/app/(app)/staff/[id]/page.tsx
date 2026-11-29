@@ -34,7 +34,9 @@ export default async function EditStaffPage({ params }: PageProps<"/staff/[id]">
     month: "2-digit",
     day: "2-digit",
   }).format(new Date());
-  const [[staff], payments, [totals]] = await Promise.all([
+  // Where this month starts, by the business's calendar.
+  const monthStart = sql`(date_trunc('month', now() at time zone ${timezone}) at time zone ${timezone})`;
+  const [[staff], payments, [totals], [did]] = await Promise.all([
     db
       .select({
         id: users.id,
@@ -46,6 +48,7 @@ export default async function EditStaffPage({ params }: PageProps<"/staff/[id]">
         startDate: users.startDate,
         payDay: users.payDay,
         employment: users.employment,
+        duties: users.duties,
       })
       .from(users)
       .where(eq(users.id, id)),
@@ -67,6 +70,25 @@ export default async function EditStaffPage({ params }: PageProps<"/staff/[id]">
       })
       .from(salaryPayments)
       .where(and(eq(salaryPayments.userId, id))),
+    // What they did: orders and exchanges they created, and the returns and
+    // cancellations they recorded (from the activity log, one per order).
+    db.execute<Record<string, number>>(sql`
+      select
+        (select count(*) from orders o where o.created_by = ${id} and o.exchange_of_id is null)::int as orders,
+        (select count(*) from orders o where o.created_by = ${id} and o.exchange_of_id is null
+          and o.created_at >= ${monthStart})::int as orders_month,
+        (select count(*) from orders o where o.created_by = ${id} and o.exchange_of_id is not null)::int as exchanges,
+        (select count(*) from orders o where o.created_by = ${id} and o.exchange_of_id is not null
+          and o.created_at >= ${monthStart})::int as exchanges_month,
+        (select count(distinct a.order_id) from audit_log a
+          where a.user_id = ${id} and a.action = 'order.returned')::int as returns,
+        (select count(distinct a.order_id) from audit_log a
+          where a.user_id = ${id} and a.action = 'order.returned' and a.at >= ${monthStart})::int as returns_month,
+        (select count(distinct a.order_id) from audit_log a
+          where a.user_id = ${id} and a.action = 'order.cancelled')::int as cancelled,
+        (select count(distinct a.order_id) from audit_log a
+          where a.user_id = ${id} and a.action = 'order.cancelled' and a.at >= ${monthStart})::int as cancelled_month
+    `),
   ]);
   if (!staff) notFound();
   const self = staff.id === me.id;
@@ -97,6 +119,12 @@ export default async function EditStaffPage({ params }: PageProps<"/staff/[id]">
           note: payment.note,
           settled: payment.settledById !== null,
         }))}
+        work={{
+          orders: { all: Number(did.orders), month: Number(did.orders_month) },
+          exchanges: { all: Number(did.exchanges), month: Number(did.exchanges_month) },
+          returns: { all: Number(did.returns), month: Number(did.returns_month) },
+          cancelled: { all: Number(did.cancelled), month: Number(did.cancelled_month) },
+        }}
         summary={{
           lastPaid: lastSalary ? { amount: Number(lastSalary.amount), day: lastSalary.day } : null,
           nextPay: nextPayDay(staff.payDay, today, lastSalary?.day ?? null),

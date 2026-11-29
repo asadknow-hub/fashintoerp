@@ -26,7 +26,7 @@ import {
   countsAsSale,
   customerRefund,
   itemShares,
-  orderAmount,
+  soldAmount,
   periodMoney,
   periodStart,
 } from "@/lib/order-amount";
@@ -79,7 +79,7 @@ export default async function ReportsPage({ searchParams }: PageProps<"/reports"
     db
       .select({
         orders: sql<number>`count(*)::int`,
-        revenue: sql<string>`coalesce(sum(${orderAmount}), 0)`,
+        revenue: sql<string>`coalesce(sum(${soldAmount}), 0)`,
       })
       .from(orders)
       .where(counted),
@@ -87,7 +87,8 @@ export default async function ReportsPage({ searchParams }: PageProps<"/reports"
       .select({ units: sql<number>`coalesce(sum(${orderItems.quantity}), 0)::int` })
       .from(orderItems)
       .innerJoin(orders, eq(orders.id, orderItems.orderId))
-      .where(counted),
+      // (Of an order returned in part, only the pieces the customer kept.)
+      .where(and(counted, sql`(${orders.status} <> 'returned' or ${orderItems.backState} = 'kept')`)),
     db
       .select({
         units: sql<number>`coalesce(sum(greatest(${variants.stock}, 0)), 0)::int`,

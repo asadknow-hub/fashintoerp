@@ -66,6 +66,9 @@ export const users = pgTable(
     employment: text("employment", { enum: ["active", "on_leave", "left"] })
       .notNull()
       .default("active"),
+    // The duties this person was given (see src/lib/duties.ts), shown to
+    // them on their dashboard.
+    duties: text("duties").array().notNull().default(sql`'{}'::text[]`),
     // When their screen last checked in: someone seen in the last couple of
     // minutes is "online". Emptied when they sign out.
     lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
@@ -385,6 +388,10 @@ export const orders = pgTable(
     // replaces. A return of the exchange gives that back (its own COD is only
     // the delivery charge).
     refundBase: money("refund_base"),
+    // On a return of only some of the pieces: what the customer paid for the
+    // pieces sent back (the others they keep, marked "kept" on their lines).
+    // Empty on a return of everything.
+    returnAmount: money("return_amount"),
     shippingFee: money("shipping_fee").notNull().default("0"),
     discount: money("discount").notNull().default("0"),
     total: money("total").notNull().default("0"),
@@ -572,7 +579,8 @@ export const orderItems = pgTable(
     // For pieces that are on their way back (a return, an exchange, a parcel
     // refused at the door): what happened to them once they arrived.
     // Empty = not here yet, "stock" = put back into stock, "discarded" =
-    // thrown away, "none" = not coming back.
+    // thrown away, "none" = not coming back, "kept" = the customer keeps it
+    // (it was not part of the return or the exchange).
     backState: text("back_state"),
     backAt: timestamp("back_at", { withTimezone: true }),
   },

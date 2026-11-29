@@ -5,7 +5,7 @@ import { db } from "@/db";
 import { customers, orders } from "@/db/schema";
 import { requireUser } from "@/lib/auth";
 import { formatDate, formatMoney, likeTerm, phoneTerms } from "@/lib/format";
-import { countsAsSale, orderAmount } from "@/lib/order-amount";
+import { countsAsSale, soldAmount } from "@/lib/order-amount";
 import { getPrefs } from "@/lib/settings";
 import { Fresh } from "@/components/fresh";
 import { builtAt, heldPage } from "@/lib/page-life";
@@ -43,7 +43,7 @@ export default async function CustomersPage({
         orderCount: sql<number>`count(${orders.id})::int`,
         // What they paid for goods: not cancelled or returned orders, and not
         // the delivery charge of an exchange.
-        spent: sql<string>`coalesce(sum(${orderAmount}) filter (where ${countsAsSale}), 0)`,
+        spent: sql<string>`coalesce(sum(${soldAmount}) filter (where ${countsAsSale}), 0)`,
       })
       .from(customers)
       .leftJoin(orders, eq(orders.customerId, customers.id))

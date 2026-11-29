@@ -2,9 +2,16 @@
 
 import { ArrowLeft, Ban, ListChecks, Repeat, Undo2 } from "lucide-react";
 import { IntentLink as Link } from "@/components/intent-link";
-import { startTransition, useActionState, useState } from "react";
+import { startTransition, useActionState, useEffect, useState } from "react";
 import { Modal } from "@/components/modal";
-import { cancelOrder, createReturn, setOrderProgress } from "./actions";
+import {
+  type HeldPiece,
+  pickedAll,
+  pickedShare,
+  piecesOf,
+  piecesPicked,
+} from "@/lib/held";
+import { cancelOrder, createReturn, customerHolds, setOrderProgress } from "./actions";
 
 // A delivery company: what it usually charges for a delivery, and for a
 // parcel that was opened and then refused.
@@ -142,6 +149,27 @@ export function StepsModal({
   const [charge, setCharge] = useState<string | null>(
     order.deliveryCharge === null ? null : String(order.deliveryCharge),
   );
+  // A return: the pieces the customer holds (fetched when the return part
+  // opens), and which of them are picked to come back.
+  const [held, setHeld] = useState<{ paid: number; pieces: HeldPiece[] } | { error: string } | null>(
+    null,
+  );
+  const [picks, setPicks] = useState<Record<string, number>>({});
+  useEffect(() => {
+    if (view !== "return" || held !== null) return;
+    let gone = false;
+    customerHolds(order.id).then((found) => {
+      if (gone) return;
+      setHeld(found);
+      // One piece only: there is nothing to choose.
+      if (!("error" in found) && piecesOf(found.pieces) === 1) {
+        setPicks({ [found.pieces[0].id]: 1 });
+      }
+    });
+    return () => {
+      gone = true;
+    };
+  }, [view, held, order.id]);
   const [returnFee, setReturnFee] = useState<string | null>(null);
   const [returnCharge, setReturnCharge] = useState<string | null>(null);
   const [opened, setOpened] = useState(false);
@@ -170,7 +198,14 @@ export function StepsModal({
   // off the payout; the gap between the two is what the return costs.
   const covers = Math.max(Number(returnFeeShown) || 0, 0);
   const tripCost = Math.max(Number(returnChargeShown) || 0, 0);
-  const refund = Math.max(order.paid - covers, 0);
+  const pieces = held && !("error" in held) ? held.pieces : [];
+  const paidInAll = held && !("error" in held) ? held.paid : order.paid;
+  const picked = new Map(Object.entries(picks).filter(([, count]) => count > 0));
+  const pickedCount = piecesPicked(picked);
+  const everything = pieces.length > 0 && pickedAll(pieces, picked);
+  // What they paid for the pieces coming back: all of it, or their share.
+  const paidForThese = pieces.length ? pickedShare(paidInAll, pieces, picked) : order.paid;
+  const refund = Math.max(paidForThese - covers, 0);
   const returnGap = tripCost - covers;
   const out = order.stage === "dispatched";
   const isDelivered = order.stage === "delivered";
@@ -203,6 +238,51 @@ export function StepsModal({
               their money by bank transfer, less the delivery cost they cover. The items go back
               into stock when you mark them received on the order.
             </p>
+            <input
+              type="hidden"
+              name="pieces"
+              value={JSON.stringify([...picked].map(([id, quantity]) => ({ id, quantity })))}
+            />
+            <fieldset data-return-items className="rounded-lg border border-stone-200">
+              <legend className="sr-only">Which items is the customer returning?</legend>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 bg-stone-50 px-3 py-2">
+                <span className="font-bold">Which items is the customer returning?</span>
+                {piecesOf(pieces) > 1 && (
+                  <button
+                    type="button"
+                    data-pick-all
+                    onClick={() =>
+                      setPicks(
+                        everything
+                          ? {}
+                          : Object.fromEntries(pieces.map((piece) => [piece.id, piece.quantity])),
+                      )
+                    }
+                    className="cursor-pointer text-xs font-semibold text-brand hover:underline"
+                  >
+                    {everything ? "Untick all" : "All of them"}
+                  </button>
+                )}
+              </div>
+              {held === null ? (
+                <p className="px-3 py-3 text-stone-500">Loading the items…</p>
+              ) : "error" in held ? (
+                <p role="alert" className="px-3 py-3 font-semibold text-rose-700">
+                  {held.error}
+                </p>
+              ) : (
+                <PiecePicker pieces={pieces} picks={picks} onPick={setPicks} />
+              )}
+              {pieces.length > 0 && (
+                <p data-picked-count className="border-t border-stone-200 px-3 py-2 text-xs text-stone-600">
+                  {pickedCount === 0
+                    ? "Tick what comes back. What is not ticked stays with the customer."
+                    : everything
+                      ? "Everything comes back."
+                      : `${pickedCount} of ${piecesOf(pieces)} pieces come back. The customer keeps the rest.`}
+                </p>
+              )}
+            </fieldset>
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="block">
                 <span className="label">Delivery cost the customer covers ({currency})</span>
@@ -242,8 +322,14 @@ export function StepsModal({
             >
               <div className="flex justify-between border-b border-stone-100 py-1.5">
                 <dt>Customer paid</dt>
-                <dd>{money(order.paid)}</dd>
+                <dd>{money(paidInAll)}</dd>
               </div>
+              {pickedCount > 0 && !everything && (
+                <div data-return-part className="flex justify-between border-b border-stone-100 py-1.5">
+                  <dt>Of that, for the items returned</dt>
+                  <dd>{money(paidForThese)}</dd>
+                </div>
+              )}
               <div className="flex justify-between border-b border-stone-100 py-1.5">
                 <dt>Delivery cost they cover</dt>
                 <dd>− {money(covers)}</dd>
@@ -272,7 +358,8 @@ export function StepsModal({
             </button>
             <button
               type="submit"
-              disabled={returning}
+              disabled={returning || pickedCount === 0}
+              title={pickedCount === 0 ? "Tick the items the customer is returning." : undefined}
               className="btn ml-auto bg-rose-600 px-5 hover:bg-rose-700"
             >
               <Undo2 className="size-4" /> {returning ? "Creating…" : "Create Return"}
@@ -576,5 +663,84 @@ export function StepsModal({
         </footer>
       </form>
     </Modal>
+  );
+}
+
+// The pieces a customer holds, each with a tick box (and, for more than one
+// of the same, how many): used to say what comes back on a return or an
+// exchange.
+export function PiecePicker({
+  pieces,
+  picks,
+  onPick,
+}: {
+  pieces: HeldPiece[];
+  picks: Record<string, number>;
+  onPick: (next: Record<string, number>) => void;
+}) {
+  const set = (id: string, count: number) => {
+    const next = { ...picks };
+    if (count > 0) next[id] = count;
+    else delete next[id];
+    onPick(next);
+  };
+  return (
+    <ul className="divide-y divide-stone-100">
+      {pieces.map((piece) => {
+        const count = picks[piece.id] ?? 0;
+        return (
+          <li
+            key={piece.id}
+            data-piece={piece.sku}
+            className={"flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 " + (count ? "bg-brand-50" : "")}
+          >
+            <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
+              <input
+                type="checkbox"
+                checked={count > 0}
+                onChange={(event) => set(piece.id, event.target.checked ? piece.quantity : 0)}
+                className="mt-0.5 size-4 shrink-0 cursor-pointer accent-[#5b4fd9]"
+              />
+              <span className="min-w-0">
+                <span className="block font-semibold">
+                  {piece.quantity > 1 ? `${piece.quantity} × ` : ""}
+                  {piece.product}
+                  {piece.what ? ` · ${piece.what}` : ""}
+                </span>
+                <span className="block text-xs text-stone-500">
+                  {piece.sku}
+                  {piece.from ? ` · kept from Order ${piece.from}` : ""}
+                </span>
+              </span>
+            </label>
+            {piece.quantity > 1 && count > 0 && (
+              <span className="flex items-center gap-1.5 text-xs text-stone-600">
+                <button
+                  type="button"
+                  aria-label="One less"
+                  disabled={count <= 1}
+                  onClick={() => set(piece.id, count - 1)}
+                  className="btn-secondary btn-sm px-2"
+                >
+                  −
+                </button>
+                <b data-piece-count className="min-w-10 text-center text-sm tabular-nums text-stone-900">
+                  {count} of {piece.quantity}
+                </b>
+                <button
+                  type="button"
+                  aria-label="One more"
+                  disabled={count >= piece.quantity}
+                  onClick={() => set(piece.id, count + 1)}
+                  className="btn-secondary btn-sm px-2"
+                >
+                  +
+                </button>
+              </span>
+            )}
+          </li>
+        );
+      })}
+    </ul>
   );
 }

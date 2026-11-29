@@ -245,7 +245,10 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
   // trips, less what the customer covered.
   const isReturn = order.status === "returned" && wasDelivered;
   const covered = Number(order.returnFee ?? 0);
-  const refund = Math.max(paid - covered, 0);
+  // A return of only some pieces gives back what was paid for those.
+  const partReturn = isReturn && order.returnAmount !== null;
+  const paidBack = partReturn ? Number(order.returnAmount) : paid;
+  const refund = Math.max(paidBack - covered, 0);
   const firstTrip = Number(order.deliveryCharge ?? 0);
   const tripBack = Number(order.returnCharge ?? 0);
   // The same sum Reports makes for this order.
@@ -992,6 +995,20 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                   </dt>
                   <dd>{money(paid)}</dd>
                 </div>
+                {partReturn && (
+                  <div
+                    data-return-part
+                    className="flex justify-between border-b border-stone-100 py-2"
+                  >
+                    <dt>
+                      Of that, for the items returned
+                      <span className="block text-xs text-stone-500">
+                        The customer keeps the other items.
+                      </span>
+                    </dt>
+                    <dd className="shrink-0 pl-3 whitespace-nowrap">{money(paidBack)}</dd>
+                  </div>
+                )}
                 <div className="flex justify-between border-b border-stone-100 py-2">
                   <dt>
                     Delivery cost they cover
