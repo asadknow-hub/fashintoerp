@@ -52,7 +52,7 @@ export function OrderSearch({ q }: { q: string }) {
     <form
       role="search"
       data-order-search
-      className="relative ml-auto w-64 max-w-full"
+      className="relative w-56 max-w-full"
       onSubmit={(event) => {
         event.preventDefault();
         show(text);

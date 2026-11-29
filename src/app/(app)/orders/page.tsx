@@ -8,7 +8,6 @@ import {
   Empty,
   ExchangeInfo,
   OrderBadge,
-  PageHeader,
   pageNumber,
   Pager,
 } from "@/components/ui";
@@ -32,11 +31,13 @@ import {
   phoneTerms,
 } from "@/lib/format";
 import { cityCode } from "@/lib/locations";
+import { dayLabel, realDay } from "@/lib/salary";
 import { getPrefs } from "@/lib/settings";
 import { waitingForStock } from "@/lib/shelf";
 import { RememberList } from "./list-place";
 import { OrderActions, type OrderCard } from "./order-actions";
 import { OrderBoard } from "./order-board";
+import { CustomPeriod } from "./order-period";
 import { OrderSearch } from "./order-search";
 import { Fresh } from "@/components/fresh";
 import { builtAt, heldPage } from "@/lib/page-life";
@@ -68,7 +69,7 @@ const sorts = {
   date: { first: "desc", by: sql`${orders.createdAt}` },
   // FO9 before FO10: by the number in it, not letter by letter.
   order: {
-    first: "asc",
+    first: "desc",
     by: sql`coalesce(nullif(regexp_replace(coalesce(${orders.trackingNumber}, ''), '[^0-9]', '', 'g'), '')::numeric, ${orders.number})`,
   },
   customer: { first: "asc", by: sql`lower(${customers.name})` },
@@ -130,28 +131,36 @@ export default async function OrdersPage({
   const sort: SortKey =
     typeof params.sort === "string" && Object.hasOwn(sorts, params.sort)
       ? (params.sort as SortKey)
-      : "date";
+      : "order";
   const dir: Direction =
     params.dir === "asc" || params.dir === "desc" ? params.dir : sorts[sort].first;
+  // When the orders were taken: today, the last 7 days, days of one's own
+  // choosing, or (said by nothing) all time. By the business's calendar.
+  const day = (key: string) =>
+    typeof params[key] === "string" && realDay(params[key] as string) ? (params[key] as string) : "";
+  const from = day("from");
+  const to = day("to");
+  const period = from || to ? "custom" : params.when === "today" || params.when === "7" ? params.when : "";
+  const takenOn = sql`(${orders.createdAt} at time zone ${timezone})::date`;
+  const todayIs = sql`(now() at time zone ${timezone})::date`;
+  const inTime = board
+    ? undefined
+    : period === "today"
+      ? sql`${takenOn} = ${todayIs}`
+      : period === "7"
+        ? sql`${takenOn} > ${todayIs} - 7`
+        : period === "custom"
+          ? and(
+              from ? sql`${takenOn} >= ${from}::date` : undefined,
+              to ? sql`${takenOn} <= ${to}::date` : undefined,
+            )
+          : undefined;
   // Orders taken for pieces that are not in stock, still to be sent out.
-  const waitingNow = filter.key === "nostock" && !board ? await waitingForStock() : null;
-  const where = and(
-    board
-      ? // Everything still on its way, plus what was delivered this week.
-        or(
-          inArray(orders.status, ["new", "confirmed", "packed", "shipped"]),
-          and(
-            eq(orders.status, "delivered"),
-            sql`coalesce(${orders.deliveredAt}, ${orders.createdAt}) >= now() - interval '7 days'`,
-          ),
-        )
-      : filter.statuses
-        ? inArray(orders.status, filter.statuses)
-        : waitingNow
-          ? waitingNow.size
-            ? inArray(orders.id, [...waitingNow.keys()])
-            : sql`false`
-          : undefined,
+  const waitingNow = board ? null : await waitingForStock();
+  // Everything that narrows the list except the filter itself, so that
+  // each filter can say how many orders it would show.
+  const rest = and(
+    inTime,
     only
       ? exists(
           db
@@ -177,7 +186,26 @@ export default async function OrdersPage({
         )
       : undefined,
   );
-  const [[{ total }], rows, companies] = await Promise.all([
+  const where = and(
+    board
+      ? // Everything still on its way, plus what was delivered this week.
+        or(
+          inArray(orders.status, ["new", "confirmed", "packed", "shipped"]),
+          and(
+            eq(orders.status, "delivered"),
+            sql`coalesce(${orders.deliveredAt}, ${orders.createdAt}) >= now() - interval '7 days'`,
+          ),
+        )
+      : filter.statuses
+        ? inArray(orders.status, filter.statuses)
+        : filter.key === "nostock"
+          ? waitingNow?.size
+            ? inArray(orders.id, [...waitingNow.keys()])
+            : sql`false`
+          : undefined,
+    rest,
+  );
+  const [[{ total }], rows, companies, perStatus, [short]] = await Promise.all([
     db
       .select({ total: count() })
       .from(orders)
@@ -263,6 +291,22 @@ export default async function OrdersPage({
       })
       .from(deliveryCompanies)
       .orderBy(asc(deliveryCompanies.name)),
+    // How many orders each filter would show, with the same search and dates.
+    board
+      ? Promise.resolve([] as { status: Status; orders: number }[])
+      : db
+          .select({ status: orders.status, orders: count() })
+          .from(orders)
+          .innerJoin(customers, eq(customers.id, orders.customerId))
+          .where(rest)
+          .groupBy(orders.status),
+    board || !waitingNow?.size
+      ? Promise.resolve([{ orders: 0 }])
+      : db
+          .select({ orders: count() })
+          .from(orders)
+          .innerJoin(customers, eq(customers.id, orders.customerId))
+          .where(and(rest, inArray(orders.id, [...waitingNow.keys()]))),
   ]);
 
   // A page past the end (the list got shorter meanwhile): the last one instead.
@@ -377,13 +421,23 @@ export default async function OrdersPage({
     sort?: SortKey;
     dir?: Direction;
     page?: number;
+    // "" (all time), "today" or "7"; days of one's own stay unless this is given.
+    when?: string;
   }) => {
     const next = { status: filter.key, q, sort, dir, page: 1, ...change };
     const query = new URLSearchParams();
     if (next.status) query.set("status", next.status);
     if (only) query.set("product", productId!);
     if (next.q) query.set("q", next.q);
-    if (next.sort !== "date" || next.dir !== "desc") {
+    if (change.when !== undefined) {
+      if (change.when) query.set("when", change.when);
+    } else if (period === "custom") {
+      if (from) query.set("from", from);
+      if (to) query.set("to", to);
+    } else if (period) {
+      query.set("when", period);
+    }
+    if (next.sort !== "order" || next.dir !== "desc") {
       query.set("sort", next.sort);
       query.set("dir", next.dir);
     }
@@ -428,9 +482,23 @@ export default async function OrdersPage({
     );
   };
 
+  // How many orders each filter shows, for the dates and search in use.
+  const countOf = (f: (typeof filters)[number]) =>
+    f.key === "nostock"
+      ? short.orders
+      : perStatus
+          .filter((one) => !f.statuses || f.statuses.includes(one.status))
+          .reduce((sum, one) => sum + one.orders, 0);
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+
   // This list's own address, remembered for the way back from an order.
   const here = new URLSearchParams();
-  for (const key of ["view", "status", "product", "q", "sort", "dir", "page"]) {
+  for (const key of ["view", "status", "product", "q", "when", "from", "to", "sort", "dir", "page"]) {
     const value = params[key];
     if (typeof value === "string" && value) here.set(key, value);
   }
@@ -439,17 +507,11 @@ export default async function OrdersPage({
     <>
       <Fresh at={builtAt()} />
       <RememberList href={here.size ? `/orders?${here}` : "/orders"} />
-      <PageHeader
-        title={board ? "Order Board" : filter.key === "returned" ? "Order Returns" : "Orders"}
-        subtitle={
-          board
-            ? "Drag an order to its next step, or use its Actions button."
-            : filter.key === "returned"
-              ? "Orders that came back. Their items go back into stock when they are marked as received."
-              : undefined
-        }
-        action={{ href: "/orders/new", label: "Create Order" }}
-      />
+      {/* The top bar already says where this is; the page starts with its
+          controls. (The heading stays for screen readers.) */}
+      <h1 className="sr-only">
+        {board ? "Order Board" : filter.key === "returned" ? "Order Returns" : "Orders"}
+      </h1>
 
       {only && (
         <p
@@ -466,7 +528,14 @@ export default async function OrdersPage({
         </p>
       )}
 
-      <div className="mb-2 flex flex-wrap items-center gap-3">
+      {/* The search and Create Order keep the top right corner; the filters
+          take the rest of the line and wrap under themselves when they
+          don't fit. */}
+      <div
+        className="mb-2 flex flex-wrap items-start gap-x-3 gap-y-2 md:flex-nowrap"
+        data-order-controls
+      >
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-2">
         <div
           data-view-toggle
           className="flex overflow-hidden rounded-lg border border-stone-200 bg-white text-xs font-semibold"
@@ -494,11 +563,12 @@ export default async function OrdersPage({
             </Link>
           ))}
         </div>
-        <div className={"flex flex-wrap gap-1" + (board ? " hidden" : "")}>
+        <div className={"flex flex-wrap gap-1" + (board ? " hidden" : "")} data-order-filters>
           {filters.map((f) => (
             <Link
               key={f.key}
               href={listHref({ status: f.key })}
+              data-filter={f.key || "all"}
               className={
                 "rounded-full px-3 py-1.5 text-xs font-medium " +
                 (filter.key === f.key
@@ -506,12 +576,71 @@ export default async function OrdersPage({
                   : "bg-stone-200/70 text-stone-700 hover:bg-stone-200")
               }
             >
-              {f.label}
+              {f.label}{" "}
+              <span
+                data-count
+                className={"tabular-nums " + (filter.key === f.key ? "opacity-80" : "text-stone-500")}
+              >
+                ({countOf(f)})
+              </span>
             </Link>
           ))}
         </div>
-        <OrderSearch q={q} />
+        </div>
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          <OrderSearch q={q} />
+          <Link href="/orders/new" className="btn">
+            Create Order
+          </Link>
+        </div>
       </div>
+
+      {/* When the orders were taken. */}
+      {!board && (
+        <div className="mb-2 flex flex-wrap items-center gap-1" data-order-period>
+          {[
+            { key: "today", label: "Today" },
+            { key: "7", label: "Last 7 days" },
+            { key: "", label: "All time" },
+          ].map((option) => (
+            <Link
+              key={option.key}
+              href={listHref({ when: option.key })}
+              data-when={option.key || "all"}
+              className={
+                "rounded-full px-3 py-1 text-xs font-medium " +
+                (period === option.key
+                  ? "bg-brand text-white"
+                  : "bg-stone-200/70 text-stone-700 hover:bg-stone-200")
+              }
+            >
+              {option.label}
+            </Link>
+          ))}
+          {period === "custom" && (
+            <span
+              data-when="custom"
+              className="rounded-full bg-brand px-3 py-1 text-xs font-medium text-white"
+            >
+              {from && to
+                ? from === to
+                  ? dayLabel(from)
+                  : `${dayLabel(from)} – ${dayLabel(to)}`
+                : from
+                  ? `From ${dayLabel(from)}`
+                  : `Until ${dayLabel(to)}`}
+            </span>
+          )}
+          <CustomPeriod from={from} to={to} today={today} active={period === "custom"} />
+        </div>
+      )}
+      {(board || filter.key === "returned") && (
+        <p className="mb-2 text-xs text-stone-500" data-order-hint>
+          {board
+            ? "Drag an order to its next step, or use its Actions button."
+            : "Orders that came back. Their items go back into stock when they are marked as received."}
+        </p>
+      )}
 
       {board ? (
         <OrderBoard
@@ -629,17 +758,15 @@ export default async function OrdersPage({
                             <span key={product} className="block">
                               <span className="block text-[11px] text-stone-500">{product}</span>
                               <span className="text-xs font-semibold">{what.join(", ")}</span>
-                              {/* One button copies everything in the order: just
-                                  the pieces, with product names when there are
-                                  several products. */}
+                              {/* One button copies everything in the order, each
+                                  product by name with its pieces: "Mens Trouser
+                                  Wideleg - 1 S Black, 1 S Grey". */}
                               {index === all.length - 1 && (
                                 <CopyButton
                                   label="description"
-                                  text={
-                                    all.length === 1
-                                      ? what.join(", ")
-                                      : all.map(([name, items]) => `${name}: ${items.join(", ")}`).join("; ")
-                                  }
+                                  text={all
+                                    .map(([name, items]) => `${name} - ${items.join(", ")}`)
+                                    .join("; ")}
                                 />
                               )}
                             </span>
