@@ -18,6 +18,22 @@ const DWELL = 40;
 // Tells the bar at the top of the screen that a page is on its way.
 export const NAV_STARTED = "fashinto:nav";
 
+// A phone has no mouse to point with, so nothing can be fetched "while the
+// mouse is on its way". Two things stand in for it there:
+//   - a page is fetched the moment a finger touches its link, a little
+//     before the tap is over;
+//   - the first link to each kind of page (an order, a product, the
+//     customers list…) that comes on screen is fetched whole, once. That
+//     brings the code of that kind of page onto the phone, so opening one
+//     later takes a single trip to the server instead of two.
+const warmed = new Set<string>();
+const kindOf = (href: unknown) =>
+  typeof href === "string" && href.startsWith("/")
+    ? href.split(/[?#]/)[0].replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, "[id]")
+    : null;
+// How long a link fetched this way keeps asking for the latest copy.
+const HOLD = 8_000;
+
 export function IntentLink({
   eager = false,
   onClick,
@@ -33,9 +49,34 @@ export function IntentLink({
   useEffect(() => {
     if (eager) return;
     const link = ref.current;
-    const row = link?.closest("tbody tr");
+    if (!link) return;
+    const row = link.closest("tbody tr");
     const area = row ?? link;
-    if (!area) return;
+    if (window.matchMedia("(hover: none)").matches) {
+      let letGo = 0;
+      const fetchNow = () => {
+        setPointed(true);
+        window.clearTimeout(letGo);
+        letGo = window.setTimeout(() => setPointed(false), HOLD);
+      };
+      link.addEventListener("touchstart", fetchNow, { passive: true });
+      const kind = kindOf(link.getAttribute("href"));
+      let watch: IntersectionObserver | null = null;
+      if (kind && !warmed.has(kind)) {
+        watch = new IntersectionObserver((seen) => {
+          if (!seen.some((one) => one.isIntersecting) || warmed.has(kind)) return;
+          warmed.add(kind);
+          watch?.disconnect();
+          fetchNow();
+        });
+        watch.observe(link);
+      }
+      return () => {
+        window.clearTimeout(letGo);
+        watch?.disconnect();
+        link.removeEventListener("touchstart", fetchNow);
+      };
+    }
     setInTable(!!row);
     let timer = 0;
     const rest = () => {

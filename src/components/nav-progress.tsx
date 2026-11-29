@@ -18,7 +18,11 @@ export function NavProgress() {
       window.clearTimeout(wait);
       window.clearTimeout(stop);
       const at = location.pathname + "?" + new URLSearchParams(location.search).toString();
-      wait = window.setTimeout(() => setFrom(at), 150);
+      // A finger gets its answer at once: on a phone a tap has nothing else
+      // to show that it was felt. With a mouse the line only shows when the
+      // wait is long enough to notice.
+      const touch = window.matchMedia("(hover: none)").matches;
+      wait = window.setTimeout(() => setFrom(at), touch ? 0 : 150);
       stop = window.setTimeout(() => setFrom(null), 8000);
     };
     window.addEventListener(NAV_STARTED, started);
@@ -35,7 +39,7 @@ export function NavProgress() {
     <span
       data-nav-progress
       aria-hidden
-      className="pointer-events-none fixed inset-x-0 top-0 z-[80] h-0.5 overflow-hidden"
+      className="pointer-events-none fixed inset-x-0 top-0 z-[80] h-0.5 overflow-hidden max-md:top-[calc(3.5rem+env(safe-area-inset-top))] max-md:h-[3px] max-md:bg-brand-100"
     >
       <span className="block h-full w-1/3 animate-[nav-slide_0.9s_ease-in-out_infinite] rounded-full bg-brand" />
     </span>

@@ -119,10 +119,30 @@ function PhoneTabs({ more, onMore }: { more: boolean; onMore: () => void }) {
           : pathname.startsWith("/products") || pathname.startsWith("/inventory")
             ? "products"
             : "";
-  return <PhoneTabsBar at={at} more={more} onMore={onMore} />;
+  // The tab that was tapped lights up at once, before its page is here.
+  const [going, setGoing] = useState<{ to: string; from: string } | null>(null);
+  const lit = going && going.from === pathname ? going.to : at;
+  return (
+    <PhoneTabsBar
+      at={lit}
+      more={more}
+      onMore={onMore}
+      onTap={(to) => setGoing({ to, from: pathname })}
+    />
+  );
 }
 
-function PhoneTabsBar({ at, more, onMore }: { at: string; more: boolean; onMore: () => void }) {
+function PhoneTabsBar({
+  at,
+  more,
+  onMore,
+  onTap,
+}: {
+  at: string;
+  more: boolean;
+  onMore: () => void;
+  onTap?: (tab: string) => void;
+}) {
   const tab = (on: boolean) =>
     "flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[11px] font-semibold " +
     (on ? "text-brand" : "text-stone-500");
@@ -135,6 +155,7 @@ function PhoneTabsBar({ at, more, onMore }: { at: string; more: boolean; onMore:
       <IntentLink
         href="/"
         eager
+        onClick={() => onTap?.("home")}
         aria-current={at === "home" && !more ? "page" : undefined}
         className={tab(at === "home" && !more)}
       >
@@ -144,6 +165,7 @@ function PhoneTabsBar({ at, more, onMore }: { at: string; more: boolean; onMore:
       <IntentLink
         href="/orders"
         eager
+        onClick={() => onTap?.("orders")}
         aria-current={at === "orders" && !more ? "page" : undefined}
         className={tab(at === "orders" && !more)}
       >
@@ -154,6 +176,7 @@ function PhoneTabsBar({ at, more, onMore }: { at: string; more: boolean; onMore:
         href="/orders/new"
         eager
         aria-label="Create Order"
+        onClick={() => onTap?.("new")}
         aria-current={at === "new" ? "page" : undefined}
         className="flex flex-1 items-start justify-center"
       >
@@ -168,6 +191,8 @@ function PhoneTabsBar({ at, more, onMore }: { at: string; more: boolean; onMore:
       </IntentLink>
       <IntentLink
         href="/products"
+        eager
+        onClick={() => onTap?.("products")}
         aria-current={at === "products" && !more ? "page" : undefined}
         className={tab(at === "products" && !more)}
       >
