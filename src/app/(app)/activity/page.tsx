@@ -8,6 +8,7 @@ import { formatDateTime, likeTerm } from "@/lib/format";
 import { getPrefs } from "@/lib/settings";
 import { Fresh } from "@/components/fresh";
 import { builtAt, heldPage } from "@/lib/page-life";
+import { ClearProblems } from "./clear-problems";
 
 const PAGE_SIZE = 100;
 
@@ -24,6 +25,18 @@ const areas = [
 
 // Who did what, and when: every change made in the system, newest first.
 // Only Owners and the System Admin can see it.
+// A problem's technical message, said in plain words first.
+function headline(message: string) {
+  if (message.startsWith("The connection to the database was lost")) {
+    return "The connection to the database dropped for a moment.";
+  }
+  if (message.startsWith("The database refused it")) return "The database refused a change.";
+  if (message.startsWith("Failed query")) {
+    return "A question to the database failed (most often its connection had dropped for a moment).";
+  }
+  return "Something went wrong on the server.";
+}
+
 export default async function ActivityPage({ searchParams }: PageProps<"/activity">) {
   "use cache: private";
   heldPage();
@@ -145,6 +158,14 @@ export default async function ActivityPage({ searchParams }: PageProps<"/activit
             When a page fails to load or a save crashes, it is listed here.
           </Empty>
         ) : (
+          <>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-stone-600">
+            <p>
+              These are past events, kept for 30 days: a line stays here until you clear it, even
+              after its cause was fixed.
+            </p>
+            <ClearProblems count={problems.length} />
+          </div>
           <div className="card overflow-x-auto" data-problems>
             <table className="w-full text-[13px] leading-snug">
               <thead className="border-b border-stone-200">
@@ -161,8 +182,18 @@ export default async function ActivityPage({ searchParams }: PageProps<"/activit
                     <td className="td whitespace-nowrap text-stone-600">
                       {formatDateTime(problem.at, timezone)}
                     </td>
-                    <td className="td font-mono text-xs break-all">{problem.path}</td>
-                    <td className="td break-words">{problem.message}</td>
+                    <td className="td font-mono text-xs whitespace-nowrap">
+                      {/* Without the address's technical tail. */}
+                      {problem.path.replace(/\?_rsc=[^&\s]*$/, "").replace(/[?&]_rsc=[^&\s]*/, "")}
+                    </td>
+                    <td className="td break-words">
+                      <b className="block font-semibold">{headline(problem.message)}</b>
+                      <span className="mt-0.5 block font-mono text-[11px] break-all text-stone-500">
+                        {problem.message.length > 320
+                          ? problem.message.slice(0, 320) + "…"
+                          : problem.message}
+                      </span>
+                    </td>
                     <td className="td font-mono text-xs whitespace-nowrap text-stone-500">
                       {problem.digest ?? ""}
                     </td>
@@ -171,6 +202,7 @@ export default async function ActivityPage({ searchParams }: PageProps<"/activit
               </tbody>
             </table>
           </div>
+          </>
         )
       ) : rows.length === 0 ? (
         <Empty title={q || area || who ? "Nothing found" : "Nothing has been recorded yet"}>
