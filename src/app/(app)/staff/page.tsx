@@ -4,7 +4,9 @@ import { Badge, PageHeader, roleLabel } from "@/components/ui";
 import { db } from "@/db";
 import { users } from "@/db/schema";
 import { requireOwner } from "@/lib/auth";
-import { formatDate } from "@/lib/format";
+import { formatDate, formatMoney } from "@/lib/format";
+import { employmentLabel } from "@/lib/salary";
+import { ClickableRow } from "@/components/clickable-row";
 import { canManage } from "@/lib/roles";
 import { getPrefs } from "@/lib/settings";
 import { Fresh } from "@/components/fresh";
@@ -14,7 +16,7 @@ export default async function StaffPage() {
   "use cache: private";
   heldPage();
   const me = await requireOwner();
-  const { timezone } = await getPrefs();
+  const { timezone, currency } = await getPrefs();
   const staff = await db
     .select({
       id: users.id,
@@ -22,6 +24,8 @@ export default async function StaffPage() {
       email: users.email,
       role: users.role,
       active: users.active,
+      salary: users.salary,
+      employment: users.employment,
       createdAt: users.createdAt,
     })
     .from(users)
@@ -43,16 +47,23 @@ export default async function StaffPage() {
               <th className="th">Email</th>
               <th className="th">Role</th>
               <th className="th">Access</th>
+              <th className="th text-right">Salary</th>
               <th className="th">Added</th>
-              <th className="th" />
             </tr>
           </thead>
           <tbody className="divide-y divide-stone-100">
             {staff.map((person) => {
               // Your own account, and the accounts below yours.
               const mine = person.id === me.id || canManage(me.role, person.role);
+              const Row = mine ? ClickableRow : "tr";
               return (
-              <tr key={person.id} data-staff-role={person.role} className="hover:bg-stone-50">
+              <Row
+                key={person.id}
+                {...(mine ? { href: `/staff/${person.id}` } : ({} as { href: string }))}
+                data-staff-role={person.role}
+                data-staff-row={person.name}
+                className="hover:bg-brand-50/60"
+              >
                 <td className="td font-medium">
                   {mine ? (
                     <Link href={`/staff/${person.id}`} className="hover:underline">
@@ -72,21 +83,24 @@ export default async function StaffPage() {
                   </Badge>
                 </td>
                 <td className="td">
-                  <Badge tone={person.active ? "green" : "red"}>
-                    {person.active ? "Can sign in" : "Access off"}
-                  </Badge>
+                  <span className="flex flex-wrap gap-1">
+                    <Badge tone={person.active ? "green" : "red"}>
+                      {person.active ? "Can sign in" : "Access off"}
+                    </Badge>
+                    {person.employment !== "active" && (
+                      <Badge tone={person.employment === "on_leave" ? "amber" : "gray"}>
+                        {employmentLabel[person.employment]}
+                      </Badge>
+                    )}
+                  </span>
+                </td>
+                <td className="td text-right whitespace-nowrap tabular-nums">
+                  {mine && person.salary !== null ? formatMoney(person.salary, currency) : "—"}
                 </td>
                 <td className="td whitespace-nowrap text-stone-600">
                   {formatDate(person.createdAt, timezone)}
                 </td>
-                <td className="td text-right">
-                  {mine && (
-                    <Link href={`/staff/${person.id}`} className="btn-secondary btn-sm">
-                      Edit
-                    </Link>
-                  )}
-                </td>
-              </tr>
+              </Row>
               );
             })}
           </tbody>

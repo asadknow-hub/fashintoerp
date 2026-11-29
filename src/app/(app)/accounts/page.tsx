@@ -18,10 +18,11 @@ const kinds = [
   { key: "out", label: "Money out" },
   { key: "in", label: "Money in" },
   { key: "stock", label: "Stock purchases" },
+  { key: "salary", label: "Salaries" },
 ] as const;
 
 type Row = {
-  source: "manual" | "stock";
+  source: "manual" | "stock" | "salary";
   id: string;
   day: string;
   direction: "out" | "in";
@@ -30,6 +31,7 @@ type Row = {
   by_name: string;
   by_user_id: string | null;
   product_id: string | null;
+  staff_id: string | null;
 };
 
 const dayText = (day: string) =>
@@ -43,7 +45,8 @@ const dayText = (day: string) =>
 // The accounts book: every transaction, newest first. Each line is a date,
 // an amount, what it was for and who it was by. Money typed in here (rent,
 // packaging, salaries…) sits together with the stock that was bought, which
-// comes from the purchase batches by itself.
+// comes from the purchase batches by itself, and with the salaries and
+// advances paid from the Staff pages.
 // Only Owners and the System Admin can see it.
 export default async function AccountsPage({ searchParams }: PageProps<"/accounts">) {
   "use cache: private";
@@ -66,17 +69,28 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
   // Both kinds of line, as one list.
   const book = sql`(
     select 'manual'::text as source, t.id, t.day, t.direction, t.amount, t.purpose,
-      t.by_name, t.by_user_id, null::uuid as product_id, t.created_at
+      t.by_name, t.by_user_id, null::uuid as product_id, null::uuid as staff_id, t.created_at
     from transactions t
     union all
     select 'stock', p.id, (p.created_at at time zone ${timezone})::date, 'out', p.total_cost,
       'Stock: ' || pr.name
         || case when coalesce(p.note, '') <> '' then ' · ' || p.note else '' end
         || ' (' || p.units || ' pcs)',
-      coalesce(u.name, '—'), p.created_by, p.product_id, p.created_at
+      coalesce(u.name, '—'), p.created_by, p.product_id, null::uuid, p.created_at
     from stock_purchases p
     join products pr on pr.id = p.product_id
     left join users u on u.id = p.created_by
+    union all
+    -- Salaries and advances: the money that left on the day. A salary that
+    -- deducted advances shows what was paid then (the advances left earlier).
+    select 'salary', s.id, s.day, 'out', s.amount - s.deducted,
+      case when s.kind = 'salary' then 'Salary: ' else 'Salary advance: ' end
+        || s.staff_name
+        || ' · ' || case when s.kind = 'salary' then 'PAY-' else 'ADV-' end || s.number
+        || case when s.deducted > 0 then ' (advance deducted)' else '' end,
+      s.created_by_name, s.created_by, null::uuid, s.user_id, s.created_at
+    from salary_payments s
+    where s.amount - s.deducted > 0
   ) book`;
   const where = sql`
     ${dayWithin(sql`book.day`, range, timezone)}
@@ -87,6 +101,8 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
           ? sql`book.direction = 'in'`
           : kind === "stock"
             ? sql`book.source = 'stock'`
+            : kind === "salary"
+              ? sql`book.source = 'salary'`
             : missing
               ? sql`book.source = 'stock' and book.amount is null`
               : sql`true`
@@ -101,7 +117,7 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
       from ${book} where ${where}`),
     db.execute<Row>(sql`
       select book.source, book.id, book.day::text as day, book.direction, book.amount,
-        book.purpose, book.by_name, book.by_user_id, book.product_id
+        book.purpose, book.by_name, book.by_user_id, book.product_id, book.staff_id
       from ${book} where ${where}
       order by book.day desc, book.created_at desc
       limit ${PAGE_SIZE} offset ${(page - 1) * PAGE_SIZE}`),
@@ -270,6 +286,10 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
                   <td className="td">
                     {row.source === "stock" ? (
                       <Link href={`/inventory/${row.product_id}`} className="hover:text-brand hover:underline">
+                        {row.purpose}
+                      </Link>
+                    ) : row.source === "salary" && row.staff_id ? (
+                      <Link href={`/staff/${row.staff_id}`} className="hover:text-brand hover:underline">
                         {row.purpose}
                       </Link>
                     ) : (

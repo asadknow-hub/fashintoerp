@@ -1,14 +1,16 @@
 "use server";
 
 import { audit } from "@/lib/audit";
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { pagesChanged } from "@/lib/changed";
 import { redirect } from "next/navigation";
 import type { ActionState } from "@/components/action-form";
 import { db } from "@/db";
-import { sessions, users } from "@/db/schema";
+import { salaryPayments, sessions, users } from "@/db/schema";
 import { hashPassword, requireOwner } from "@/lib/auth";
-import { isUuid, text } from "@/lib/format";
+import { amount, formatMoney, isUuid, optional, text } from "@/lib/format";
+import { type Employment, employmentLabel, methodLabel, payReference, realDay } from "@/lib/salary";
+import { getPrefs } from "@/lib/settings";
 import { canManage, givable, type Role, roleLabel } from "@/lib/roles";
 
 // `mine` is the role of whoever is filling the form in: they can only hand
@@ -21,8 +23,33 @@ function readDetails(form: FormData, mine: Role) {
   const password = String(form.get("password") ?? "");
   if (!name) return { error: "Enter their name." };
   if (!/^\S+@\S+\.\S+$/.test(email)) return { error: "Enter a valid email." };
-  return { name, email, role, password } as const;
+
+  // Their job. All of it may be left empty.
+  const salary = text(form, "salary") === "" ? null : amount(form, "salary");
+  if (text(form, "salary") !== "" && salary === null) {
+    return { error: "The salary must be a number, 0 or more." };
+  }
+  const startDate = text(form, "startDate") || null;
+  if (startDate && !realDay(startDate)) return { error: "Choose a real start date." };
+  const payDayText = text(form, "payDay");
+  const payDay = payDayText === "" ? null : Number(payDayText);
+  if (payDay !== null && !(Number.isInteger(payDay) && payDay >= 1 && payDay <= 31)) {
+    return { error: "Choose the monthly pay date." };
+  }
+  const asked2 = text(form, "employment");
+  const employment: Employment = Object.hasOwn(employmentLabel, asked2)
+    ? (asked2 as Employment)
+    : "active";
+  return { name, email, role, password, job: { salary, startDate, payDay, employment } } as const;
 }
+
+const todayIn = (timezone: string) =>
+  new Intl.DateTimeFormat("en-CA", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
 
 const notYours = {
   error: "Only the System Admin can change an Owner's account, and nobody can change the System Admin's.",
@@ -62,6 +89,7 @@ export async function createStaff(
     email: details.email,
     role,
     passwordHash: await hashPassword(details.password),
+    ...details.job,
   });
   await audit(me, {
     area: "staff",
@@ -111,6 +139,7 @@ export async function updateStaff(
       email: details.email,
       role,
       active,
+      ...details.job,
       ...(password && {
         passwordHash: await hashPassword(password),
       }),
@@ -130,11 +159,12 @@ export async function updateStaff(
     subject: details.name,
     summary:
       `Edited the account ${details.email}: ${roleLabel[role]}, access ${active ? "on" : "off"}` +
-      (password ? ", new password set" : ""),
+      (password ? ", new password set" : "") +
+      (details.job.salary !== null ? `, salary ${formatMoney(details.job.salary)}` : ""),
   });
   // Every page the browser holds is thrown away: the lists show the change.
   pagesChanged();
-  redirect("/staff");
+  return { ok: "Changes saved." };
 }
 
 export async function deleteStaff(staffId: string): Promise<ActionState> {
@@ -159,4 +189,148 @@ export async function deleteStaff(staffId: string): Promise<ActionState> {
   // Every page the browser holds is thrown away: the lists show the change.
   pagesChanged();
   redirect("/staff");
+}
+
+/* ---------- Salary ---------- */
+
+// Records money paid to a member of staff: their salary, or an advance on
+// it. A salary payment can deduct the advances still outstanding: it is
+// then recorded in full, and only the rest leaves on its day.
+export async function paySalary(
+  staffId: string,
+  _state: ActionState,
+  form: FormData,
+): Promise<ActionState> {
+  const me = await requireOwner();
+  if (!isUuid(staffId)) return { error: "Staff member not found." };
+  const [them] = await db
+    .select({ id: users.id, name: users.name, role: users.role })
+    .from(users)
+    .where(eq(users.id, staffId));
+  if (!them) return { error: "Staff member not found." };
+  if (them.id !== me.id && !canManage(me.role, them.role)) return notYours;
+  const { timezone } = await getPrefs();
+
+  const kind = text(form, "kind") === "advance" ? "advance" : "salary";
+  const typed = text(form, "amount");
+  const sum = amount(form, "amount");
+  if (typed === "" || sum === null || Number(sum) <= 0) {
+    return { error: "Enter the amount, more than 0." };
+  }
+  const day = text(form, "day");
+  if (!realDay(day)) return { error: "Choose the date." };
+  if (day > todayIn(timezone)) return { error: "The date can't be in the future." };
+  const method = text(form, "method") === "cash" ? "cash" : "bank";
+  const note = optional(form, "note")?.slice(0, 200) ?? null;
+  const deduct = kind === "salary" && form.get("deduct") === "on";
+
+  const paid = await db.transaction(async (tx) => {
+    // The advances this salary settles, if asked: all that are outstanding.
+    const owed = deduct
+      ? await tx
+          .select({ id: salaryPayments.id, amount: salaryPayments.amount })
+          .from(salaryPayments)
+          .where(
+            and(
+              eq(salaryPayments.userId, staffId),
+              eq(salaryPayments.kind, "advance"),
+              isNull(salaryPayments.settledById),
+            ),
+          )
+          .for("update")
+      : [];
+    const deducted = owed.reduce((total, one) => total + Number(one.amount), 0);
+    if (deducted > Number(sum) + 0.005) {
+      return {
+        error: `The advances still outstanding (${formatMoney(deducted)}) are more than this payment. Untick the deduction, or pay more.`,
+      } as const;
+    }
+    const [made] = await tx
+      .insert(salaryPayments)
+      .values({
+        userId: staffId,
+        staffName: them.name,
+        kind,
+        amount: sum,
+        deducted: deducted.toFixed(2),
+        method,
+        day,
+        note,
+        createdBy: me.id,
+        createdByName: me.name,
+      })
+      .returning({ id: salaryPayments.id, number: salaryPayments.number });
+    if (owed.length) {
+      await tx
+        .update(salaryPayments)
+        .set({ settledById: made.id })
+        .where(
+          sql`${salaryPayments.id} in (${sql.join(owed.map((one) => sql`${one.id}::uuid`), sql`, `)})`,
+        );
+    }
+    return { number: made.number, deducted } as const;
+  });
+  if ("error" in paid) return { error: paid.error };
+
+  const reference = payReference(kind, paid.number);
+  await audit(me, {
+    area: "money",
+    action: kind === "salary" ? "salary.paid" : "salary.advance",
+    subject: them.name,
+    summary:
+      (kind === "salary"
+        ? `Paid ${them.name} a salary of ${formatMoney(sum)}`
+        : `Gave ${them.name} an advance of ${formatMoney(sum)}`) +
+      ` (${reference}, ${methodLabel[method].toLowerCase()}, ${day})` +
+      (paid.deducted > 0 ? `; ${formatMoney(paid.deducted)} of advances deducted` : ""),
+  });
+  pagesChanged();
+  return { ok: `${reference} recorded.` };
+}
+
+// Takes a salary payment or an advance out again (it was typed by mistake).
+// The advances a salary payment had deducted become outstanding again.
+export async function deleteSalaryPayment(paymentId: string): Promise<ActionState> {
+  const me = await requireOwner();
+  if (!isUuid(paymentId)) return { error: "That payment no longer exists." };
+  const [payment] = await db
+    .select({
+      id: salaryPayments.id,
+      number: salaryPayments.number,
+      kind: salaryPayments.kind,
+      amount: salaryPayments.amount,
+      userId: salaryPayments.userId,
+      staffName: salaryPayments.staffName,
+      settledById: salaryPayments.settledById,
+      role: users.role,
+    })
+    .from(salaryPayments)
+    .leftJoin(users, eq(users.id, salaryPayments.userId))
+    .where(eq(salaryPayments.id, paymentId));
+  if (!payment) return { error: "That payment no longer exists." };
+  if (payment.role && payment.userId !== me.id && !canManage(me.role, payment.role)) return notYours;
+  if (payment.kind === "advance" && payment.settledById) {
+    return {
+      error: "This advance was already deducted from a salary. Delete that salary payment first.",
+    };
+  }
+  const [gone] = await db
+    .delete(salaryPayments)
+    .where(
+      and(
+        eq(salaryPayments.id, paymentId),
+        // Still not deducted (someone may have paid a salary meanwhile).
+        payment.kind === "advance" ? isNull(salaryPayments.settledById) : undefined,
+      ),
+    )
+    .returning({ id: salaryPayments.id });
+  if (!gone) return { error: "This payment was changed a moment ago. Look again." };
+  await audit(me, {
+    area: "money",
+    action: "salary.deleted",
+    subject: payment.staffName,
+    summary: `Deleted ${payReference(payment.kind, payment.number)}: ${payment.kind === "salary" ? "a salary payment" : "an advance"} of ${formatMoney(payment.amount)} to ${payment.staffName}`,
+  });
+  pagesChanged();
+  return { ok: "Deleted." };
 }

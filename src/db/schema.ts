@@ -1,5 +1,6 @@
 import { relations, sql } from "drizzle-orm";
 import {
+  type AnyPgColumn,
   boolean,
   check,
   date,
@@ -51,6 +52,20 @@ export const users = pgTable(
     // "admin" is the one System Admin, "owner" a partner. See src/lib/roles.ts.
     role: text("role", { enum: ["admin", "owner", "staff"] }).notNull().default("staff"),
     active: boolean("active").notNull().default(true),
+    // Their job, for the Staff Details page. All optional: a partner may
+    // have no salary at all.
+    //   salary: what they are paid a month
+    //   startDate: the day they started
+    //   payDay: the day of the month the salary is due (1-31; a month that
+    //     is shorter pays on its last day)
+    //   employment: "active", "on_leave" or "left" (does not change whether
+    //     they can sign in: that is `active`)
+    salary: money("salary"),
+    startDate: date("start_date", { mode: "string" }),
+    payDay: integer("pay_day"),
+    employment: text("employment", { enum: ["active", "on_leave", "left"] })
+      .notNull()
+      .default("active"),
     // When their screen last checked in: someone seen in the last couple of
     // minutes is "online". Emptied when they sign out.
     lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
@@ -58,6 +73,9 @@ export const users = pgTable(
   },
   (t) => [
     check("users_role_known", sql`${t.role} IN ('admin', 'owner', 'staff')`),
+    check("users_employment_known", sql`${t.employment} IN ('active', 'on_leave', 'left')`),
+    check("users_pay_day_real", sql`${t.payDay} IS NULL OR ${t.payDay} BETWEEN 1 AND 31`),
+    check("users_salary_not_negative", sql`${t.salary} IS NULL OR ${t.salary} >= 0`),
     // There is only ever one System Admin.
     uniqueIndex("users_one_admin")
       .on(sql`(true)`)
@@ -439,6 +457,51 @@ export const transactions = pgTable(
     index("transactions_day_idx").on(t.day),
     check("transactions_direction_known", sql`${t.direction} IN ('out', 'in')`),
     check("transactions_amount_positive", sql`${t.amount} > 0`),
+  ],
+).enableRLS();
+
+// Money paid to a member of staff: a salary payment, or an advance on one.
+//
+//   - An advance is money given early. It stays "outstanding" until a salary
+//     payment deducts it (settledById says which one).
+//   - A salary payment is for `amount`; `deducted` of that was already given
+//     as advances, so the money that actually left on its day is
+//     amount - deducted.
+//
+// Each one shows in the accounts book and the P&L by itself. The name is
+// kept as well, so the line still says who if that account is deleted.
+export const salaryPayments = pgTable(
+  "salary_payments",
+  {
+    id: id(),
+    // Its reference: PAY-1001 for a salary, ADV-1002 for an advance.
+    number: integer("number").notNull().generatedAlwaysAsIdentity({ startWith: 1001 }),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "set null" }),
+    staffName: text("staff_name").notNull(),
+    kind: text("kind", { enum: ["salary", "advance"] }).notNull(),
+    amount: money("amount").notNull(),
+    deducted: money("deducted").notNull().default("0"),
+    settledById: uuid("settled_by_id").references((): AnyPgColumn => salaryPayments.id, {
+      onDelete: "set null",
+    }),
+    method: text("method", { enum: ["bank", "cash"] }).notNull().default("bank"),
+    // The day it was paid (a calendar day, no time of day).
+    day: date("day", { mode: "string" }).notNull(),
+    note: text("note"),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdByName: text("created_by_name").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("salary_payments_user_idx").on(t.userId, t.day),
+    index("salary_payments_day_idx").on(t.day),
+    check("salary_payments_kind_known", sql`${t.kind} IN ('salary', 'advance')`),
+    check("salary_payments_method_known", sql`${t.method} IN ('bank', 'cash')`),
+    check("salary_payments_amount_positive", sql`${t.amount} > 0`),
+    check(
+      "salary_payments_deducted_fits",
+      sql`${t.deducted} >= 0 AND ${t.deducted} <= ${t.amount}`,
+    ),
   ],
 ).enableRLS();
 

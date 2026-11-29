@@ -204,6 +204,13 @@
       "when": 1795944992800,
       "tag": "0028_stock_may_be_short",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1795949493549,
+      "tag": "0029_staff_salary",
+      "breakpoints": true
     }
   ]
 }

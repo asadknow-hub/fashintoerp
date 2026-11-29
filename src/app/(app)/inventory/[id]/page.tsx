@@ -1,4 +1,4 @@
-import { asc, desc, eq, isNotNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import {
   Box,
   Calculator,
@@ -34,6 +34,7 @@ import { shelfHeld } from "@/lib/shelf";
 import { addVariants, updateVariants } from "../actions";
 import { ProductTop } from "./product-top";
 import { PurchaseBatches } from "./purchase-batches";
+import { mixPeriods, SalesMix } from "./sales-mix";
 import { StockGrid } from "./stock-grid";
 import { Fresh } from "@/components/fresh";
 import { builtAt, heldPage } from "@/lib/page-life";
@@ -49,7 +50,10 @@ const reasonLabel = {
   adjustment: "Stock corrected from a count",
 } as const;
 
-export default async function ProductPage({ params }: PageProps<"/inventory/[id]">) {
+export default async function ProductPage({
+  params,
+  searchParams,
+}: PageProps<"/inventory/[id]">) {
   "use cache: private";
   heldPage();
   const user = await requireUser();
@@ -58,6 +62,9 @@ export default async function ProductPage({ params }: PageProps<"/inventory/[id]
   const canEdit = user.role !== "staff";
   const { id } = await params;
   if (!isUuid(id)) notFound();
+  // "What sells" can look at all time, or only the last 30 or 90 days.
+  const asked = (await searchParams).sold;
+  const mixPeriod = mixPeriods.find((option) => option.key !== "" && option.key === asked) ?? mixPeriods[0];
 
   // Everything this page needs, fetched at the same time.
   const [
@@ -74,6 +81,7 @@ export default async function ProductPage({ params }: PageProps<"/inventory/[id]
     [sales],
     categoryRows,
     held,
+    soldRows,
   ] = await Promise.all([
     db.select().from(products).where(eq(products.id, id)),
     getPrefs(),
@@ -183,6 +191,25 @@ export default async function ProductPage({ params }: PageProps<"/inventory/[id]
       .where(isNotNull(products.category)),
     // Pieces still on the shelf for orders that have not been sent out.
     shelfHeld({ productId: id }),
+    // Pieces that went to customers, per size and color: what left on
+    // orders, less what came back from cancelled, returned or exchanged ones.
+    db
+      .select({
+        variantId: stockMovements.variantId,
+        sold: sql<number>`(-sum(${stockMovements.change}))::int`,
+      })
+      .from(stockMovements)
+      .innerJoin(variants, eq(variants.id, stockMovements.variantId))
+      .where(
+        and(
+          eq(variants.productId, id),
+          inArray(stockMovements.reason, ["sale", "return", "cancelled"]),
+          mixPeriod.days === null
+            ? undefined
+            : sql`${stockMovements.createdAt} >= now() - make_interval(days => ${mixPeriod.days})`,
+        ),
+      )
+      .groupBy(stockMovements.variantId),
   ]);
   if (!product) notFound();
 
@@ -367,6 +394,20 @@ export default async function ProductPage({ params }: PageProps<"/inventory/[id]
               lines: countLines
                 .filter((line) => line.countId === count.id)
                 .map(({ variantId, counted, system }) => ({ variantId, counted, system })),
+            }))}
+          />
+          <SalesMix
+            productId={product.id}
+            period={mixPeriod.key}
+            sizes={sizes}
+            colors={colors}
+            pieces={items.map((v) => ({
+              id: v.id,
+              size: v.size,
+              color: v.color,
+              // Never below zero: in a short stretch, more can come back
+              // than went out.
+              sold: Math.max(0, soldRows.find((row) => row.variantId === v.id)?.sold ?? 0),
             }))}
           />
         </div>

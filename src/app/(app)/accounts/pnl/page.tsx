@@ -47,7 +47,7 @@ export default async function ProfitAndLossPage({ searchParams }: PageProps<"/ac
     and ${range.to === null ? sql`true` : sql`${at} < ${range.to}`}
   )`;
 
-  const [[fromOrders], [goods], book, [stock]] = await Promise.all([
+  const [[fromOrders], [goods], book, [stock], [salaries]] = await Promise.all([
     db
       .select({
         sales: money.sales,
@@ -80,6 +80,12 @@ export default async function ProfitAndLossPage({ searchParams }: PageProps<"/ac
       select coalesce(sum(total_cost), 0) as paid, coalesce(sum(units), 0)::int as units
       from stock_purchases
       where ${inRange(sql`created_at`)}`),
+    // Salaries and advances paid from the Staff pages: the money that left
+    // on each day (a salary that deducted advances counts what was paid then).
+    db.execute<{ paid: string; lines: number }>(sql`
+      select coalesce(sum(amount - deducted), 0) as paid, count(*)::int as lines
+      from salary_payments
+      where amount - deducted > 0 and ${dayWithin(sql`day`, range, timezone)}`),
   ]);
 
   const sales = Number(fromOrders.sales);
@@ -91,7 +97,8 @@ export default async function ProfitAndLossPage({ searchParams }: PageProps<"/ac
   const moneyIn = book.filter((line) => line.direction === "in");
   const expenses = book.filter((line) => line.direction === "out");
   const otherIn = moneyIn.reduce((sum, line) => sum + Number(line.total), 0);
-  const spent = expenses.reduce((sum, line) => sum + Number(line.total), 0);
+  const salaryPaid = Number(salaries.paid);
+  const spent = expenses.reduce((sum, line) => sum + Number(line.total), 0) + salaryPaid;
   const net = gross + otherIn - spent;
 
   const show = (value: number) => `${value < 0 ? "− " : ""}${formatMoney(Math.abs(value), currency)}`;
@@ -191,6 +198,19 @@ export default async function ProfitAndLossPage({ searchParams }: PageProps<"/ac
             line(entry.purpose, Number(entry.total), "+", `in:${entry.purpose}`, true),
           )}
           {line("Expenses", spent, "−", "expenses")}
+          {salaryPaid > 0 &&
+            line(
+              <>
+                Salaries and advances
+                {salaries.lines > 1 && (
+                  <span className="text-xs text-stone-400"> × {salaries.lines}</span>
+                )}
+              </>,
+              salaryPaid,
+              "−",
+              "out:salaries",
+              true,
+            )}
           {expenses.map((entry) =>
             line(
               <>

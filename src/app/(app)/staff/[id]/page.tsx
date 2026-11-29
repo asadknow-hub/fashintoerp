@@ -1,79 +1,110 @@
-import { eq } from "drizzle-orm";
-import { IntentLink as Link } from "@/components/intent-link";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { notFound } from "next/navigation";
-import { ActionForm } from "@/components/action-form";
+import { Fresh } from "@/components/fresh";
 import { FreshOnVisit } from "@/components/fresh-on-visit";
 import { db } from "@/db";
-import { users } from "@/db/schema";
+import { salaryPayments, users } from "@/db/schema";
 import { requireOwner } from "@/lib/auth";
 import { isUuid } from "@/lib/format";
-import { canManage } from "@/lib/roles";
-import { deleteStaff, updateStaff } from "../actions";
-import { StaffFields } from "../staff-fields";
-import { Fresh } from "@/components/fresh";
 import { builtAt, heldPage } from "@/lib/page-life";
+import { canManage } from "@/lib/roles";
+import { nextPayDay, payReference } from "@/lib/salary";
+import { getPrefs } from "@/lib/settings";
+import { StaffDetails } from "./staff-details";
 
+// The money that really left for a payment: an advance in full, a salary
+// less the advances it deducted (those left when they were given).
+const cash = sql`(${salaryPayments.amount} - ${salaryPayments.deducted})`;
+
+// Staff Details: one member of staff, what they are paid, and every salary
+// payment and advance. Only Owners and the System Admin can open it.
 export default async function EditStaffPage({ params }: PageProps<"/staff/[id]">) {
   "use cache: private";
   heldPage();
-  const me = await requireOwner();
-  const { id } = await params;
+  const [me, { id }, { currency, timezone }] = await Promise.all([
+    requireOwner(),
+    params,
+    getPrefs(),
+  ]);
   if (!isUuid(id)) notFound();
 
-  const [staff] = await db
-    .select({
-      id: users.id,
-      name: users.name,
-      email: users.email,
-      role: users.role,
-      active: users.active,
-    })
-    .from(users)
-    .where(eq(users.id, id));
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+  const [[staff], payments, [totals]] = await Promise.all([
+    db
+      .select({
+        id: users.id,
+        name: users.name,
+        email: users.email,
+        role: users.role,
+        active: users.active,
+        salary: users.salary,
+        startDate: users.startDate,
+        payDay: users.payDay,
+        employment: users.employment,
+      })
+      .from(users)
+      .where(eq(users.id, id)),
+    db
+      .select()
+      .from(salaryPayments)
+      .where(eq(salaryPayments.userId, id))
+      .orderBy(desc(salaryPayments.day), desc(salaryPayments.createdAt))
+      .limit(300),
+    db
+      .select({
+        paidInAll: sql<string>`coalesce(sum(${cash}), 0)`,
+        paidThisYear: sql<string>`coalesce(sum(${cash}) filter (
+          where ${salaryPayments.day} >= ${today.slice(0, 4) + "-01-01"}::date
+        ), 0)`,
+        outstanding: sql<string>`coalesce(sum(${salaryPayments.amount}) filter (
+          where ${salaryPayments.kind} = 'advance' and ${salaryPayments.settledById} is null
+        ), 0)`,
+      })
+      .from(salaryPayments)
+      .where(and(eq(salaryPayments.userId, id))),
+  ]);
   if (!staff) notFound();
   const self = staff.id === me.id;
   // An Owner can open their own account and Staff accounts, nobody else's.
   if (!self && !canManage(me.role, staff.role)) notFound();
 
+  const lastSalary = payments.find((payment) => payment.kind === "salary");
+
   return (
-    <div className="max-w-2xl space-y-3">
+    // Started clean on every visit: a password typed here earlier must not
+    // still be in its box (and be set again) next time.
+    <FreshOnVisit>
       <Fresh at={builtAt()} />
-      <div>
-        <Link href="/staff" className="text-sm text-stone-500 hover:underline">
-          ← Staff
-        </Link>
-        <h1 className="mt-1 text-xl font-semibold tracking-tight">{staff.name}</h1>
-      </div>
-
-      {/* Started clean on every visit: a password typed here earlier must
-          not still be in its box (and be set again) next time. */}
-      <FreshOnVisit>
-        <ActionForm
-          action={updateStaff.bind(null, staff.id)}
-          submit="Save changes"
-          className="card space-y-3 p-3"
-        >
-          <StaffFields staff={staff} self={self} mine={me.role} />
-        </ActionForm>
-      </FreshOnVisit>
-
-      {!self && (
-        <ActionForm
-          action={deleteStaff.bind(null, staff.id)}
-          submit="Delete staff member"
-          submitClassName="btn-secondary text-rose-700"
-          confirm={`Delete ${staff.name}? This can't be undone.`}
-          danger
-          className="card space-y-2 p-3"
-        >
-          <h2 className="text-sm font-bold text-stone-900">Delete</h2>
-          <p className="text-sm text-stone-600">
-            Removes their login for good. Orders and stock changes they made
-            stay, but will no longer show their name. To only stop them signing
-            in, untick “Can sign in” above instead.
-          </p>
-        </ActionForm>
-      )}
-    </div>
+      <StaffDetails
+        staff={{ ...staff, salary: staff.salary === null ? null : Number(staff.salary) }}
+        self={self}
+        mine={me.role}
+        currency={currency}
+        today={today}
+        rows={payments.map((payment) => ({
+          id: payment.id,
+          reference: payReference(payment.kind, payment.number),
+          kind: payment.kind,
+          day: payment.day,
+          amount: Number(payment.amount),
+          deducted: Number(payment.deducted),
+          method: payment.method,
+          note: payment.note,
+          settled: payment.settledById !== null,
+        }))}
+        summary={{
+          lastPaid: lastSalary ? { amount: Number(lastSalary.amount), day: lastSalary.day } : null,
+          nextPay: nextPayDay(staff.payDay, today, lastSalary?.day ?? null),
+          paidThisYear: Number(totals.paidThisYear),
+          paidInAll: Number(totals.paidInAll),
+          outstanding: Number(totals.outstanding),
+        }}
+      />
+    </FreshOnVisit>
   );
 }
