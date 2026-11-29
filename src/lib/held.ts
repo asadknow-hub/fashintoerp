@@ -15,10 +15,12 @@ export type HeldPiece = {
   from: string | null;
   product: string;
   productId: string;
-  // What one piece costs by itself, and the product's prices for several
-  // pieces ("2 pieces = 99"), as set on the product.
+  // What one piece cost by itself, and the product's prices for several
+  // pieces ("2 pieces = 99"), on the day the order was taken.
   price: number;
   offer: Offer;
+  // Its price was typed by hand on the order: it is outside those prices.
+  ownPrice: boolean;
   // "M Black"
   what: string;
   sku: string;
@@ -68,15 +70,21 @@ export const piecesPicked = (picked: Picked) => [...picked.values()].reduce((sum
 
 // What the pieces the customer keeps cost at the product's own prices for
 // that many pieces: one trouser kept is the price of one, two kept are the
-// price of two ("2 pieces = 99"), whichever pieces were sent back. Pieces
-// are counted product by product, across sizes and colors, the same way an
-// order is priced when it is taken.
+// price of two ("2 pieces = 99"), whichever pieces were sent back. The
+// prices are those of the day the order was taken, not today's. Pieces are
+// counted product by product, across sizes and colors, the same way an
+// order is priced when it is taken; a piece whose price was typed by hand
+// costs that price.
 export function keptCost(held: HeldPiece[], picked: Picked) {
   const counted = new Map<string, { pieces: number; one: number }>();
   let cents = 0;
   for (const piece of held) {
     const kept = piece.quantity - (picked.get(piece.id) ?? 0);
     if (kept <= 0) continue;
+    if (piece.ownPrice) {
+      cents += kept * Math.round(piece.price * 100);
+      continue;
+    }
     const tally = counted.get(piece.productId) ?? { pieces: 0, one: piece.price };
     for (let n = 0; n < kept; n++) {
       tally.pieces++;

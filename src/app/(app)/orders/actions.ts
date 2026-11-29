@@ -150,6 +150,20 @@ type Line = { variantId: string; quantity: number; unitPrice: string; discount: 
 const lineTotal = (line: Line) =>
   line.quantity * Number(line.unitPrice) - Number(line.discount);
 
+// The product's prices for several pieces as they are when a line is put on
+// an order, kept on the line: a return is worked out at these, whatever the
+// product costs later. A line with a price typed by hand is outside them.
+type PriceList = { price: string; price2: string | null; price3: string | null; price4: string | null };
+function pricesThatDay(line: Line, list: PriceList | undefined) {
+  const ownPrice = !list || Math.abs(Number(line.unitPrice) - Number(list.price)) > 0.004;
+  return {
+    ownPrice,
+    price2: ownPrice ? null : list.price2,
+    price3: ownPrice ? null : list.price3,
+    price4: ownPrice ? null : list.price4,
+  };
+}
+
 function readLines(form: FormData): Line[] | null {
   let raw: unknown;
   try {
@@ -320,6 +334,10 @@ export async function createOrder(
           color: variants.color,
           stock: variants.stock,
           cost: variants.cost,
+          price: variants.price,
+          price2: products.price2,
+          price3: products.price3,
+          price4: products.price4,
           name: products.name,
           archived: products.archived,
         })
@@ -394,11 +412,13 @@ export async function createOrder(
       // What each piece cost the business today is kept on the line, so
       // profit can be worked out later whatever stock costs by then.
       const costNow = new Map(found.map((item) => [item.id, item.cost]));
+      const listNow = new Map(found.map((item) => [item.id, item]));
       await tx.insert(orderItems).values(
         lines.map((line) => ({
           ...line,
           orderId: order.id,
           unitCost: Number(costNow.get(line.variantId)) > 0 ? costNow.get(line.variantId) : null,
+          ...pricesThatDay(line, listNow.get(line.variantId)),
         })),
       );
       for (const line of lines) {
@@ -1251,7 +1271,7 @@ export async function createReturn(
       refund = Math.max(paidForThese - Number(fee), 0);
       back = everything
         ? ""
-        : `${pickedSaid(held, picked)} (${piecesPicked(picked)} of ${piecesOf(held)} pieces; the customer keeps the rest, which costs ${formatMoney(keeps)} at the price for that many)`;
+        : `${pickedSaid(held, picked)} (${piecesPicked(picked)} of ${piecesOf(held)} pieces; the customer keeps the rest, which costs ${formatMoney(keeps)} at the price for that many on the day of the order)`;
       await tx
         .update(orders)
         .set({
@@ -1879,6 +1899,10 @@ export async function editOrderItems(
           color: variants.color,
           stock: variants.stock,
           cost: variants.cost,
+          price: variants.price,
+          price2: products.price2,
+          price3: products.price3,
+          price4: products.price4,
           name: products.name,
         })
         .from(variants)
@@ -1914,10 +1938,24 @@ export async function editOrderItems(
       // newly added one takes today's.
       const costWas = new Map(before.map((item) => [item.variantId, item.unitCost]));
       const costNow = new Map(found.map((item) => [item.id, item.cost]));
+      // The same goes for the product's prices for several pieces: a piece
+      // that stays keeps the prices of the day the order was taken.
+      const listWas = new Map(before.map((item) => [item.variantId, item]));
+      const listNow = new Map(found.map((item) => [item.id, item]));
+      const pricesOf = (line: Line) => {
+        const was = listWas.get(line.variantId);
+        if (!was) return pricesThatDay(line, listNow.get(line.variantId));
+        // Its price was changed by hand in this edit: it is outside them now.
+        const retyped = Math.abs(Number(line.unitPrice) - Number(was.unitPrice)) > 0.004;
+        return retyped
+          ? { ownPrice: true, price2: null, price3: null, price4: null }
+          : { ownPrice: was.ownPrice, price2: was.price2, price3: was.price3, price4: was.price4 };
+      };
       await tx.insert(orderItems).values(
         lines.map((line) => ({
           ...line,
           orderId,
+          ...pricesOf(line),
           backState: settledAs.get(line.variantId)?.state ?? null,
           backAt: settledAs.get(line.variantId)?.at ?? null,
           unitCost: costWas.has(line.variantId)

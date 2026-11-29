@@ -334,7 +334,7 @@ export function StepsModal({
                   <dt>
                     {keptPieces === 1 ? "The 1 item they keep" : `The ${keptPieces} items they keep`}
                     <span className="block text-xs text-stone-500">
-                      at the product&apos;s price for {keptPieces === 1 ? "one piece" : "that many pieces"}
+                      at the price for {keptPieces === 1 ? "one piece" : "that many pieces"} on the day of the order
                       {feePaid > 0 ? `, plus the ${money(feePaid)} delivery they were charged` : ""}
                     </span>
                   </dt>

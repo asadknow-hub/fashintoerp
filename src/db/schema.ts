@@ -573,6 +573,14 @@ export const orderItems = pgTable(
     // Taken off this line by a multi-piece price, so the line comes to
     // quantity × unit price − discount.
     discount: money("discount").notNull().default("0"),
+    // The product's prices for several pieces ("2 pieces = 99") on the day
+    // the order was taken, kept so a later return is worked out at the prices
+    // the customer was given, whatever the product costs by then. `ownPrice`
+    // marks a line whose price was typed by hand: it is outside those prices.
+    price2: money("price_2"),
+    price3: money("price_3"),
+    price4: money("price_4"),
+    ownPrice: boolean("own_price").notNull().default(false),
     // What one piece cost the business when the order was taken, so profit
     // can be worked out later whatever stock costs by then. Empty when the
     // cost was not known.

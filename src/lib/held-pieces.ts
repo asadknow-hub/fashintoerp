@@ -17,7 +17,7 @@ export async function heldPieces(tx: Tx | typeof db, orderId: string): Promise<H
     ref: string | null;
     product: string;
     product_id: string;
-    price: string;
+    own_price: boolean;
     price_2: string | null;
     price_3: string | null;
     price_4: string | null;
@@ -36,7 +36,7 @@ export async function heldPieces(tx: Tx | typeof db, orderId: string): Promise<H
     )
     select
       i.id, i.order_id, up.depth, o.number, o.tracking_number as ref,
-      p.name as product, p.id as product_id, v.price, p.price_2, p.price_3, p.price_4,
+      p.name as product, p.id as product_id, i.own_price, i.price_2, i.price_3, i.price_4,
       v.size, v.color, v.sku,
       i.quantity, i.unit_price, i.discount
     from up
@@ -55,7 +55,9 @@ export async function heldPieces(tx: Tx | typeof db, orderId: string): Promise<H
     from: Number(row.depth) > 0 ? orderName(row.ref, Number(row.number)) : null,
     product: row.product,
     productId: row.product_id,
-    price: Number(row.price),
+    // The prices of the day the order was taken, as kept on the line.
+    price: Number(row.unit_price),
+    ownPrice: row.own_price === true,
     offer: {
       price2: row.price_2 === null ? null : Number(row.price_2),
       price3: row.price_3 === null ? null : Number(row.price_3),
@@ -122,6 +124,10 @@ export async function markComingBack(tx: Tx, orderId: string, held: HeldPiece[],
       unitPrice: line.unitPrice,
       discount: (Number(line.discount) - discountBack).toFixed(2),
       unitCost: line.unitCost,
+      price2: line.price2,
+      price3: line.price3,
+      price4: line.price4,
+      ownPrice: line.ownPrice,
       backState: "kept",
     });
   }

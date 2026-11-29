@@ -225,6 +225,13 @@
       "when": 1795984963741,
       "tag": "0031_item_returns_and_duties",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1795987361313,
+      "tag": "0032_order_day_prices",
+      "breakpoints": true
     }
   ]
 }

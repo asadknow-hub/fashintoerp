@@ -1004,7 +1004,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                     <dt>
                       The items they keep
                       <span className="block text-xs text-stone-500">
-                        at the product&apos;s price for that many pieces
+                        at the price for that many pieces on the day of the order
                       </span>
                     </dt>
                     <dd className="shrink-0 pl-3 whitespace-nowrap">− {money(paid - paidBack)}</dd>
