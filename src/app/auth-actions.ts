@@ -36,8 +36,12 @@ async function place() {
   return ip.slice(0, 64) || "unknown";
 }
 
+// A try is written down BEFORE it is checked, and then counted with the
+// others: many tries sent at the same moment are all counted, so they can't
+// slip through together. (A try that turns out right is taken off again.)
 async function tooManyTries(email: string, ip: string) {
   const since = new Date(Date.now() - WINDOW_MINUTES * 60 * 1000);
+  await db.insert(loginAttempts).values({ email, ip });
   const [tries] = await db
     .select({
       here: sql<number>`count(*) filter (where ${loginAttempts.email} = ${email} and ${loginAttempts.ip} = ${ip})::int`,
@@ -51,17 +55,30 @@ async function tooManyTries(email: string, ip: string) {
         or(eq(loginAttempts.email, email), eq(loginAttempts.ip, ip)),
       ),
     );
-  return (
-    tries.here >= MAX_ATTEMPTS ||
-    tries.fromPlace >= MAX_FROM_PLACE ||
-    tries.forEmail >= MAX_FOR_EMAIL
-  );
+  // (This try is among them, so the limits are "more than", not "at least".)
+  const tooMany =
+    tries.here > MAX_ATTEMPTS ||
+    tries.fromPlace > MAX_FROM_PLACE ||
+    tries.forEmail > MAX_FOR_EMAIL;
+  // A try that is turned away was never looked at: it is not kept, so being
+  // told to wait does not make the wait longer.
+  if (tooMany) await forgetThisTry(email, ip);
+  return tooMany;
 }
 
-async function noteWrongTry(email: string, ip: string) {
-  await db.insert(loginAttempts).values({ email, ip });
-  // Old tries are of no use: keep the list short.
+// The try was wrong: it stays counted. Old tries are of no use: the list is
+// kept short.
+async function noteWrongTry() {
   await db.delete(loginAttempts).where(sql`${loginAttempts.createdAt} < now() - interval '1 day'`);
+}
+
+// The try was right: it does not count against the person.
+async function forgetThisTry(email: string, ip: string) {
+  await db.execute(sql`
+    delete from login_attempts where id = (
+      select id from login_attempts where email = ${email} and ip = ${ip}
+      order by created_at desc limit 1
+    )`);
 }
 
 // Checking a password takes a moment. The same moment is spent when the
@@ -89,10 +106,11 @@ export async function login(
   const known = !!user && user.active;
   const matches = await verifyPassword(password, known ? user.passwordHash : await decoyHash());
   if (!known || !matches) {
-    await noteWrongTry(email, ip);
+    await noteWrongTry();
     return { error: "Wrong email or password." };
   }
 
+  await forgetThisTry(email, ip);
   await createSession(user.id);
   await audit(user, {
     area: "account",
@@ -181,10 +199,11 @@ export async function recover(
   const known = !!user && user.active && !!user.recoveryHash;
   const matches = await verifyPassword(code, known ? user.recoveryHash! : await decoyHash());
   if (!known || !matches) {
-    await noteWrongTry(email, ip);
+    await noteWrongTry();
     return { error: "That email and recovery code don't match." };
   }
 
+  await forgetThisTry(email, ip);
   const passwordHash = await hashPassword(password);
   await db.transaction(async (tx) => {
     await tx

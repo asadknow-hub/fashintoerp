@@ -61,7 +61,7 @@ export function CustomPeriod({
       {open && (
         <form
           data-period-form
-          className="card absolute top-full left-0 z-20 mt-1 flex w-max items-end gap-2 p-2.5 shadow-lg"
+          className="card absolute top-full left-0 z-20 mt-1 flex w-max items-end gap-2 p-2.5 shadow-lg max-md:fixed max-md:inset-x-3 max-md:top-auto max-md:bottom-[calc(5.5rem+env(safe-area-inset-bottom))] max-md:z-40 max-md:w-auto max-md:flex-wrap"
           onSubmit={(event) => {
             event.preventDefault();
             if (!moving) show(start, end);

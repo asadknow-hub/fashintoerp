@@ -38,6 +38,7 @@ import { mixPeriods, SalesMix } from "./sales-mix";
 import { StockGrid } from "./stock-grid";
 import { Fresh } from "@/components/fresh";
 import { builtAt, heldPage } from "@/lib/page-life";
+import { FreshOnVisit } from "@/components/fresh-on-visit";
 
 // How each kind of stock change reads in "Recent Stock Activity".
 const reasonLabel = {
@@ -288,6 +289,9 @@ export default async function ProductPage({
   ];
 
   return (
+    // Started from what is saved on every visit: a price typed here earlier
+    // and never saved must not still be in its box (and be saved) next time.
+    <FreshOnVisit>
     <div className="space-y-3">
       <Fresh at={builtAt()} />
       <ProductTop
@@ -617,5 +621,6 @@ export default async function ProductPage({
       </>
       )}
     </div>
+    </FreshOnVisit>
   );
 }

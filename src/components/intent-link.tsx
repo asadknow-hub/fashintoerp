@@ -75,6 +75,7 @@ export function IntentLink({
         window.clearTimeout(letGo);
         watch?.disconnect();
         link.removeEventListener("touchstart", fetchNow);
+        setPointed(false);
       };
     }
     setInTable(!!row);
@@ -94,6 +95,8 @@ export function IntentLink({
       window.clearTimeout(timer);
       area.removeEventListener("mouseenter", rest);
       area.removeEventListener("mouseleave", gone);
+      // (The page was put away with the mouse still on the link.)
+      setPointed(false);
     };
   }, [eager]);
   return (
@@ -109,7 +112,11 @@ export function IntentLink({
           !(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) &&
           !props.target
         ) {
-          window.dispatchEvent(new Event(NAV_STARTED));
+          // (Not for the page that is already open: nothing is on its way.)
+          const to = new URL(event.currentTarget.href, window.location.href);
+          if (to.pathname + to.search !== window.location.pathname + window.location.search) {
+            window.dispatchEvent(new Event(NAV_STARTED));
+          }
         }
       }}
     />

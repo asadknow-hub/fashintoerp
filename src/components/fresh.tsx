@@ -54,7 +54,9 @@ export function Fresh({ at }: { at: number }) {
       if (age < limit || Date.now() - lastRefresh < PAUSE) return;
       // A pop-up is open: leave the page under it alone until it is closed.
       // (What is typed on a page is kept through a refresh either way.)
-      if (document.querySelector("[data-modal], [data-ask]")) return;
+      // (One left open on a page that is hidden now does not count.)
+      const popUps = document.querySelectorAll("[data-modal], [data-ask]");
+      if ([...popUps].some((popUp) => popUp.getClientRects().length > 0)) return;
       lastRefresh = Date.now();
       expecting = here();
       startTransition(() => router.refresh());

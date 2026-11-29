@@ -37,7 +37,7 @@ import {
 } from "react";
 import type { ActionState } from "@/components/action-form";
 import { colorDot } from "@/lib/colors";
-import { cleanPhone, formatMoney, keepPlainDigits, variantLabel } from "@/lib/format";
+import { cleanPhone, formatMoney, keepPlainDigits, plainNumber, variantLabel } from "@/lib/format";
 import { COUNTRIES, DEFAULT_COUNTRY, UAE_AREAS, UAE_CITIES } from "@/lib/locations";
 import { type HeldPiece, piecesOf, piecesPicked } from "@/lib/held";
 import { pieceCost } from "@/lib/offer";
@@ -800,7 +800,14 @@ function Editor({
   const heldPieces = defaults.exchange?.pieces ?? [];
   const startPicks = (): Record<string, number> =>
     piecesOf(heldPieces) === 1 ? { [heldPieces[0].id]: 1 } : {};
-  const [backPicks, setBackPicks] = useState<Record<string, number>>(startPicks);
+  const [allPicks, setBackPicks] = useState<Record<string, number>>(startPicks);
+  // (Only picks of pieces that are still there count: the order's items may
+  // have been changed by someone else while this screen was open.)
+  const backPicks = Object.fromEntries(
+    Object.entries(allPicks).filter(([id, count]) =>
+      heldPieces.some((piece) => piece.id === id && count <= piece.quantity),
+    ),
+  );
   const backCount = piecesPicked(new Map(Object.entries(backPicks)));
   const [orderDate, setOrderDate] = useState(draft?.orderDate ?? "");
   const [shippingFee, setShippingFee] = useState(draft?.shippingFee ?? "");
@@ -1014,7 +1021,9 @@ function Editor({
     const product = productOf(row);
     const variant = variantOf(row);
     const quantity = quantityOf(row);
-    if (!product || !variant || quantity === null || row.priceTyped) continue;
+    // (A price typed back to the product's own price is the product's price.)
+    if (!product || !variant || quantity === null) continue;
+    if (row.priceTyped && Number(row.unitPrice) !== variant.price) continue;
     const tally = counted.get(product.id) ?? { pieces: 0, one: variant.price };
     let net = 0;
     for (let piece = 0; piece < quantity; piece++) {
@@ -1109,7 +1118,7 @@ function Editor({
   const description = notesAuto ? written : notes;
   const blocked = lines.some((line) => line.problem);
   const subtotal = ready.reduce((sum, line) => sum + line.lineTotal, 0);
-  const delivery = Number(shippingFee) || 0;
+  const delivery = Number(plainNumber(shippingFee)) || 0;
   const total = subtotal + delivery;
   // The COD follows the total until someone types a different amount.
   const codAmount = cod.trim() === "" ? total : Number(cod);
@@ -1187,6 +1196,8 @@ function Editor({
   // that is: the text under the Create Order button is a button that goes there.
   const holdAt = blocked
     ? "line"
+    : defaults.exchange && heldPieces.length > 0 && backCount === 0
+      ? "back"
     : ready.length === 0
       ? "product"
       : !shipperRef
@@ -1221,6 +1232,7 @@ function Editor({
     } else {
       target = find(
         {
+          back: "[data-exchange-back] input[type=checkbox]",
           product: '[data-line] input[aria-label="Product"]',
           ref: 'input[aria-label="Shipper Ref"]',
           name: "input[name=name]",

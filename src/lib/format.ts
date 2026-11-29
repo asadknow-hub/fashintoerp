@@ -51,10 +51,16 @@ export function variantLabel(v: { size: string | null; color: string | null }) {
 }
 
 // Small helpers for reading form fields safely.
+// What was typed in a box of a form. Nothing typed by hand is ever this
+// long: the limit only stops a made-up request from storing a book.
+const LONGEST = 20_000;
 export function text(form: FormData, key: string) {
   const value = form.get(key);
-  return typeof value === "string" ? value.trim() : "";
+  return typeof value === "string" ? value.slice(0, LONGEST).trim() : "";
 }
+
+// The same, no longer than fits the box it is for.
+export const upTo = (max: number, value: string) => value.slice(0, max).trim();
 
 export function optional(form: FormData, key: string) {
   return text(form, key) || null;

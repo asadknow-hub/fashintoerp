@@ -7,7 +7,7 @@ import { db } from "@/db";
 import { marketingSpend, marketingSpendLog, products } from "@/db/schema";
 import { requireOwner } from "@/lib/auth";
 import { formatMoney } from "@/lib/format";
-import { countsAsSale } from "@/lib/order-amount";
+import { countsAsSale, soldAmount } from "@/lib/order-amount";
 import { builtAt, heldPage } from "@/lib/page-life";
 import { dayLabel } from "@/lib/salary";
 import { getPrefs } from "@/lib/settings";
@@ -38,6 +38,12 @@ export default async function MarketingPage() {
     day: "2-digit",
   }).format(new Date());
 
+  // A line of an order that was delivered and kept: on a delivered order
+  // every line, on an order returned in part the lines the customer kept.
+  const keptHere = sql`(
+    orders.status = 'delivered'
+    or (orders.status = 'returned' and orders.return_amount is not null and i.back_state = 'kept')
+  )`;
   const [lines, logs, counts, earned, all] = await Promise.all([
     db
       .select({
@@ -57,7 +63,7 @@ export default async function MarketingPage() {
       select m.id,
         count(distinct orders.id) filter (where orders.exchange_of_id is null)::int as taken,
         count(distinct orders.id) filter (
-          where orders.status = 'delivered' and ${countsAsSale}
+          where ${keptHere} and ${countsAsSale}
         )::int as kept
       from marketing_spend m
       join variants v on v.product_id = m.product_id
@@ -77,9 +83,13 @@ export default async function MarketingPage() {
         coalesce(sum(quantity) filter (where unit_cost is null), 0)::int as unknown
       from (
         select m.id as spend_id, m.since, orders.created_at, i.quantity, i.unit_cost,
-          (case when orders.payment = 'cod' or orders.exchange_of_id is not null
-            then orders.cod_amount else orders.total end) as paid,
-          coalesce(orders.delivery_charge, 0) as delivery,
+          ${soldAmount} as paid,
+          -- (a return of some pieces also cost the trip back, less what the
+          -- customer covered of it)
+          coalesce(orders.delivery_charge, 0)
+            + case when orders.status = 'returned'
+                then coalesce(orders.return_charge, 0) - coalesce(orders.return_fee, 0) else 0 end
+            as delivery,
           (case
             when sum(i.quantity * i.unit_price - i.discount) over w > 0
               then (i.quantity * i.unit_price - i.discount)
@@ -90,7 +100,7 @@ export default async function MarketingPage() {
         join orders on orders.id = i.order_id
         join variants v on v.id = i.variant_id
         left join marketing_spend m on m.product_id = v.product_id
-        where orders.status = 'delivered' and ${countsAsSale}
+        where ${keptHere} and ${countsAsSale}
         window w as (partition by i.order_id)
       ) kept
       where spend_id is not null

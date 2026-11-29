@@ -1,4 +1,4 @@
-import { asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, notInArray, sql } from "drizzle-orm";
 import {
   ArrowLeft,
   ArrowLeftRight,
@@ -52,6 +52,31 @@ import { CorrectJourney } from "./correct-journey";
 import { Fresh } from "@/components/fresh";
 import { builtAt, heldPage } from "@/lib/page-life";
 
+// Pieces of earlier orders that come back for this order's return or
+// exchange (a piece the customer kept from an order further up a chain of
+// exchanges), other than those of the orders already listed on the page.
+function earlierPiecesBackFor(orderId: string, listed: string[]) {
+  return db
+    .select({
+      id: orderItems.id,
+      quantity: orderItems.quantity,
+      backState: orderItems.backState,
+      backAt: orderItems.backAt,
+      name: products.name,
+      sku: variants.sku,
+      size: variants.size,
+      color: variants.color,
+      number: orders.number,
+      ref: orders.trackingNumber,
+    })
+    .from(orderItems)
+    .innerJoin(orders, eq(orders.id, orderItems.orderId))
+    .innerJoin(variants, eq(variants.id, orderItems.variantId))
+    .innerJoin(products, eq(products.id, variants.productId))
+    .where(and(eq(orderItems.backFor, orderId), notInArray(orderItems.orderId, listed)))
+    .orderBy(asc(orders.number), asc(products.name), asc(variants.createdAt));
+}
+
 // Everything about the lines of an order that this page shows.
 function itemsOf(orderId: string) {
   return db
@@ -63,6 +88,10 @@ function itemsOf(orderId: string) {
       backState: orderItems.backState,
       backAt: orderItems.backAt,
       variantId: orderItems.variantId,
+      price2: orderItems.price2,
+      price3: orderItems.price3,
+      price4: orderItems.price4,
+      ownPrice: orderItems.ownPrice,
       listPrice: variants.price,
       name: products.name,
       productId: products.id,
@@ -194,6 +223,10 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
   const swappedWith = liveSwaps.at(0);
   // On an exchange: the pieces of the first order, which come back.
   const oldItems = replaces ? await itemsOf(replaces.id) : [];
+  // In a longer chain: pieces kept from orders before that one, sent back now.
+  const earlierItems = replaces
+    ? await earlierPiecesBackFor(order.id, [order.id, replaces.id])
+    : [];
 
   // Pieces of this order that are not in stock (it was taken anyway).
   const waiting = (await waitingForStock()).get(order.id) ?? [];
@@ -402,10 +435,11 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
       shippingFee: delivery.toFixed(2),
       instruction: order.instruction ?? "",
     },
-    // Pieces a delete could put back: those not already back in stock and
-    // not thrown away.
+    // Pieces a delete could put back: those still out there for this order
+    // (not what is already back, what the customer keeps, or what was
+    // marked as never coming back).
     piecesOut: items
-      .filter((item) => item.backState !== "stock" && item.backState !== "discarded")
+      .filter((item) => item.backState === null)
       .reduce((sum, item) => sum + item.quantity, 0),
     // Sensible only while the parcel has not left: after that the pieces are
     // with the driver or the customer.
@@ -476,7 +510,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
               returnCharge={order.returnCharge === null ? null : Number(order.returnCharge)}
               cancelFee={order.cancelFee === null ? null : Number(order.cancelFee)}
               sentOut={order.dispatchedAt !== null}
-              paid={paid}
+              paid={paidBack}
               piecesBack={items
                 .filter((item) => item.backState === "stock")
                 .reduce((sum, item) => sum + item.quantity, 0)}
@@ -619,9 +653,18 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                   lines={items.map((item) => ({
                     variantId: item.variantId,
                     quantity: item.quantity,
-                    // The product's own price keeps following its multi-piece prices.
-                    unitPrice:
-                      Number(item.unitPrice) === Number(item.listPrice) ? null : Number(item.unitPrice),
+                    // The product's own price keeps following its multi-piece
+                    // prices: those of the day the order was taken.
+                    unitPrice: item.ownPrice ? Number(item.unitPrice) : null,
+                    ...(!item.ownPrice && {
+                      was: {
+                        variantId: item.variantId,
+                        price: Number(item.unitPrice),
+                        price2: item.price2 === null ? null : Number(item.price2),
+                        price3: item.price3 === null ? null : Number(item.price3),
+                        price4: item.price4 === null ? null : Number(item.price4),
+                      },
+                    }),
                   }))}
                 />
               )}
@@ -721,6 +764,20 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
               title={`Old items from Order ${orderName(replaces.ref, replaces.number)}`}
               subtitle="The pieces the customer hands back to the driver. Mark each one once it reaches you."
               items={asBack(oldItems)}
+            />
+          )}
+          {earlierItems.length > 0 && (
+            <ItemsBack
+              title="Items coming back from earlier orders"
+              subtitle="Pieces the customer had kept from the orders before, sent back now. Mark each one once it reaches you."
+              items={earlierItems.map((item) => ({
+                id: item.id,
+                label: `${item.name} · ${what(item)} (Order ${orderName(item.ref, item.number)})`,
+                sku: item.sku,
+                quantity: item.quantity,
+                state: (item.backState as BackItem["state"]) ?? null,
+                when: when(item.backAt),
+              }))}
             />
           )}
 
@@ -1005,9 +1062,10 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                     className="flex justify-between border-b border-stone-100 py-2"
                   >
                     <dt>
-                      The items they keep
+                      What they keep
                       <span className="block text-xs text-stone-500">
-                        at the price for that many pieces on the day of the order
+                        the items kept, at the price for that many pieces on the day of the order
+                        {delivery > 0 ? `, and the ${money(delivery)} delivery they were charged` : ""}
                       </span>
                     </dt>
                     <dd className="shrink-0 pl-3 whitespace-nowrap">− {money(paid - paidBack)}</dd>

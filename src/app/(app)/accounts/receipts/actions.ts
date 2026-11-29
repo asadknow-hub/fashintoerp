@@ -10,8 +10,10 @@ import {
   deliveryReceiptLines,
   deliveryReceipts,
   orderItems,
+  orders,
 } from "@/db/schema";
 import { audit } from "@/lib/audit";
+import { paidOnFirstOrderIs, undoExchange } from "@/lib/held-pieces";
 import { requireUser } from "@/lib/auth";
 import { formatMoney, isUuid } from "@/lib/format";
 import {
@@ -106,6 +108,22 @@ async function applyJudged(
           sql`${orderItems.backState} in ('none', 'kept')`,
         ),
       );
+    // A cancelled exchange brings nothing back from the order it replaced.
+    const exchanges = await tx
+      .select({ id: orders.id, replaced: orders.exchangeOfId })
+      .from(orders)
+      .where(
+        and(
+          inArray(
+            orders.id,
+            part.map((row) => row.order!.id),
+          ),
+          isNotNull(orders.exchangeOfId),
+        ),
+      );
+    for (const exchange of exchanges) {
+      if (exchange.replaced) await undoExchange(tx, exchange.id, exchange.replaced);
+    }
   }
 
   // An order already in the right state, with a figure that differs.
@@ -116,6 +134,18 @@ async function applyJudged(
     await tx.execute(sql`
       update orders o set
         delivery_charge = coalesce(v.charge, o.delivery_charge),
+        -- (an order returned in part: what comes back follows what was paid)
+        return_amount = case
+          when v.cod is not null and o.exchange_of_id is null
+            and o.status = 'returned' and o.return_amount is not null then
+            least(
+              greatest(
+                v.cod - ((case when o.payment = 'cod' then o.cod_amount else o.total end) - o.return_amount),
+                0
+              ),
+              v.cod
+            )
+          else o.return_amount end,
         cod_amount = coalesce(v.cod, o.cod_amount),
         payment = case when v.cod > 0 then 'cod' else o.payment end,
         cancel_fee = case when v.fee_given then v.fee else o.cancel_fee end,
@@ -133,13 +163,7 @@ async function applyJudged(
   // order gives back.
   for (const row of judged) {
     if (!row.order || row.fix.codAmount === undefined || row.order.exchangeOfId) continue;
-    await tx.execute(sql`
-      with recursive chain as (
-        select x.id from orders x where x.exchange_of_id = ${row.order.id}
-        union all
-        select y.id from orders y join chain c on y.exchange_of_id = c.id
-      )
-      update orders set refund_base = ${row.fix.codAmount} where id in (select id from chain)`);
+    await paidOnFirstOrderIs(tx, row.order.id, row.fix.codAmount);
   }
 
   for (const part of chunks(judged)) {

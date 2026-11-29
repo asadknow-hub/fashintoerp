@@ -61,7 +61,16 @@ export function ActionForm({
   useEffect(() => {
     if (handled.current === state) return;
     handled.current = state;
-    if (state?.ok) ref.current?.reset();
+    if (state?.ok && ref.current) {
+      // Clearing the form puts every box back to how the page gave it. A
+      // dropdown would jump back to the choice it had when the page was
+      // opened, as if the save had not happened: what was just saved is
+      // made its starting choice first.
+      for (const option of ref.current.querySelectorAll("option")) {
+        option.defaultSelected = option.selected;
+      }
+      ref.current.reset();
+    }
     if (state?.go) {
       saved.current?.();
       const go = state.go;

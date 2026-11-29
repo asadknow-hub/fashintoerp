@@ -592,6 +592,12 @@ export const orderItems = pgTable(
     // (it was not part of the return or the exchange).
     backState: text("back_state"),
     backAt: timestamp("back_at", { withTimezone: true }),
+    // Which order's return or exchange made this piece come back (a piece
+    // kept from an earlier order can be sent back through a later one), and
+    // whether that was a return. Kept so that undoing that return or
+    // exchange puts exactly these pieces back with the customer.
+    backFor: uuid("back_for"),
+    backReturn: boolean("back_return").notNull().default(false),
   },
   (t) => [
     index("order_items_order_idx").on(t.orderId),

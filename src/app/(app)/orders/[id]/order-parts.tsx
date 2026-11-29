@@ -324,6 +324,9 @@ export function EditOrder({
   const [open, setOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [result, save, saving] = useActionState(editOrder.bind(null, orderId), null);
+  // What the last save said when the pop-up was opened: only what a save
+  // says after that is shown (an old refusal is not, on opening it again).
+  const [atOpen, setAtOpen] = useState<typeof result>(null);
   const [gone, remove, removing] = useActionState(deleteOrder.bind(null, orderId), null);
   // Sent by hand, so what was typed stays in the boxes when a save is refused.
   const [, startSend] = useTransition();
@@ -369,7 +372,10 @@ export function EditOrder({
     <>
       <button
         type="button"
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          setAtOpen(result);
+          setOpen(true);
+        }}
         aria-label={label ?? (admin ? "Edit this order" : "Edit the date or FO number")}
         title={label ?? (admin ? "Edit this order" : "Edit the date or FO number")}
         className="ml-1.5 inline-flex size-6 cursor-pointer items-center justify-center rounded text-stone-400 hover:bg-brand-100 hover:text-brand"
@@ -489,7 +495,7 @@ export function EditOrder({
                   )}
                 </>
               )}
-              {result?.error && (
+              {result !== atOpen && result?.error && (
                 <p
                   role="alert"
                   className={"text-sm font-semibold text-rose-700 " + (admin ? "sm:col-span-4" : "sm:col-span-2")}
@@ -606,6 +612,17 @@ type EditorLine = {
   quantity: string;
   // Empty means "the product's own price"; a typed price is used as it is.
   unitPrice: string;
+  // For a line that was on the order already: the item it was, and the
+  // product's prices on the day the order was taken. While the line stays
+  // that item, "the product's own price" means those, not today's.
+  was?: LineWas;
+};
+type LineWas = {
+  variantId: string;
+  price: number;
+  price2: number | null;
+  price3: number | null;
+  price4: number | null;
 };
 
 // "Edit items" on an order, for a System Admin: change what is in the order.
@@ -637,10 +654,13 @@ export function ItemsEditor({
   exchangedWith: string | null;
   // What the order holds now. A price that is the product's own is passed
   // as null, so it keeps following the product's multi-piece prices.
-  lines: { variantId: string; quantity: number; unitPrice: number | null }[];
+  // `was`: the product's prices on the day of the order, for such a line.
+  lines: { variantId: string; quantity: number; unitPrice: number | null; was?: LineWas }[];
 }) {
   const [open, setOpen] = useState(false);
   const [result, save, saving] = useActionState(editOrderItems.bind(null, orderId), null);
+  // (As above: an old refusal is not shown when the pop-up is opened again.)
+  const [atOpen, setAtOpen] = useState<typeof result>(null);
   const [seen, setSeen] = useState(result);
   const productOfVariant = (variantId: string) =>
     products.find((product) => product.variants.some((v) => v.id === variantId));
@@ -651,6 +671,7 @@ export function ItemsEditor({
       variantId: line.variantId,
       quantity: String(line.quantity),
       unitPrice: line.unitPrice === null ? "" : line.unitPrice.toFixed(2),
+      was: line.was,
     }));
   const [rows, setRows] = useState<EditorLine[]>(start);
   const [codText, setCodText] = useState(cod.toFixed(2));
@@ -681,20 +702,25 @@ export function ItemsEditor({
     const quantity = Number(row.quantity);
     const okQuantity = Number.isInteger(quantity) && quantity >= 1;
     if (!product || !variant || !okQuantity) {
-      return { row, product, variant, ready: false, unit: 0, discount: 0, total: 0, short: false };
+      return { row, product, variant, ready: false, unit: 0, listPrice: variant?.price ?? 0, discount: 0, total: 0, short: false };
     }
     const typed = row.unitPrice.trim();
-    const unit = typed === "" ? variant.price : Number(typed);
+    // The prices of the day of the order, while the line is still that item.
+    const then = row.was && row.was.variantId === variant.id ? row.was : null;
+    const listPrice = then ? then.price : variant.price;
+    const unit = typed === "" ? listPrice : Number(typed);
     if (!Number.isFinite(unit) || unit < 0) {
-      return { row, product, variant, ready: false, unit: 0, discount: 0, total: 0, short: false };
+      return { row, product, variant, ready: false, unit: 0, listPrice: variant?.price ?? 0, discount: 0, total: 0, short: false };
     }
     let total = quantity * unit;
     if (typed === "") {
-      const tally = counted.get(product.id) ?? { pieces: 0, one: variant.price };
+      const tally = counted.get(product.id) ?? { pieces: 0, one: listPrice };
       let cents = 0;
       for (let piece = 0; piece < quantity; piece++) {
         tally.pieces++;
-        cents += Math.round(Math.min(variant.price, pieceCost(tally.one, product, tally.pieces)) * 100);
+        cents += Math.round(
+          Math.min(listPrice, pieceCost(tally.one, then ?? product, tally.pieces)) * 100,
+        );
       }
       counted.set(product.id, tally);
       total = cents / 100;
@@ -708,6 +734,7 @@ export function ItemsEditor({
       variant,
       ready: true,
       unit,
+      listPrice,
       discount: Math.max(0, Math.round((quantity * unit - total) * 100) / 100),
       total,
       short: taken > available(variant),
@@ -727,6 +754,7 @@ export function ItemsEditor({
         onClick={() => {
           setRows(start());
           setCodText(cod.toFixed(2));
+          setAtOpen(result);
           setOpen(true);
         }}
         className="btn-secondary btn-sm ml-auto"
@@ -767,7 +795,7 @@ export function ItemsEditor({
                   on {exchangedWith} once it does.
                 </p>
               )}
-              {priced.map(({ row, product, variant, ready, total, short }) => (
+              {priced.map(({ row, product, variant, ready, total, short, listPrice }) => (
                 <div
                   key={row.key}
                   data-edit-line
@@ -813,7 +841,7 @@ export function ItemsEditor({
                     aria-label="Unit price"
                     inputMode="decimal"
                     value={row.unitPrice}
-                    placeholder={variant ? variant.price.toFixed(2) : "0.00"}
+                    placeholder={variant ? listPrice.toFixed(2) : "0.00"}
                     onChange={(event) => change(row.key, { unitPrice: event.target.value })}
                     className="input text-right tabular-nums"
                   />
@@ -876,7 +904,7 @@ export function ItemsEditor({
                 The COD is what the customer pays. It is not changed for you: set it here if the
                 items changed what they owe.
               </p>
-              {result?.error && (
+              {result !== atOpen && result?.error && (
                 <p role="alert" className="text-sm font-semibold text-rose-700">
                   {result.error}
                 </p>

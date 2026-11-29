@@ -145,6 +145,9 @@ export async function updateStaff(
       ...details.job,
       ...(password && {
         passwordHash: await hashPassword(password),
+        // A password set by someone else ends the old recovery code too, so
+        // the account can't be got back into with it.
+        recoveryHash: null,
       }),
     })
     // Still the role it was checked against a moment ago.

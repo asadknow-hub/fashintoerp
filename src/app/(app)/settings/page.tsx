@@ -12,6 +12,7 @@ import { Companies } from "./companies";
 import { Fresh } from "@/components/fresh";
 import { builtAt, heldPage } from "@/lib/page-life";
 import { InstallApp } from "@/components/install-app";
+import { FreshOnVisit } from "@/components/fresh-on-visit";
 
 export default async function SettingsPage() {
   "use cache: private";
@@ -40,6 +41,9 @@ export default async function SettingsPage() {
     <>
       <Fresh at={builtAt()} />
       <PageHeader title="Settings" />
+      {/* Started from what is saved on every visit (nothing typed and left
+          unsaved comes back). */}
+      <FreshOnVisit>
       {/* On a phone only: how to put the system on the home screen. */}
       <InstallApp />
       {owner && (
@@ -143,6 +147,15 @@ export default async function SettingsPage() {
               A recovery code lets you set a new password from the sign-in page.
               Write it down and keep it somewhere safe; it works once.
             </p>
+            <Field label="Your current password">
+              <input
+                name="current"
+                type="password"
+                required
+                autoComplete="current-password"
+                className="input"
+              />
+            </Field>
             <p
               className={
                 "text-sm font-medium " +
@@ -200,6 +213,7 @@ export default async function SettingsPage() {
         )}
 
       </div>
+      </FreshOnVisit>
     </>
   );
 }

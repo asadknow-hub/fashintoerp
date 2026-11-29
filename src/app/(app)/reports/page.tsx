@@ -14,7 +14,6 @@ import { Block, PageHeader } from "@/components/ui";
 import { db } from "@/db";
 import {
   deliveryCompanies,
-  orderItems,
   orders,
   products,
   stockPurchases,
@@ -83,12 +82,12 @@ export default async function ReportsPage({ searchParams }: PageProps<"/reports"
       })
       .from(orders)
       .where(counted),
-    db
-      .select({ units: sql<number>`coalesce(sum(${orderItems.quantity}), 0)::int` })
-      .from(orderItems)
-      .innerJoin(orders, eq(orders.id, orderItems.orderId))
-      // (Of an order returned in part, only the pieces the customer kept.)
-      .where(and(counted, sql`(${orders.status} <> 'returned' or ${orderItems.backState} = 'kept')`)),
+    // The pieces sold: what the customers of those sales hold in the end.
+    db.execute<{ units: number }>(sql`
+      select coalesce(sum(s.quantity), 0)::int as units
+      from (${itemShares}) s
+      where s.counts
+        ${since === null ? sql`` : sql`and s.created_at >= ${since}`}`),
     db
       .select({
         units: sql<number>`coalesce(sum(greatest(${variants.stock}, 0)), 0)::int`,

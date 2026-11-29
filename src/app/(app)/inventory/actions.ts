@@ -487,12 +487,20 @@ export async function addVariants(
     // Stock that arrives with a new size or color gets a purchase record too,
     // so its cost can be filled in.
     if (stock > 0) {
-      await tx.insert(stockPurchases).values({
-        productId,
-        units: stock * created.length,
-        note: "Opening stock",
-        createdBy: user.id,
-      });
+      const [batch] = await tx
+        .insert(stockPurchases)
+        .values({
+          productId,
+          units: stock * created.length,
+          note: "Opening stock",
+          createdBy: user.id,
+        })
+        .returning({ id: stockPurchases.id });
+      // Which pieces the batch brought, like every other batch: changing or
+      // deleting it later then moves the stock with it.
+      await tx
+        .insert(stockPurchaseLines)
+        .values(created.map((variant) => ({ purchaseId: batch.id, variantId: variant.id, quantity: stock })));
     }
   });
   await audit(user, {
@@ -904,7 +912,7 @@ export async function saveCount(
 ): Promise<ActionState> {
   const user = await requireUser();
   const countId = text(form, "countId");
-  const note = optional(form, "note");
+  const note = optional(form, "note")?.slice(0, 500) ?? null;
   if (!isUuid(productId) || (countId && !isUuid(countId))) {
     return { error: "Product not found." };
   }
@@ -933,11 +941,15 @@ export async function saveCount(
     let id = countId;
     if (id) {
       const [existing] = await tx
-        .select({ appliedAt: stockCounts.appliedAt })
+        .select({ appliedAt: stockCounts.appliedAt, createdBy: stockCounts.createdBy })
         .from(stockCounts)
         .where(and(eq(stockCounts.id, id), eq(stockCounts.productId, productId)))
         .for("update");
       if (!existing) return { error: "That count no longer exists." };
+      // A count keeps the name of who made it: staff can only change their own.
+      if (user.role === "staff" && existing.createdBy !== user.id) {
+        return { error: "This count was saved by someone else. Save a new count of your own instead." };
+      }
       if (existing.appliedAt) {
         return { error: "That count was already used as the stock, so it can't be changed." };
       }

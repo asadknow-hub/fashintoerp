@@ -158,14 +158,25 @@ export function StepsModal({
   useEffect(() => {
     if (view !== "return" || held !== null) return;
     let gone = false;
-    customerHolds(order.id).then((found) => {
-      if (gone) return;
-      setHeld(found);
-      // One piece only: there is nothing to choose.
-      if (!("error" in found) && piecesOf(found.pieces) === 1) {
-        setPicks({ [found.pieces[0].id]: 1 });
-      }
-    });
+    customerHolds(order.id)
+      .then((found) => {
+        if (gone) return;
+        setHeld(found);
+        if ("error" in found) return;
+        // Ticks stay only for pieces that are (still) there; one piece only
+        // needs no choosing.
+        setPicks((current) => {
+          const still = Object.fromEntries(
+            Object.entries(current).filter(([id, count]) =>
+              found.pieces.some((piece) => piece.id === id && count <= piece.quantity),
+            ),
+          );
+          return piecesOf(found.pieces) === 1 ? { [found.pieces[0].id]: 1 } : still;
+        });
+      })
+      .catch(() => {
+        if (!gone) setHeld({ error: "The items could not be loaded. Check the connection and try again." });
+      });
     return () => {
       gone = true;
     };
@@ -178,6 +189,9 @@ export function StepsModal({
   // Saved: the page behind already shows the change.
   if (result !== seen.result || returned !== seen.returned || cancelled !== seen.cancelled) {
     setSeen({ result, returned, cancelled });
+    // A return that was refused: the items are read again, in case they
+    // were what changed.
+    if (returned !== seen.returned && returned?.error) setHeld(null);
     if (
       (result !== seen.result && result?.ok) ||
       (returned !== seen.returned && returned?.ok) ||
@@ -273,7 +287,14 @@ export function StepsModal({
                 <p className="px-3 py-3 text-stone-500">Loading the items…</p>
               ) : "error" in held ? (
                 <p role="alert" className="px-3 py-3 font-semibold text-rose-700">
-                  {held.error}
+                  {held.error}{" "}
+                  <button
+                    type="button"
+                    onClick={() => setHeld(null)}
+                    className="cursor-pointer font-semibold text-brand underline"
+                  >
+                    Try again
+                  </button>
                 </p>
               ) : (
                 <PiecePicker pieces={pieces} picks={picks} onPick={setPicks} />

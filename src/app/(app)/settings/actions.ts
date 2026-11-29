@@ -66,8 +66,21 @@ const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 // Makes a fresh one-time code for getting back in after a forgotten password.
 // Only its scrambled form is stored, so it is shown this once and never again.
-export async function createRecoveryCode(): Promise<ActionState> {
+// It asks for the current password, like changing the password does: a code
+// is as good as the password itself, so a device left signed in must not be
+// enough to make one.
+export async function createRecoveryCode(
+  _state: ActionState,
+  form: FormData,
+): Promise<ActionState> {
   const user = await requireUser();
+  const [row] = await db
+    .select({ passwordHash: users.passwordHash })
+    .from(users)
+    .where(eq(users.id, user.id));
+  if (!row || !(await verifyPassword(String(form.get("current") ?? ""), row.passwordHash))) {
+    return { error: "Your current password is wrong." };
+  }
   const bytes = randomBytes(20);
   const letters = [...bytes].map((byte) => CODE_ALPHABET[byte % CODE_ALPHABET.length]);
   const code = [0, 5, 10, 15].map((start) => letters.slice(start, start + 5).join("")).join("-");

@@ -11,7 +11,12 @@ export const onRequestError: Instrumentation.onRequestError = async (error, requ
       : null;
   // Being sent to another page, or a page that does not exist, is no error.
   if (digest && /^NEXT_(REDIRECT|NOT_FOUND|HTTP_ERROR_FALLBACK)/.test(digest)) return;
-  const said = error instanceof Error ? error.message : String(error);
+  // (Only the question that failed is kept, not the values that were in it:
+  // those can be names, phone numbers or scrambled passwords.)
+  const said = (error instanceof Error ? error.message : String(error)).replace(
+    /\s*params:[\s\S]*$/,
+    "",
+  );
   console.error(`Server error on ${request.method} ${request.path}:`, error);
   try {
     const { logError } = await import("@/lib/error-log");

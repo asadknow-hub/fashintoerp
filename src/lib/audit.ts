@@ -45,19 +45,31 @@ export async function audit(
 }
 
 // "Order FO003", for the subject of a line about an order.
+// (These names are looked up after the change itself was saved: if the look
+// up fails, the save must not be reported as failed and tried a second time.)
 export async function orderSubject(orderId: string) {
-  const [order] = await db
-    .select({ number: orders.number, ref: orders.trackingNumber })
-    .from(orders)
-    .where(eq(orders.id, orderId));
-  return order ? `Order ${orderName(order.ref, order.number)}` : "An order";
+  try {
+    const [order] = await db
+      .select({ number: orders.number, ref: orders.trackingNumber })
+      .from(orders)
+      .where(eq(orders.id, orderId));
+    return order ? `Order ${orderName(order.ref, order.number)}` : "An order";
+  } catch (error) {
+    console.error("Could not read the order's name for the activity log:", error);
+    return "An order";
+  }
 }
 
 // The product's name, for the subject of a line about a product.
 export async function productSubject(productId: string) {
-  const [product] = await db
-    .select({ name: products.name })
-    .from(products)
-    .where(eq(products.id, productId));
-  return product?.name ?? "A product";
+  try {
+    const [product] = await db
+      .select({ name: products.name })
+      .from(products)
+      .where(eq(products.id, productId));
+    return product?.name ?? "A product";
+  } catch (error) {
+    console.error("Could not read the product's name for the activity log:", error);
+    return "A product";
+  }
 }

@@ -24,6 +24,7 @@ import { startTransition, useActionState, useEffect, useRef, useState, useTransi
 import { confirmBox } from "@/components/ask";
 import { BackButton } from "@/components/back-button";
 import { Modal } from "@/components/modal";
+import { plainNumber } from "@/lib/format";
 import { type Role, roleLabel } from "@/lib/roles";
 import { dayLabel, methodLabel, type PayMethod } from "@/lib/salary";
 import { deleteSalaryPayment, deleteStaff, paySalary, updateStaff } from "../actions";
@@ -461,7 +462,8 @@ function PaySalary({
   const [kind, setKind] = useState<"salary" | "advance">("salary");
   const [amount, setAmount] = useState(staff.salary ? String(staff.salary) : "");
   const [deduct, setDeduct] = useState(outstanding > 0 && (staff.salary ?? 0) >= outstanding);
-  const sum = Number(amount) || 0;
+  // (Read the way the server reads it: "3,500" is 3500.)
+  const sum = Number(plainNumber(amount)) || 0;
   const tooMuch = kind === "salary" && deduct && outstanding > sum;
   const choice = (on: boolean) =>
     "flex-1 cursor-pointer rounded-lg border px-3 py-2 text-center text-sm font-semibold transition " +

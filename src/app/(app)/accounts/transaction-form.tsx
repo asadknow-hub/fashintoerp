@@ -39,6 +39,7 @@ export function TransactionButton({
 }) {
   const [open, setOpen] = useState(false);
   const [result, save, saving] = useActionState(saveTransaction.bind(null, line?.id ?? null), null);
+  const [atOpen, setAtOpen] = useState<typeof result>(null);
   const [, startSend] = useTransition();
   const [removing, startRemove] = useTransition();
   const [gone, setGone] = useState<string | null>(null);
@@ -51,6 +52,8 @@ export function TransactionButton({
   const start = () => {
     setDirection(line?.direction ?? "out");
     setGone(null);
+    // (An old refusal is not shown when the pop-up is opened again.)
+    setAtOpen(result);
     setOpen(true);
   };
   const kind = (value: "out" | "in", label: string, hint: string) => (
@@ -167,9 +170,9 @@ export function TransactionButton({
                   ))}
                 </select>
               </label>
-              {(result?.error || gone) && (
+              {((result !== atOpen && result?.error) || gone) && (
                 <p role="alert" className="font-semibold text-rose-700">
-                  {result?.error ?? gone}
+                  {(result !== atOpen ? result?.error : null) ?? gone}
                 </p>
               )}
             </div>

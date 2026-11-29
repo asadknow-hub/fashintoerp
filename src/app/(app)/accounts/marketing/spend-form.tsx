@@ -36,6 +36,7 @@ export function SpendButton({
 }) {
   const [open, setOpen] = useState(false);
   const [result, save, saving] = useActionState(saveMarketingSpend.bind(null, line?.id ?? null), null);
+  const [atOpen, setAtOpen] = useState<typeof result>(null);
   const closed = useRef<typeof result>(null);
   useEffect(() => {
     if (result?.ok && closed.current !== result) {
@@ -49,6 +50,8 @@ export function SpendButton({
   const start = () => {
     setAmount(line ? String(line.amount) : "");
     setGone(null);
+    // (An old refusal is not shown when the pop-up is opened again.)
+    setAtOpen(result);
     setOpen(true);
   };
   const typed = Number(amount);
@@ -181,9 +184,9 @@ export function SpendButton({
                   </ul>
                 </div>
               )}
-              {(result?.error || gone) && (
+              {((result !== atOpen && result?.error) || gone) && (
                 <p role="alert" className="font-semibold text-rose-700">
-                  {result?.error ?? gone}
+                  {(result !== atOpen ? result?.error : null) ?? gone}
                 </p>
               )}
             </div>

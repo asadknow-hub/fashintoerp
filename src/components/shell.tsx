@@ -2,7 +2,7 @@
 
 import { House, Menu as MenuIcon, Package, Plus, ShoppingCart } from "lucide-react";
 import { usePathname } from "next/navigation";
-import { Suspense, useState, useSyncExternalStore } from "react";
+import { Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { AskHost } from "./ask";
 import { IntentLink } from "./intent-link";
 
@@ -121,6 +121,15 @@ function PhoneTabs({ more, onMore }: { more: boolean; onMore: () => void }) {
             : "";
   // The tab that was tapped lights up at once, before its page is here.
   const [going, setGoing] = useState<{ to: string; from: string } | null>(null);
+  // Once the page has changed the tap is over, and the bar follows the page
+  // again (also when it is come back to later).
+  if (going && going.from !== pathname) setGoing(null);
+  // A tap that led nowhere (the page did not come) is forgotten too.
+  useEffect(() => {
+    if (!going) return;
+    const timer = window.setTimeout(() => setGoing(null), 8_000);
+    return () => window.clearTimeout(timer);
+  }, [going]);
   const lit = going && going.from === pathname ? going.to : at;
   return (
     <PhoneTabsBar

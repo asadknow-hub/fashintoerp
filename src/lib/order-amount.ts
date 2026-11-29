@@ -7,20 +7,33 @@ import { orders } from "@/db/schema";
 // paid beforehand, the goods were paid for on the order it replaces.)
 export const orderAmount = sql<string>`case when ${orders.payment} = 'cod' or ${orders.exchangeOfId} is not null then ${orders.codAmount} else ${orders.total} end`;
 
-// Was an order that replaced this one in an exchange (or one further down
-// the chain) returned in the end? Then nothing was sold after all: the
-// customer got their money back.
-export const exchangeReturned = (id: SQL) => sql`exists (
+// The orders that replaced `id` in exchanges, all the way down the chain
+// (cancelled ones left out).
+const below = (id: SQL) => sql`
   with recursive chain as (
-    select x.id, x.status from orders x
+    select x.id, x.status, x.return_amount from orders x
     where x.exchange_of_id = ${id} and x.status <> 'cancelled'
     union all
-    select y.id, y.status from orders y
+    select y.id, y.status, y.return_amount from orders y
     join chain c on y.exchange_of_id = c.id
     where y.status <> 'cancelled'
-  )
-  select 1 from chain where status = 'returned'
+  )`;
+
+// Was an order that replaced this one in an exchange (or one further down
+// the chain) returned in full in the end? Then nothing was sold after all:
+// the customer got their money back. (A return of only some of the pieces
+// leaves a sale of what was kept: see soldAmount.)
+export const exchangeReturned = (id: SQL) => sql`exists (
+  ${below(id)}
+  select 1 from chain where status = 'returned' and return_amount is null
 )`;
+
+// What came back to the customer for a return of some pieces, made on an
+// order further down the chain of exchanges.
+const returnedBelow = (id: SQL) => sql`coalesce((
+  ${below(id)}
+  select sum(return_amount) from chain where status = 'returned'
+), 0)`;
 
 // A return of only some of an order's pieces: the pieces the customer kept
 // were still sold.
@@ -29,7 +42,7 @@ const partReturned = sql`(${orders.status} = 'returned' and ${orders.returnAmoun
 // An order that counts as a sale: not cancelled, not returned (unless only
 // some of its pieces were), not an exchange (that replaces pieces already
 // sold; its COD is only the delivery charge), and not an order whose
-// exchange was returned in the end.
+// exchange was returned in full in the end.
 // (The order's own id is written out in full so it can never be mistaken
 // for a column of the orders looked at inside.)
 export const countsAsSale = sql`(
@@ -38,59 +51,78 @@ export const countsAsSale = sql`(
   and not ${exchangeReturned(sql.raw('"orders"."id"'))}
 )`;
 
-// What a sale brought in: the order's amount, less what was paid for the
-// pieces that were returned when only some of them were.
+// What a sale brought in: the order's amount, less what came back to the
+// customer for the pieces that were returned when only some of them were
+// (on the order itself, or on an order that replaced it in an exchange).
 export const soldAmount = sql<string>`(
   case when ${partReturned} then greatest(${orderAmount} - ${orders.returnAmount}, 0)
-    else ${orderAmount} end
+    else greatest(${orderAmount} - ${returnedBelow(sql.raw('"orders"."id"'))}, 0) end
 )`;
 
-// One row per line of an order, with `share`: that line's part of what the
-// order brought in, and `counts`: whether that line counts as sold.
-// Revenue is the money the customer pays (the COD), not the price list, so
-// the order's amount is split over its lines by their value, or by pieces
-// when no prices were typed.
+// One row per line of an order, with `counts`: whether its pieces count as
+// sold, and `share`: that line's part of what the sale brought in.
+//
+// A sale is a chain: the first order, where the goods were paid for, and
+// the exchanges that followed it. What was sold in the end is what the
+// customer holds at the end of the chain: the pieces of the last order that
+// did not come back, and the pieces kept from the orders before it. The
+// money is what was paid on the first order, less what came back for a
+// return of some pieces; it is split over those lines by their value (or
+// by pieces when no prices were typed). The sale is dated by its first
+// order.
 export const itemShares = sql`
+  with recursive member as (
+    select o.id, o.id as root from orders o where o.exchange_of_id is null
+    union all
+    select c.id, m.root from orders c join member m on c.exchange_of_id = m.id
+  ),
+  sale as (
+    select
+      r.id as root,
+      r.created_at,
+      r.status <> 'cancelled'
+        and not coalesce(bool_or(o.status = 'returned' and o.return_amount is null), false) as stands,
+      greatest(
+        (case when r.payment = 'cod' then r.cod_amount else r.total end)
+        - coalesce(sum(o.return_amount) filter (where o.status = 'returned'), 0),
+        0
+      ) as amount
+    from member m
+    join orders o on o.id = m.id and o.status <> 'cancelled'
+    join orders r on r.id = m.root
+    group by r.id
+  ),
+  line as (
+    select
+      i.order_id, i.variant_id, i.quantity, o.status, o.exchange_of_id,
+      s.root, s.created_at, s.amount,
+      (i.quantity * i.unit_price - i.discount) as value,
+      s.stands and (
+        case
+          -- the last order of the chain: what did not come back
+          when not exists (
+            select 1 from orders x where x.exchange_of_id = o.id and x.status <> 'cancelled'
+          ) then
+            case when o.status = 'returned' then i.back_state = 'kept'
+              else coalesce(i.back_state, '') not in ('stock', 'discarded') end
+          -- an order that was exchanged: what the customer kept from it
+          else coalesce(i.back_state, '') in ('kept', 'none')
+        end
+      ) as counts
+    from order_items i
+    join orders o on o.id = i.order_id and o.status <> 'cancelled'
+    join member m on m.id = o.id
+    join sale s on s.root = m.root
+  )
   select
-    i.order_id,
-    i.variant_id,
-    i.quantity,
-    o.status,
-    o.created_at,
-    o.exchange_of_id,
-    (
-      (
-        o.status not in ('cancelled', 'returned')
-        and o.exchange_of_id is null
-        and not ${exchangeReturned(sql.raw("o.id"))}
-      )
-      -- a piece the customer kept when the rest was returned was still sold
-      or (i.back_state = 'kept' and o.status in ('delivered', 'returned') and o.exchange_of_id is null)
-    ) as counts,
-    (case
-      -- returned in part: what the customer ended up paying, over the pieces kept
-      when o.status = 'returned' and o.return_amount is not null and i.back_state = 'kept' then
-        greatest(
-          (case when o.payment = 'cod' or o.exchange_of_id is not null then o.cod_amount else o.total end)
-          - o.return_amount, 0)
-        * (case
-            when sum(i.quantity * i.unit_price - i.discount) filter (where i.back_state = 'kept') over w > 0
-              then (i.quantity * i.unit_price - i.discount)
-                / sum(i.quantity * i.unit_price - i.discount) filter (where i.back_state = 'kept') over w
-            else i.quantity::numeric / nullif(sum(i.quantity) filter (where i.back_state = 'kept') over w, 0)
-          end)
-      else
-        (case when o.payment = 'cod' or o.exchange_of_id is not null then o.cod_amount else o.total end)
-        * (case
-            when sum(i.quantity * i.unit_price - i.discount) over w > 0
-              then (i.quantity * i.unit_price - i.discount)
-                / sum(i.quantity * i.unit_price - i.discount) over w
-            else i.quantity::numeric / nullif(sum(i.quantity) over w, 0)
-          end)
-    end) as share
-  from order_items i
-  join orders o on o.id = i.order_id
-  window w as (partition by i.order_id)`;
+    order_id, variant_id, quantity, status, created_at, exchange_of_id, counts,
+    case when not counts then 0
+      when sum(value) filter (where counts) over w > 0
+        then amount * value / sum(value) filter (where counts) over w
+      else amount * quantity::numeric / nullif(sum(quantity) filter (where counts) over w, 0)
+    end as share
+  from line
+  window w as (partition by root)`;
 
 // The delivery company's side of an order.
 //
