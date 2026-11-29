@@ -8,7 +8,7 @@ export const metadata: Metadata = {
   // For a phone's home screen (the laptop takes no notice of these).
   applicationName: "Fashinto",
   appleWebApp: { capable: true, title: "Fashinto", statusBarStyle: "default" },
-  icons: { apple: "/icons/apple-touch-icon.png" },
+  icons: { apple: "/icons/apple-touch-icon-v2.png" },
   formatDetection: { telephone: false },
 };
 
