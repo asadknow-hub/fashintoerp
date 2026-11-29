@@ -275,7 +275,9 @@ export function StockGrid({
                         <td
                           key={v.id}
                           title={
-                            v.stock <= 0
+                            v.stock < 0
+                              ? `Out of stock, and ${-v.stock} more ${-v.stock === 1 ? "is" : "are"} sold on orders waiting for it`
+                              : v.stock <= 0
                               ? "Out of stock"
                               : v.stock <= v.lowStockAt
                                 ? "Running low"

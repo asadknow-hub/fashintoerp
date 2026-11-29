@@ -90,9 +90,9 @@ export default async function ReportsPage({ searchParams }: PageProps<"/reports"
       .where(counted),
     db
       .select({
-        units: sql<number>`coalesce(sum(${variants.stock}), 0)::int`,
-        cost: sql<string>`coalesce(sum(${variants.stock} * ${variants.cost}), 0)`,
-        selling: sql<string>`coalesce(sum(${variants.stock} * ${variants.price}), 0)`,
+        units: sql<number>`coalesce(sum(greatest(${variants.stock}, 0)), 0)::int`,
+        cost: sql<string>`coalesce(sum(greatest(${variants.stock}, 0) * ${variants.cost}), 0)`,
+        selling: sql<string>`coalesce(sum(greatest(${variants.stock}, 0) * ${variants.price}), 0)`,
       })
       .from(variants)
       .innerJoin(products, eq(products.id, variants.productId))

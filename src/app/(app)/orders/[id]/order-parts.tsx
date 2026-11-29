@@ -687,7 +687,8 @@ export function ItemsEditor({
       short: taken > variant.stock + held(variant.id),
     };
   });
-  const allReady = priced.length > 0 && priced.every((line) => line.ready && !line.short);
+  // Pieces that are not in stock are said, and can still be saved.
+  const allReady = priced.length > 0 && priced.every((line) => line.ready);
   const itemsTotal = priced.reduce((sum, line) => sum + line.total, 0);
   const money = (value: number) => `${currency} ${value.toFixed(2)}`;
   const what = (v: { size: string | null; color: string | null }) =>
@@ -760,7 +761,7 @@ export function ItemsEditor({
                     <option value="">Size and color…</option>
                     {product?.variants.map((option) => (
                       <option key={option.id} value={option.id}>
-                        {what(option)} — {option.stock + held(option.id)} available
+                        {what(option)} — {Math.max(0, option.stock + held(option.id))} available
                       </option>
                     ))}
                   </select>
@@ -769,7 +770,7 @@ export function ItemsEditor({
                     inputMode="numeric"
                     value={row.quantity}
                     onChange={(event) => change(row.key, { quantity: event.target.value })}
-                    className={"input text-center tabular-nums " + (short ? "border-rose-500" : "")}
+                    className={"input text-center tabular-nums " + (short ? "border-amber-500" : "")}
                   />
                   <input
                     aria-label="Unit price"
@@ -791,8 +792,9 @@ export function ItemsEditor({
                     <Trash2 className="size-4" />
                   </button>
                   {short && variant && (
-                    <p className="text-xs font-semibold text-rose-700 sm:col-span-6">
-                      Only {variant.stock + held(variant.id)} of this are available.
+                    <p data-edit-short className="text-xs font-semibold text-amber-800 sm:col-span-6">
+                      Only {Math.max(0, variant.stock + held(variant.id))} of this are in stock. It
+                      can still be saved: the order will show as waiting for stock.
                     </p>
                   )}
                 </div>

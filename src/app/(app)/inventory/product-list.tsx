@@ -46,8 +46,8 @@ export async function ProductList({
       name: products.name,
       category: products.category,
       createdAt: products.createdAt,
-      stock: sql<number>`coalesce(sum(${variants.stock}), 0)::int`.as("stock"),
-      value: sql<string>`coalesce(sum(${variants.stock} * ${variants.cost}), 0)`.as("value"),
+      stock: sql<number>`coalesce(sum(greatest(${variants.stock}, 0)), 0)::int`.as("stock"),
+      value: sql<string>`coalesce(sum(greatest(${variants.stock}, 0) * ${variants.cost}), 0)`.as("value"),
       colors: sql<number>`count(distinct ${variants.color})::int`.as("colors"),
       sizes: sql<number>`count(distinct ${variants.size})::int`.as("sizes"),
       // The small version of the "Main photo" if there is one, otherwise the
@@ -129,7 +129,7 @@ export async function ProductList({
         ? formatMoney(row.minPrice, currency)
         : `From ${formatMoney(row.minPrice, currency)}`;
   const status = (row: (typeof rows)[number]) =>
-    row.stock === 0 ? (
+    row.stock <= 0 ? (
       <Badge tone="red">Out</Badge>
     ) : row.low ? (
       <Badge tone="amber">Low</Badge>

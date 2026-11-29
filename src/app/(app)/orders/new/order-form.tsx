@@ -555,7 +555,7 @@ function ProductPicker({
             <li className="px-3 py-2 text-sm text-stone-500">No product matches.</li>
           )}
           {matches.map((product, index) => {
-            const stock = product.variants.reduce((sum, v) => sum + v.stock, 0);
+            const stock = product.variants.reduce((sum, v) => sum + Math.max(0, v.stock), 0);
             return (
               <li
                 key={product.id}
@@ -965,6 +965,17 @@ function Editor({
     rows
       .filter((other) => other.key !== self.key && variantOf(other)?.id === variant.id)
       .reduce((sum, other) => sum + (quantityOf(other) ?? 0), 0);
+  // The same for a line's own item, counting only the lines above it: when
+  // two lines want the same last pieces, it is the lower one that is short
+  // (and the pieces that are missing are counted once).
+  const freeBefore = (variant: OrderVariant, self: Row) => {
+    let free = variant.stock;
+    for (const other of rows) {
+      if (other.key === self.key) break;
+      if (variantOf(other)?.id === variant.id) free -= quantityOf(other) ?? 0;
+    }
+    return free;
+  };
 
   const update = (key: number, change: Partial<Row>) =>
     setRows((current) =>
@@ -1006,7 +1017,7 @@ function Editor({
     const product = productOf(row);
     const variant = variantOf(row);
     const quantity = quantityOf(row);
-    const free = variant ? freeFor(variant, row) : 0;
+    const free = variant ? freeBefore(variant, row) : 0;
     const usual = variant ? variant.price : null;
     const priceText = row.priceTyped ? row.unitPrice : usual !== null ? usual.toFixed(2) : "";
     const price = Number(priceText);
@@ -1014,18 +1025,18 @@ function Editor({
       ? null
       : !variant
         ? "choose"
-        : free <= 0
-          ? "out"
-          : quantity === null
-            ? "quantity"
-            : quantity > free
-              ? "short"
-              : !priceText.trim() || !Number.isFinite(price) || price < 0
-                ? "price"
-                : null;
+        : quantity === null
+          ? "quantity"
+          : !priceText.trim() || !Number.isFinite(price) || price < 0
+            ? "price"
+            : null;
+    // How many of this line's pieces are not in stock. The order can still
+    // be taken: it is only said, clearly, here and on the order afterwards.
+    const lack =
+      variant && quantity !== null ? Math.max(0, quantity - Math.max(0, free)) : 0;
     // Other sizes and colors of the same product that can be sold right now.
     const others =
-      product && variant && (problem === "out" || problem === "short")
+      product && variant && lack > 0
         ? product.variants
             .filter((v) => v.id !== variant.id && freeFor(v, row) > 0)
             .sort(
@@ -1050,6 +1061,7 @@ function Editor({
       priceText,
       usual,
       problem,
+      lack,
       others,
       discount,
       lineTotal: Math.round((full - discount) * 100) / 100,
@@ -1058,6 +1070,8 @@ function Editor({
   });
 
   const ready = lines.filter((line) => line.variant && !line.problem);
+  // Pieces on this order that are not in stock.
+  const lacking = ready.reduce((sum, line) => sum + line.lack, 0);
 
   // What is in the order, written out: "Linen Shirt - 1 XL Black, 2 M White".
   // Products in the order they were added; the same piece on two lines is
@@ -1685,14 +1699,16 @@ function Editor({
             <div className="mt-2 space-y-2">
               {lines.map((line, index) => {
                 const { row, product, variant, quantity, free, price, priceText, usual } = line;
-                const { problem, others, discount, lineTotal, offerPieces } = line;
-                const red = problem === "out" || problem === "short";
+                const { problem, lack, others, discount, lineTotal, offerPieces } = line;
+                // Not (all) in stock: said in amber, and the order can go ahead.
+                const warn = lack > 0;
                 return (
                   <div
                     key={row.key}
                     data-line
                     data-problem={problem ?? undefined}
-                    className={"rounded-lg " + (red ? "bg-rose-50 p-2 ring-1 ring-rose-200" : "")}
+                    data-lack={warn ? lack : undefined}
+                    className={"rounded-lg " + (warn ? "bg-amber-50 p-2 ring-1 ring-amber-300" : "")}
                   >
                     <div className={columns}>
                       <span className="text-center text-sm font-semibold max-md:hidden">
@@ -1865,28 +1881,49 @@ function Editor({
                         Choose the color and size.
                       </p>
                     )}
-                    {variant && problem === "out" && (
-                      <p role="alert" className="mt-2 text-sm font-semibold text-rose-800 md:pl-10">
-                        Out of stock — can&apos;t be ordered.
-                        <span className="font-normal">
-                          {" "}
-                          {product!.name} · {variantLabel(variant)} has none left.
+                    {variant && warn && free <= 0 && (
+                      <p
+                        role="alert"
+                        data-no-stock-line
+                        className="mt-2 flex items-start gap-1.5 text-sm font-semibold text-amber-900 md:pl-10"
+                      >
+                        <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+                        <span>
+                          Not in stock.
+                          <span className="font-normal">
+                            {" "}
+                            {product!.name} · {variantLabel(variant)} has none left. You can still
+                            create the order: it will show as waiting for stock.
+                          </span>
                         </span>
                       </p>
                     )}
-                    {variant && problem === "short" && (
-                      <p role="alert" className="mt-2 text-sm font-semibold text-rose-800 md:pl-10">
-                        Only {free} left — can&apos;t order {quantity}.{" "}
-                        <button
-                          type="button"
-                          onClick={() => update(row.key, { quantity: String(free) })}
-                          className="cursor-pointer font-semibold underline"
-                        >
-                          Order {free} instead
-                        </button>
+                    {variant && warn && free > 0 && (
+                      <p
+                        role="alert"
+                        data-no-stock-line
+                        className="mt-2 flex items-start gap-1.5 text-sm font-semibold text-amber-900 md:pl-10"
+                      >
+                        <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+                        <span>
+                          Only {free} in stock: {lack} of these {quantity}{" "}
+                          {lack === 1 ? "is" : "are"} not there.
+                          <span className="font-normal">
+                            {" "}
+                            You can still create the order, or{" "}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => update(row.key, { quantity: String(free) })}
+                            className="cursor-pointer font-semibold underline"
+                          >
+                            order {free} instead
+                          </button>
+                          .
+                        </span>
                       </p>
                     )}
-                    {red && (
+                    {warn && (
                       <div className="mt-1.5 flex flex-wrap items-center gap-1 text-xs text-stone-700 md:pl-10">
                         {others.length ? (
                           <>
@@ -1905,7 +1942,7 @@ function Editor({
                             ))}
                           </>
                         ) : (
-                          problem === "out" && "Nothing else of this product is in stock either."
+                          free <= 0 && "Nothing else of this product is in stock either."
                         )}
                       </div>
                     )}
@@ -1918,8 +1955,14 @@ function Editor({
                       <p className="mt-1.5 text-xs text-rose-700 md:pl-10">Enter a price.</p>
                     )}
                     {variant && !problem && (
-                      <p className="mt-1 text-xs text-emerald-700 md:pl-10">
-                        In stock: {free} · {free - quantity!} left after this order
+                      <p
+                        className={
+                          "mt-1 text-xs md:pl-10 " + (warn ? "text-amber-800" : "text-emerald-700")
+                        }
+                      >
+                        {warn
+                          ? `In stock: ${Math.max(0, free)} · ${lack} short after this order`
+                          : `In stock: ${free} · ${free - quantity!} left after this order`}
                         <span className="text-stone-400"> · {variant.sku}</span>
                         {discount > 0 && (
                           <span data-tier className="font-semibold text-brand">
@@ -2084,6 +2127,18 @@ function Editor({
           {state?.error && (
             <p role="alert" className="mt-2 max-w-64 text-sm font-semibold text-rose-700">
               {state.error}
+            </p>
+          )}
+          {lacking > 0 && (
+            <p
+              data-no-stock
+              className="mt-2 flex max-w-64 items-start gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-900"
+            >
+              <TriangleAlert className="mt-px size-3.5 shrink-0" />
+              <span>
+                {lacking} {lacking === 1 ? "piece is" : "pieces are"} not in stock. The order will
+                still be created and will show as waiting for stock.
+              </span>
             </p>
           )}
           {hold && (

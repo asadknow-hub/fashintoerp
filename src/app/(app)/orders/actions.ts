@@ -31,7 +31,7 @@ import {
 } from "@/lib/format";
 import { nextRefNumber } from "@/lib/order-ref";
 import { getPrefs } from "@/lib/settings";
-import { changeStock, StockError } from "@/lib/stock";
+import { changeStock, piecesShort, StockError } from "@/lib/stock";
 import type { Tx } from "@/db";
 
 // A pop-up was saved after someone else had changed the order under it.
@@ -228,6 +228,8 @@ export async function createOrder(
   const where = { country, city, area, address: street };
 
   let orderId: string;
+  // Pieces the order was taken for although they were not in stock.
+  const notInStock: string[] = [];
   try {
     orderId = await db.transaction(async (tx) => {
       await refuseUsedRef(tx, shipperRef);
@@ -300,16 +302,9 @@ export async function createOrder(
         if (item.archived) {
           throw new StockError(`${item.name} is no longer on sale. Take it off the order.`);
         }
-        const quantity = wanted.get(item.id)!;
-        if (quantity > item.stock) {
-          const what = `${item.name} · ${variantLabel(item)}`;
-          throw new StockError(
-            item.stock <= 0
-              ? `${what} is out of stock and can't be ordered. Someone may have just sold the last one.`
-              : `Only ${item.stock} left of ${what}, so ${quantity} can't be ordered.`,
-          );
-        }
       }
+      // An order can be taken for pieces that are not in stock: the stock
+      // number then goes below zero by what is owed, and the order says so.
 
       // Reuse the customer if we already know this phone number.
       const [existing] = phone
@@ -373,14 +368,20 @@ export async function createOrder(
         })),
       );
       for (const line of lines) {
-        await changeStock(tx, {
+        const after = await changeStock(tx, {
           variantId: line.variantId,
           change: -line.quantity,
           reason: "sale",
           note: `Order ${orderName(shipperRef, order.number)}`,
           orderId: order.id,
           userId: user.id,
+          short: true,
         });
+        const missing = piecesShort(line.quantity, after);
+        if (missing > 0) {
+          const item = found.find((one) => one.id === line.variantId)!;
+          notInStock.push(`${missing} × ${item.name} · ${variantLabel(item)}`);
+        }
       }
 
       // Words typed as the order's description are its first note.
@@ -418,7 +419,8 @@ export async function createOrder(
     subject: `Order ${shipperRef}`,
     summary:
       `Created the order for ${name}: ${pieces} ${pieces === 1 ? "piece" : "pieces"}, COD ${formatMoney(codAmount)}` +
-      (exchangeOf ? " (an exchange)" : ""),
+      (exchangeOf ? " (an exchange)" : "") +
+      (notInStock.length ? `. Not in stock when it was taken: ${notInStock.join(", ")}` : ""),
     orderId,
   });
   // The screen clears its saved draft, then opens the new order.
@@ -1781,12 +1783,8 @@ export async function editOrderItems(
       const name = orderName(order.ref, order.number);
       for (const item of found) {
         const more = (wants.get(item.id) ?? 0) - (had.get(item.id) ?? 0);
-        if (more > item.stock) {
-          throw new StockError(
-            `Only ${item.stock} more of ${item.name} · ${variantLabel(item)} in stock, so ${more} more can't be added.`,
-          );
-        }
         // Counted as part of the sale either way, so "units sold" stays right.
+        // Pieces added may be more than there are: the order is then short.
         await changeStock(tx, {
           variantId: item.id,
           change: -more,
@@ -1794,6 +1792,7 @@ export async function editOrderItems(
           note: `Order ${name} edited`,
           orderId,
           userId: user.id,
+          short: true,
         });
       }
 

@@ -38,7 +38,7 @@ export default async function SearchPage({ searchParams }: PageProps<"/search">)
             sku: products.sku,
             category: products.category,
             archived: products.archived,
-            stock: sql<number>`(select coalesce(sum(${variants.stock}), 0)::int from ${variants} where ${variants.productId} = ${products.id})`,
+            stock: sql<number>`(select coalesce(sum(greatest(${variants.stock}, 0)), 0)::int from ${variants} where ${variants.productId} = ${products.id})`,
             photo: sql<string | null>`(
               select coalesce(${productMedia.thumbUrl}, ${productMedia.url}) from ${productMedia}
               where ${productMedia.productId} = ${products.id}

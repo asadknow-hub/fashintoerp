@@ -197,6 +197,13 @@
       "when": 1795904407593,
       "tag": "0027_receipt_line_link",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1795944992800,
+      "tag": "0028_stock_may_be_short",
+      "breakpoints": true
     }
   ]
 }

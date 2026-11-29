@@ -131,7 +131,6 @@ export const variants = pgTable(
   },
   (t) => [
     index("variants_product_idx").on(t.productId),
-    check("variants_stock_not_negative", sql`${t.stock} >= 0`),
   ],
 ).enableRLS();
 

@@ -1025,17 +1025,15 @@ export async function applyCount(countId: string): Promise<ActionState> {
         // sold or received since the count stays counted.
         const change = line.counted - line.expected;
         if (change === 0) continue;
-        if (line.stock + change < 0) {
-          throw new StockError(
-            "Too much of this product was sold since the count was taken. Count again and use the new count.",
-          );
-        }
+        // Stock may already be below zero (orders taken for pieces that are
+        // not there), so a count that found fewer may take it further below.
         await changeStock(tx, {
           variantId: line.variantId,
           change,
           reason: "adjustment",
           note: "Stock corrected from a fresh count",
           userId: user.id,
+          short: true,
         });
         total++;
       }

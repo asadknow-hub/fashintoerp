@@ -45,7 +45,7 @@ export default async function DashboardPage() {
       .from(orders)
       .where(inArray(orders.status, ["new", "confirmed", "packed"])),
     db
-      .select({ units: sql<number>`coalesce(sum(${variants.stock}), 0)::int` })
+      .select({ units: sql<number>`coalesce(sum(greatest(${variants.stock}, 0)), 0)::int` })
       .from(variants)
       .innerJoin(products, eq(products.id, variants.productId))
       .where(eq(products.archived, false)),
@@ -242,7 +242,9 @@ export default async function DashboardPage() {
                   <span className="font-medium">{item.name}</span>
                   <span className="text-stone-500"> · {variantLabel(item)}</span>
                 </span>
-                <Badge tone={stockTone(item.stock, item.lowStockAt)}>{item.stock} left</Badge>
+                <Badge tone={stockTone(item.stock, item.lowStockAt)}>
+                  {item.stock < 0 ? `${-item.stock} owed to orders` : `${item.stock} left`}
+                </Badge>
               </Link>
             ))}
           </div>

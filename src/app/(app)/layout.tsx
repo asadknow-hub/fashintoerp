@@ -1,5 +1,5 @@
 import { and, eq, inArray, lte, sql } from "drizzle-orm";
-import { Bell, Box, ChevronDown, Settings, Truck, TriangleAlert, UserCog } from "lucide-react";
+import { Bell, Box, ChevronDown, PackageX, Settings, Truck, TriangleAlert, UserCog } from "lucide-react";
 import { IntentLink as Link } from "@/components/intent-link";
 import { Suspense } from "react";
 import { SignOut } from "@/components/sign-out";
@@ -13,6 +13,7 @@ import { db } from "@/db";
 import { orders, products, variants } from "@/db/schema";
 import { requireUser } from "@/lib/auth";
 import { getSettings } from "@/lib/settings";
+import { waitingForStock } from "@/lib/shelf";
 
 export default function AppLayout({ children }: LayoutProps<"/">) {
   return (
@@ -77,7 +78,7 @@ async function BusinessName() {
 // The bell: things that need someone's attention right now.
 async function Alerts() {
   await requireUser();
-  const [[stock], [shipping]] = await Promise.all([
+  const [[stock], [shipping], short] = await Promise.all([
     db
       .select({ low: sql<number>`count(*)::int` })
       .from(variants)
@@ -87,6 +88,8 @@ async function Alerts() {
       .select({ waiting: sql<number>`count(*)::int` })
       .from(orders)
       .where(inArray(orders.status, ["new", "confirmed", "packed"])),
+    // Orders taken for pieces that are not in stock.
+    waitingForStock(),
   ]);
   const items = [
     {
@@ -94,6 +97,12 @@ async function Alerts() {
       href: "/orders?status=open",
       icon: Truck,
       text: shipping.waiting === 1 ? "order to send out" : "orders to send out",
+    },
+    {
+      count: short.size,
+      href: "/orders?status=open",
+      icon: PackageX,
+      text: short.size === 1 ? "order waiting for stock" : "orders waiting for stock",
     },
     {
       count: stock.low,
@@ -124,7 +133,7 @@ async function Alerts() {
       )}
       {items.map((item) => (
         <Link
-          key={item.href}
+          key={item.text}
           href={item.href}
           className="flex items-center gap-2.5 px-3 py-2.5 text-sm hover:bg-stone-50"
         >

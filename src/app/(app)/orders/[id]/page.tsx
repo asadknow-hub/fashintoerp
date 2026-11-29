@@ -9,6 +9,7 @@ import {
   Package,
   ReceiptText,
   Repeat,
+  TriangleAlert,
   Undo2,
   UserRound,
   Wallet,
@@ -16,7 +17,7 @@ import {
 import { IntentLink as Link } from "@/components/intent-link";
 import { notFound } from "next/navigation";
 import { ActionForm } from "@/components/action-form";
-import { ExchangeInfo, OrderBadge } from "@/components/ui";
+import { Badge, ExchangeInfo, OrderBadge } from "@/components/ui";
 import { db } from "@/db";
 import {
   auditLog,
@@ -33,6 +34,7 @@ import { requireUser } from "@/lib/auth";
 import { colorDot } from "@/lib/colors";
 import { formatDateTime, formatMoney, isUuid, orderName } from "@/lib/format";
 import { getPrefs } from "@/lib/settings";
+import { waitingForStock } from "@/lib/shelf";
 import { addOrderNote } from "../actions";
 import { BackToOrders } from "../list-place";
 import type { OrderCard } from "../order-actions";
@@ -191,6 +193,12 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
   const swappedWith = liveSwaps.at(0);
   // On an exchange: the pieces of the first order, which come back.
   const oldItems = replaces ? await itemsOf(replaces.id) : [];
+
+  // Pieces of this order that are not in stock (it was taken anyway).
+  const waiting = (await waitingForStock()).get(order.id) ?? [];
+  const missingOf = (itemId: string) =>
+    waiting.find((one) => one.itemId === itemId)?.missing ?? 0;
+  const missing = waiting.reduce((sum, one) => sum + one.missing, 0);
 
   const name = orderName(order.trackingNumber, order.number);
   const money = (value: string | number | null) => formatMoney(value, currency);
@@ -429,6 +437,11 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                 exchanged={swappedWith !== undefined}
               />
               {replaces && <ExchangeInfo of={orderName(replaces.ref, replaces.number)} />}
+              {missing > 0 && (
+                <span className="ml-2" data-waiting-stock>
+                  <Badge tone="amber">Waiting for stock</Badge>
+                </span>
+              )}
             </span>
           </h1>
           <p className="flex items-center text-sm text-stone-500">
@@ -598,6 +611,23 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                 />
               )}
             </header>
+            {missing > 0 && (
+              <p
+                role="alert"
+                data-not-in-stock
+                className="mx-4 mb-3 flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900"
+              >
+                <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+                <span>
+                  <b>
+                    {missing} {missing === 1 ? "piece of this order is" : "pieces of this order are"}{" "}
+                    not in stock.
+                  </b>{" "}
+                  The order was taken anyway. Send it out once the stock has come in and is added
+                  to the product.
+                </span>
+              </p>
+            )}
             <div className="overflow-x-auto px-4 pb-4">
               <table className="w-full min-w-[34rem] text-sm tabular-nums">
                 <thead>
@@ -629,6 +659,16 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                               {item.name}
                             </Link>
                             <span className="block text-xs text-stone-500">{item.sku}</span>
+                            {missingOf(item.id) > 0 && (
+                              <span
+                                data-item-missing
+                                className="mt-0.5 inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-900"
+                              >
+                                {missingOf(item.id) === item.quantity
+                                  ? "Not in stock"
+                                  : `${missingOf(item.id)} of ${item.quantity} not in stock`}
+                              </span>
+                            )}
                           </span>
                         </span>
                       </td>

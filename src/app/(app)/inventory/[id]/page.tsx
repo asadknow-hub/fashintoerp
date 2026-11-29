@@ -209,11 +209,14 @@ export default async function ProductPage({ params }: PageProps<"/inventory/[id]
   const paidUnits = priced.reduce((sum, purchase) => sum + purchase.units, 0);
   // What one piece cost on average: from the purchase batches when they have
   // amounts, otherwise from the cost typed on each size and color.
-  const shelfCost = items.reduce((sum, v) => sum + v.stock * Number(v.cost), 0);
+  // Only pieces that are there are worth something: a size that is owed to
+  // orders (its stock is below zero) counts as none.
+  const onShelf = items.reduce((sum, v) => sum + Math.max(0, v.stock), 0);
+  const shelfCost = items.reduce((sum, v) => sum + Math.max(0, v.stock) * Number(v.cost), 0);
   const averageCost = paidUnits
     ? paidTotal / paidUnits
-    : available
-      ? shelfCost / available
+    : onShelf
+      ? shelfCost / onShelf
       : Number(items[0]?.cost ?? 0);
   // The same sum Reports and the stock list use: each piece at its cost.
   const inventoryValue = shelfCost;

@@ -33,6 +33,7 @@ import {
 } from "@/lib/format";
 import { cityCode } from "@/lib/locations";
 import { getPrefs } from "@/lib/settings";
+import { waitingForStock } from "@/lib/shelf";
 import { RememberList } from "./list-place";
 import { OrderActions, type OrderCard } from "./order-actions";
 import { OrderBoard } from "./order-board";
@@ -288,6 +289,10 @@ export default async function OrdersPage({
         )
         .orderBy(asc(products.name), asc(variants.createdAt))
     : [];
+  // Orders taken for pieces that are not in stock, still to be sent out.
+  const waiting = rows.some((row) => ["new", "confirmed", "packed"].includes(row.status))
+    ? await waitingForStock()
+    : new Map<string, { missing: number }[]>();
   const contents = new Map<string, { pieces: number; products: Map<string, string[]> }>();
   for (const line of lines) {
     const entry = contents.get(line.orderId) ?? { pieces: 0, products: new Map() };
@@ -565,6 +570,15 @@ export default async function OrdersPage({
                         <OrderBadge status={row.status} exchanged={row.exchangedWith !== null} />
                         {row.exchangeOf && <ExchangeInfo of={row.exchangeOf} />}
                       </span>
+                      {waiting.has(row.id) && (
+                        <span
+                          data-waiting-stock
+                          title="Some of its pieces are not in stock yet"
+                          className="mt-1 inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-900"
+                        >
+                          Waiting for stock
+                        </span>
+                      )}
                     </td>
                     <td className={cell}>
                       <span className="block whitespace-nowrap">
