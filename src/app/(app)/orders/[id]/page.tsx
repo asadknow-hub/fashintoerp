@@ -277,6 +277,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
     cod: prepaid ? "Paid" : money(cod),
     paid,
     exchangeOf: replaces ? orderName(replaces.ref, replaces.number) : null,
+    missing,
     company: company?.name ?? null,
     companyId: order.deliveryCompanyId,
     portalAt: when(order.portalAt),
@@ -601,6 +602,15 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                   currency={currency}
                   cod={cod}
                   products={catalog}
+                  missing={Object.fromEntries(
+                    [...new Set(waiting.map((one) => one.variantId))].map((variantId) => [
+                      variantId,
+                      waiting
+                        .filter((one) => one.variantId === variantId)
+                        .reduce((sum, one) => sum + one.missing, 0),
+                    ]),
+                  )}
+                  sentOut={order.dispatchedAt !== null}
                   lines={items.map((item) => ({
                     variantId: item.variantId,
                     quantity: item.quantity,

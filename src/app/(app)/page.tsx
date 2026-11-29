@@ -243,7 +243,7 @@ export default async function DashboardPage() {
                   <span className="text-stone-500"> · {variantLabel(item)}</span>
                 </span>
                 <Badge tone={stockTone(item.stock, item.lowStockAt)}>
-                  {item.stock < 0 ? `${-item.stock} owed to orders` : `${item.stock} left`}
+                  {item.stock < 0 ? `${-item.stock} sold beyond stock` : `${item.stock} left`}
                 </Badge>
               </Link>
             ))}

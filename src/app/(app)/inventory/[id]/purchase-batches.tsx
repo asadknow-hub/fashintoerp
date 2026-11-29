@@ -393,6 +393,10 @@ function BatchModal({
                             );
                           }
                           const after = v.stock + now(v) - was(v);
+                          // Red only when this change would be refused: it
+                          // takes pieces out and leaves fewer than none. (A
+                          // size that is owed to orders is below zero already.)
+                          const refused = after < 0 && after < v.stock;
                           return (
                             <td key={v.id} className="px-1 py-1 text-center">
                               <input
@@ -405,13 +409,13 @@ function BatchModal({
                                 }
                                 className={
                                   "input mx-auto w-16 px-1 py-1 text-center " +
-                                  (after < 0 ? "border-rose-500 text-rose-700" : "")
+                                  (refused ? "border-rose-500 text-rose-700" : "")
                                 }
                               />
                               <span
                                 className={
                                   "mt-0.5 block text-[11px] " +
-                                  (after < 0 ? "font-semibold text-rose-700" : "text-stone-400")
+                                  (refused ? "font-semibold text-rose-700" : "text-stone-400")
                                 }
                               >
                                 {after === v.stock ? `stock ${v.stock}` : `stock ${v.stock} → ${after}`}

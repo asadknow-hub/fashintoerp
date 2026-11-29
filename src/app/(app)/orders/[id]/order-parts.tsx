@@ -609,12 +609,19 @@ export function ItemsEditor({
   cod,
   products,
   lines,
+  missing,
+  sentOut,
 }: {
   orderId: string;
   name: string;
   currency: string;
   cod: number;
   products: EditorProduct[];
+  // Per size and color: how many of the pieces this order holds are not on
+  // the shelf (the order was taken for more than there were).
+  missing: Record<string, number>;
+  // Already sent out: it can no longer be "waiting for stock".
+  sentOut: boolean;
   // What the order holds now. A price that is the product's own is passed
   // as null, so it keeps following the product's multi-piece prices.
   lines: { variantId: string; quantity: number; unitPrice: number | null }[];
@@ -644,6 +651,12 @@ export function ItemsEditor({
   // What this order already holds of an item counts as available to it.
   const held = (variantId: string) =>
     lines.filter((line) => line.variantId === variantId).reduce((sum, line) => sum + line.quantity, 0);
+  // What this order can have of an item without being short: the pieces it
+  // holds that are really there, plus whatever is free on the shelf. (The
+  // shelf goes to the oldest orders first, so stock below zero is not
+  // necessarily this order's shortage.)
+  const available = (variant: { id: string; stock: number }) =>
+    Math.max(0, variant.stock) + held(variant.id) - (missing[variant.id] ?? 0);
 
   // Multi-piece prices, worked out the same way as on Create Order: for each
   // product, the pieces on lines that use the product's own price are counted
@@ -684,7 +697,7 @@ export function ItemsEditor({
       unit,
       discount: Math.max(0, Math.round((quantity * unit - total) * 100) / 100),
       total,
-      short: taken > variant.stock + held(variant.id),
+      short: taken > available(variant),
     };
   });
   // Pieces that are not in stock are said, and can still be saved.
@@ -761,7 +774,7 @@ export function ItemsEditor({
                     <option value="">Size and color…</option>
                     {product?.variants.map((option) => (
                       <option key={option.id} value={option.id}>
-                        {what(option)} — {Math.max(0, option.stock + held(option.id))} available
+                        {what(option)} — {available(option)} available
                       </option>
                     ))}
                   </select>
@@ -793,8 +806,9 @@ export function ItemsEditor({
                   </button>
                   {short && variant && (
                     <p data-edit-short className="text-xs font-semibold text-amber-800 sm:col-span-6">
-                      Only {Math.max(0, variant.stock + held(variant.id))} of this are in stock. It
-                      can still be saved: the order will show as waiting for stock.
+                      Only {available(variant)} of this {available(variant) === 1 ? "is" : "are"} in
+                      stock. It can still be saved
+                      {sentOut ? "." : ": the order will show as waiting for stock."}
                     </p>
                   )}
                 </div>

@@ -100,7 +100,7 @@ async function Alerts() {
     },
     {
       count: short.size,
-      href: "/orders?status=open",
+      href: "/orders?status=nostock",
       icon: PackageX,
       text: short.size === 1 ? "order waiting for stock" : "orders waiting for stock",
     },

@@ -130,7 +130,9 @@ export default async function ProductPage({ params }: PageProps<"/inventory/[id]
         countId: stockCountLines.countId,
         variantId: stockCountLines.variantId,
         counted: stockCountLines.counted,
-        system: stockCountLines.systemStock,
+        // Shown never below zero: a size the system had below zero with
+        // nothing waiting to go out should simply have been empty.
+        system: sql<number>`greatest(${stockCountLines.systemStock}, 0)::int`,
       })
       .from(stockCountLines)
       .innerJoin(stockCounts, eq(stockCounts.id, stockCountLines.countId))

@@ -137,8 +137,16 @@ export function StockGrid({
   // What a count is compared with: what the shelf should hold. That is the
   // stock plus the pieces waiting to be sent out (kept as first counted
   // while editing).
+  //
+  // A size whose stock is below zero with nothing waiting to go out (more
+  // of it was sent out than the system had) should simply be empty: it is
+  // shown and compared as zero. Using the count as stock still puts its
+  // number right.
   const baseline = (v: GridVariant) =>
-    editing?.lines.find((line) => line.variantId === v.id)?.system ?? v.stock + v.held;
+    Math.max(
+      0,
+      editing?.lines.find((line) => line.variantId === v.id)?.system ?? v.stock + v.held,
+    );
 
   // What the stock will be once saved. A count never changes it.
   const after = (v: GridVariant) => {
@@ -276,7 +284,7 @@ export function StockGrid({
                           key={v.id}
                           title={
                             v.stock < 0
-                              ? `Out of stock, and ${-v.stock} more ${-v.stock === 1 ? "is" : "are"} sold on orders waiting for it`
+                              ? `Out of stock: ${-v.stock} more ${-v.stock === 1 ? "was" : "were"} sold on orders than there ${-v.stock === 1 ? "was" : "were"}`
                               : v.stock <= 0
                               ? "Out of stock"
                               : v.stock <= v.lowStockAt
@@ -309,7 +317,7 @@ export function StockGrid({
                           }
                           className={
                             "input mx-auto w-16 px-1 py-1 text-center " +
-                            (next < 0 ? "border-rose-500 text-rose-700" : "")
+                            (next < 0 && next < v.stock ? "border-rose-500 text-rose-700" : "")
                           }
                         />
                         {mode === "count" ? (
@@ -546,7 +554,7 @@ export function StockGrid({
                     <p className="text-xs text-stone-600 tabular-nums">
                       Counted <b>{sumOf((line) => line.counted)}</b> · the
                       shelf should have held{" "}
-                      <b>{sumOf((line) => line.system)}</b> ({then})
+                      <b>{sumOf((line) => Math.max(0, line.system))}</b> ({then})
                     </p>
 
                     {open && (
@@ -601,7 +609,7 @@ export function StockGrid({
                                         <>
                                           <b>{line.counted}</b>{" "}
                                           <span className="text-stone-500">
-                                            ({line.system})
+                                            ({Math.max(0, line.system)})
                                           </span>
                                         </>
                                       ) : (

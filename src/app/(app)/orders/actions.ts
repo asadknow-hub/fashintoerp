@@ -1542,25 +1542,24 @@ export async function correctJourney(
       const open = target !== "cancelled" && target !== "returned";
       let takenOut = 0;
       let putBack = 0;
+      // Of the pieces taken out again, how many were not in stock.
+      let notThere = 0;
       if (open && (wasClosed || target !== "delivered")) {
         // The pieces are out with the order again.
         for (const item of items) {
           if (item.backState !== "stock") continue;
-          try {
-            await changeStock(tx, {
-              variantId: item.variantId,
-              change: -item.quantity,
-              reason: "sale",
-              note: `Order ${name}: journey corrected`,
-              orderId,
-              userId: user.id,
-            });
-          } catch (err) {
-            if (!(err instanceof StockError)) throw err;
-            throw new StockError(
-              `Pieces of this order were put back into stock and have been sold since. ${err.message}`,
-            );
-          }
+          // Like a new order, it may be for pieces that are no longer (or
+          // never were) there: the stock then goes below zero by those.
+          const after = await changeStock(tx, {
+            variantId: item.variantId,
+            change: -item.quantity,
+            reason: "sale",
+            note: `Order ${name}: journey corrected`,
+            orderId,
+            userId: user.id,
+            short: true,
+          });
+          notThere += piecesShort(item.quantity, after);
           takenOut += item.quantity;
         }
         await tx
@@ -1573,21 +1572,18 @@ export async function correctJourney(
         // are awaited back like any other parcel on its way home.
         for (const item of items) {
           if (item.backState !== "stock") continue;
-          try {
-            await changeStock(tx, {
-              variantId: item.variantId,
-              change: -item.quantity,
-              reason: "sale",
-              note: `Order ${name}: journey corrected`,
-              orderId,
-              userId: user.id,
-            });
-          } catch (err) {
-            if (!(err instanceof StockError)) throw err;
-            throw new StockError(
-              `Pieces of this order were put back into stock and have been sold since. ${err.message}`,
-            );
-          }
+          // Like a new order, it may be for pieces that are no longer (or
+          // never were) there: the stock then goes below zero by those.
+          const after = await changeStock(tx, {
+            variantId: item.variantId,
+            change: -item.quantity,
+            reason: "sale",
+            note: `Order ${name}: journey corrected`,
+            orderId,
+            userId: user.id,
+            short: true,
+          });
+          notThere += piecesShort(item.quantity, after);
           takenOut += item.quantity;
           await tx
             .update(orderItems)
@@ -1658,7 +1654,8 @@ export async function correctJourney(
         from: order.status,
         pieces:
           takenOut > 0
-            ? `; ${count(takenOut)} taken out of stock again`
+            ? `; ${count(takenOut)} taken out of stock again` +
+              (notThere > 0 ? ` (${notThere} of them not in stock)` : "")
             : putBack > 0
               ? `; ${count(putBack)} put back into stock`
               : "",
@@ -1727,6 +1724,8 @@ export async function editOrderItems(
   if (codTyped === "" || codAmount === null) return { error: "The COD must be a number." };
 
   let log: { subject: string; before: string; after: string; cod: string } | null = null;
+  // Pieces added although they were not in stock.
+  const notThere: string[] = [];
   try {
     await db.transaction(async (tx) => {
       const [order] = await tx
@@ -1785,7 +1784,7 @@ export async function editOrderItems(
         const more = (wants.get(item.id) ?? 0) - (had.get(item.id) ?? 0);
         // Counted as part of the sale either way, so "units sold" stays right.
         // Pieces added may be more than there are: the order is then short.
-        await changeStock(tx, {
+        const after = await changeStock(tx, {
           variantId: item.id,
           change: -more,
           reason: "sale",
@@ -1794,6 +1793,8 @@ export async function editOrderItems(
           userId: user.id,
           short: true,
         });
+        const lacking = more > 0 ? piecesShort(more, after) : 0;
+        if (lacking > 0) notThere.push(`${lacking} × ${item.name} · ${variantLabel(item)}`);
       }
 
       await tx.delete(orderItems).where(eq(orderItems.orderId, orderId));
@@ -1838,9 +1839,10 @@ export async function editOrderItems(
         before: said(had),
         after: said(wants),
         cod:
-          Number(order.codAmount) === Number(codAmount)
+          (Number(order.codAmount) === Number(codAmount)
             ? ""
-            : `; COD ${formatMoney(order.codAmount)} → ${formatMoney(codAmount)}`,
+            : `; COD ${formatMoney(order.codAmount)} → ${formatMoney(codAmount)}`) +
+          (notThere.length ? `. Not in stock when they were added: ${notThere.join(", ")}` : ""),
       };
     });
   } catch (err) {

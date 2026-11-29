@@ -129,6 +129,14 @@ export function OrderBoard({
                     {card.phone && <p className="text-xs text-stone-500">{card.phone}</p>}
                     {card.place && <p className="mt-0.5 text-xs text-stone-600">{card.place}</p>}
                     {card.contents && <p className="mt-1 text-xs">{card.contents}</p>}
+                    {card.missing > 0 && card.dispatchedAt === null && (
+                      <p
+                        data-waiting-stock
+                        className="mt-1 inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-900"
+                      >
+                        Waiting for stock
+                      </p>
+                    )}
                     <div className="mt-2 flex items-center gap-2">
                       <span className="min-w-0 flex-1 truncate text-xs text-stone-500">
                         {card.company ?? ""}

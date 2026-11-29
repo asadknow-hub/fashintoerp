@@ -1,10 +1,11 @@
 "use server";
 
-import { and, eq, inArray, isNotNull, like, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, like, or, sql } from "drizzle-orm";
 import { pagesChanged } from "@/lib/changed";
 import type { ActionState } from "@/components/action-form";
 import { db, type Tx } from "@/db";
 import {
+  orderItems,
   productMedia,
   products,
   stockCountLines,
@@ -651,10 +652,21 @@ async function recost(tx: Tx, productId: string) {
     .from(stockPurchases)
     .where(and(eq(stockPurchases.productId, productId), isNotNull(stockPurchases.totalCost)));
   if (!paid?.units || paid.total === null) return;
-  await tx
-    .update(variants)
-    .set({ cost: (Number(paid.total) / paid.units).toFixed(2) })
-    .where(eq(variants.productId, productId));
+  const cost = (Number(paid.total) / paid.units).toFixed(2);
+  await tx.update(variants).set({ cost }).where(eq(variants.productId, productId));
+  // Pieces sold while the product had no cost yet (an order taken before its
+  // first stock was bought) take this cost, instead of staying "cost unknown".
+  if (Number(cost) > 0) {
+    await tx
+      .update(orderItems)
+      .set({ unitCost: cost })
+      .where(
+        and(
+          isNull(orderItems.unitCost),
+          sql`${orderItems.variantId} in (select id from variants where product_id = ${productId})`,
+        ),
+      );
+  }
 }
 
 // Saves a purchase batch from its pop-up: who it came from, what was paid,
@@ -864,7 +876,11 @@ export async function deletePurchase(purchaseId: string): Promise<ActionState> {
 
 /* ---------- Fresh counts (snapshots) ---------- */
 
-const tally = (lines: { counted: number; system: number }[]) => {
+// A size whose stock is below zero with nothing waiting to go out (more of
+// it was sent out than the system had) should simply be empty: it is read
+// as zero here. Using the count as stock still puts its number right.
+const tally = (all: { counted: number; system: number }[]) => {
+  const lines = all.map((line) => ({ ...line, system: Math.max(0, line.system) }));
   const counted = lines.reduce((sum, line) => sum + line.counted, 0);
   const system = lines.reduce((sum, line) => sum + line.system, 0);
   const missing = lines.reduce((sum, line) => sum + Math.max(0, line.system - line.counted), 0);
@@ -1019,14 +1035,23 @@ export async function applyCount(countId: string): Promise<ActionState> {
         .innerJoin(variants, eq(variants.id, stockCountLines.variantId))
         .where(eq(stockCountLines.countId, countId))
         .for("update", { of: variants });
+      const heldNow = await shelfHeld({ variantIds: lines.map((line) => line.variantId) });
       let total = 0;
       for (const line of lines) {
         // The difference the count found, added to today's stock: what was
         // sold or received since the count stays counted.
         const change = line.counted - line.expected;
         if (change === 0) continue;
-        // Stock may already be below zero (orders taken for pieces that are
-        // not there), so a count that found fewer may take it further below.
+        // Stock may be below zero (orders taken for pieces that are not
+        // there), so a count that found fewer may take it further below.
+        // What it may not do is leave the shelf itself (the stock plus the
+        // pieces waiting to be sent out) below zero: then too much was
+        // sold and sent out since the count.
+        if (change < 0 && line.stock + (heldNow.get(line.variantId) ?? 0) + change < 0) {
+          throw new StockError(
+            "Too much of this product was sold since the count was taken. Count again and use the new count.",
+          );
+        }
         await changeStock(tx, {
           variantId: line.variantId,
           change,

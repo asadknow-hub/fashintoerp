@@ -37,6 +37,8 @@ export type OrderCard = {
   paid: number;
   // For an exchange: the name of the order it replaces.
   exchangeOf: string | null;
+  // Pieces of it that are not in stock (the order was taken anyway).
+  missing: number;
   company: string | null;
   companyId: string | null;
   // When each step was done; null if not yet.
@@ -379,6 +381,16 @@ export function StepsModal({
       >
         <input type="hidden" name="was" value={order.status} />
         <div className="space-y-2.5 p-4 text-sm">
+          {order.missing > 0 && order.dispatchedAt === null && (
+            <p
+              data-steps-no-stock
+              className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900"
+            >
+              {order.missing} {order.missing === 1 ? "piece" : "pieces"} of this order{" "}
+              {order.missing === 1 ? "is" : "are"} not in stock yet. If the stock has come in,
+              add it to the product first, so the numbers stay right.
+            </p>
+          )}
           <div className={row}>
             <input
               id={`portal-${order.id}`}

@@ -53,6 +53,8 @@ const filters: { key: string; label: string; statuses?: Status[] }[] = [
     label: "To send out",
     statuses: ["new", "confirmed", "packed"],
   },
+  // Taken for pieces that are not in stock, and not sent out yet.
+  { key: "nostock", label: "Waiting for stock" },
   { key: "shipped", label: "Dispatched", statuses: ["shipped"] },
   { key: "delivered", label: "Delivered", statuses: ["delivered"] },
   { key: "cancelled", label: "Cancelled", statuses: ["cancelled"] },
@@ -131,6 +133,8 @@ export default async function OrdersPage({
       : "date";
   const dir: Direction =
     params.dir === "asc" || params.dir === "desc" ? params.dir : sorts[sort].first;
+  // Orders taken for pieces that are not in stock, still to be sent out.
+  const waitingNow = filter.key === "nostock" && !board ? await waitingForStock() : null;
   const where = and(
     board
       ? // Everything still on its way, plus what was delivered this week.
@@ -143,7 +147,11 @@ export default async function OrdersPage({
         )
       : filter.statuses
         ? inArray(orders.status, filter.statuses)
-        : undefined,
+        : waitingNow
+          ? waitingNow.size
+            ? inArray(orders.id, [...waitingNow.keys()])
+            : sql`false`
+          : undefined,
     only
       ? exists(
           db
@@ -289,10 +297,11 @@ export default async function OrdersPage({
         )
         .orderBy(asc(products.name), asc(variants.createdAt))
     : [];
-  // Orders taken for pieces that are not in stock, still to be sent out.
-  const waiting = rows.some((row) => ["new", "confirmed", "packed"].includes(row.status))
-    ? await waitingForStock()
-    : new Map<string, { missing: number }[]>();
+  const waiting =
+    waitingNow ??
+    (rows.some((row) => ["new", "confirmed", "packed"].includes(row.status))
+      ? await waitingForStock()
+      : new Map<string, { missing: number }[]>());
   const contents = new Map<string, { pieces: number; products: Map<string, string[]> }>();
   for (const line of lines) {
     const entry = contents.get(line.orderId) ?? { pieces: 0, products: new Map() };
@@ -340,6 +349,7 @@ export default async function OrdersPage({
       row.payment === "cod" || row.exchangeOfId ? formatMoney(row.codAmount, currency) : "Paid",
     paid: paidOf(row),
     exchangeOf: row.exchangeOf,
+    missing: (waiting.get(row.id) ?? []).reduce((sum, one) => sum + one.missing, 0),
     company: row.company,
     companyId: row.companyId,
     portalAt: when(row.portalAt),
@@ -518,7 +528,9 @@ export default async function OrdersPage({
           title={
             filter.key === "returned" && !q
               ? "No returns"
-              : q || filter.key
+              : filter.key === "nostock" && !q
+                ? "No order is waiting for stock"
+                : q || filter.key
                 ? "Nothing found"
                 : "No orders yet"
           }
