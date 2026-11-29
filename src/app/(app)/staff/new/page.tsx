@@ -1,4 +1,3 @@
-import { IntentLink as Link } from "@/components/intent-link";
 import { ActionForm } from "@/components/action-form";
 import { FreshOnVisit } from "@/components/fresh-on-visit";
 import { PageHeader } from "@/components/ui";
@@ -16,15 +15,12 @@ export default async function NewStaffPage() {
   return (
     <div className="max-w-2xl">
       <Fresh at={builtAt()} />
-      <PageHeader title="Add staff" />
+      <PageHeader title="Add staff" back={{ href: "/staff", label: "Back to staff" }} />
       <FreshOnVisit>
         <ActionForm action={createStaff} submit="Add staff" className="card space-y-3 p-3">
           <StaffFields mine={me.role} currency={currency} />
         </ActionForm>
       </FreshOnVisit>
-      <Link href="/staff" className="mt-4 inline-block text-sm text-stone-600 hover:underline">
-        ← Back to staff
-      </Link>
     </div>
   );
 }

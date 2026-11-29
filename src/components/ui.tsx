@@ -1,3 +1,4 @@
+import { BackButton } from "./back-button";
 import { Info } from "lucide-react";
 import { IntentLink as Link } from "@/components/intent-link";
 
@@ -5,16 +6,22 @@ export function PageHeader({
   title,
   subtitle,
   action,
+  back,
 }: {
   title: string;
   subtitle?: string;
   action?: { href: string; label: string };
+  // For a screen opened from another one: where its back button goes.
+  back?: { href: string; label: string };
 }) {
   return (
     <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
-      <div>
-        <h1 className="text-xl leading-tight font-bold tracking-tight">{title}</h1>
-        {subtitle && <p className="mt-0.5 text-xs text-stone-500">{subtitle}</p>}
+      <div className={back ? "flex min-w-0 items-center gap-3" : undefined}>
+        {back && <BackButton href={back.href} label={back.label} />}
+        <div className="min-w-0">
+          <h1 className="text-xl leading-tight font-bold tracking-tight">{title}</h1>
+          {subtitle && <p className="mt-0.5 text-xs text-stone-500">{subtitle}</p>}
+        </div>
       </div>
       {action && (
         <Link href={action.href} className="btn">

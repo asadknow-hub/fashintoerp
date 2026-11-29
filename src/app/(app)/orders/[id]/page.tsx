@@ -36,6 +36,7 @@ import { formatDateTime, formatMoney, isUuid, orderName } from "@/lib/format";
 import { getPrefs } from "@/lib/settings";
 import { waitingForStock } from "@/lib/shelf";
 import { addOrderNote } from "../actions";
+import { backButtonLook } from "@/components/back-button";
 import { BackToOrders } from "../list-place";
 import type { OrderCard } from "../order-actions";
 import {
@@ -426,7 +427,9 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
       <div className="flex items-start gap-3">
         <BackToOrders
           aria-label="Back to orders"
-          className="card mt-1 flex size-10 shrink-0 items-center justify-center text-stone-700 hover:text-brand"
+          title="Back to orders"
+          data-back
+          className={backButtonLook + " mt-1"}
         >
           <ArrowLeft className="size-5" />
         </BackToOrders>

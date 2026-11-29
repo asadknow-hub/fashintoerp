@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import { startTransition, useActionState, useEffect, useRef, useState, useTransition } from "react";
 import { confirmBox } from "@/components/ask";
-import { IntentLink as Link } from "@/components/intent-link";
+import { BackButton } from "@/components/back-button";
 import { Modal } from "@/components/modal";
 import { type Role, roleLabel } from "@/lib/roles";
 import { dayLabel, methodLabel, type PayMethod } from "@/lib/salary";
@@ -115,18 +115,14 @@ export function StaffDetails({
     <div className="space-y-4" data-staff-details>
       {/* ---------- Title and what can be done ---------- */}
       <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
-        <div className="min-w-0">
-          <p className="text-xs text-stone-500" data-staff-crumbs>
-            <Link href="/staff" className="hover:text-brand">
-              ← Staff
-            </Link>
-            <span className="mx-1.5">/</span>
-            <b className="font-semibold text-stone-800">{staff.name}</b>
-          </p>
-          <h1 className="mt-1 text-2xl leading-tight font-extrabold tracking-tight">Staff Details</h1>
-          <p className="text-sm text-stone-600">
-            View and update staff information, salary, and payment history.
-          </p>
+        <div className="flex min-w-0 items-start gap-3">
+          <BackButton href="/staff" label="Back to staff" className="mt-1" />
+          <div className="min-w-0">
+            <h1 className="text-2xl leading-tight font-extrabold tracking-tight">Staff Details</h1>
+            <p className="text-sm text-stone-600">
+              View and update staff information, salary, and payment history.
+            </p>
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" onClick={() => setPaying(true)} className="btn-secondary h-10 px-4">
@@ -190,7 +186,7 @@ export function StaffDetails({
               <UserRound className="size-7" strokeWidth={1.8} />
             </span>
             <div className="min-w-0">
-              <p className="truncate text-lg leading-tight font-bold">{staff.name}</p>
+              <p data-staff-name className="truncate text-lg leading-tight font-bold">{staff.name}</p>
               <span
                 data-staff-role-badge
                 className="mt-1 inline-block rounded-md bg-brand-100 px-2 py-0.5 text-xs font-semibold text-brand"

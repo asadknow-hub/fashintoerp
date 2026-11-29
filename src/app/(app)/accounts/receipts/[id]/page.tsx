@@ -1,5 +1,5 @@
 import { and, asc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
-import { ArrowLeft } from "lucide-react";
+import { BackButton } from "@/components/back-button";
 import { IntentLink as Link } from "@/components/intent-link";
 import { notFound } from "next/navigation";
 import { Badge } from "@/components/ui";
@@ -194,13 +194,8 @@ export default async function ReceiptPage({ params }: PageProps<"/accounts/recei
     <div className="space-y-4" data-receipt>
       <Fresh at={builtAt()} />
       <div>
-        <Link
-          href="/accounts/receipts"
-          className="inline-flex items-center gap-2 text-xs font-medium text-stone-500 hover:text-brand"
-        >
-          <ArrowLeft className="size-3.5" /> Delivery Receipts
-        </Link>
-        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-2">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <BackButton href="/accounts/receipts" label="Back to delivery receipts" />
           <h1 className="text-xl font-extrabold tracking-tight">Statement {statement.invoiceNo}</h1>
           {!accepted ? (
             <Badge tone="amber">To check</Badge>

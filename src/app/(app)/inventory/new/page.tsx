@@ -18,6 +18,7 @@ export default async function NewProductPage() {
       <PageHeader
         title="Add product"
         subtitle="Add its photos, pick the sizes and colors, and type the stock into the grid."
+        back={{ href: "/products", label: "Back to products" }}
       />
       <FreshOnVisit>
         <ProductCreator

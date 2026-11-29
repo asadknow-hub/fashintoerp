@@ -4,7 +4,6 @@ import { askText } from "@/components/ask";
 import {
   Archive,
   ArchiveRestore,
-  ArrowLeft,
   Check,
   Coins,
   Layers,
@@ -13,7 +12,7 @@ import {
   Tag,
   X,
 } from "lucide-react";
-import { IntentLink as Link } from "@/components/intent-link";
+import { BackButton } from "@/components/back-button";
 import {
   startTransition,
   useActionState,
@@ -161,20 +160,8 @@ export function ProductTop({
       className="space-y-3"
     >
       <div>
-        <Link
-          href="/products"
-          className="inline-flex items-center gap-2 text-xs font-medium text-stone-500 hover:text-brand"
-        >
-          <ArrowLeft className="size-3.5" /> Products
-        </Link>
-        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-2">
-          <Link
-            href="/products"
-            aria-label="Back to products"
-            className="text-stone-700 hover:text-brand"
-          >
-            <ArrowLeft className="size-5" />
-          </Link>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <BackButton href="/products" label="Back to products" />
           <h1 className="min-w-0 truncate text-xl font-extrabold tracking-tight">
             {product.name}
           </h1>

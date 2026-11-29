@@ -1,5 +1,6 @@
 import { asc, eq, sql } from "drizzle-orm";
 import { ShoppingCart } from "lucide-react";
+import { BackButton } from "@/components/back-button";
 import { FreshOnVisit } from "@/components/fresh-on-visit";
 import { db } from "@/db";
 import {
@@ -135,6 +136,12 @@ export default async function NewOrderPage({
 
   const header = (
       <div className="flex items-center gap-4">
+        {original && (
+          <BackButton
+            href={`/orders/${original.id}`}
+            label={`Back to Order ${orderName(original.ref, original.number)}`}
+          />
+        )}
         <span className="flex size-14 shrink-0 items-center justify-center rounded-xl bg-brand-100 text-brand">
           <ShoppingCart className="size-7" strokeWidth={1.9} />
         </span>

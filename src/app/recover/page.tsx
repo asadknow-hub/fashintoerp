@@ -1,13 +1,14 @@
-import Link from "next/link";
 import { recover } from "@/app/auth-actions";
 import { ActionForm } from "@/components/action-form";
 import { Field } from "@/components/ui";
+import { BackButton } from "@/components/back-button";
 import { Logo } from "@/components/logo";
 
 export default function RecoverPage() {
   return (
     <main className="flex min-h-screen items-center justify-center px-4 py-10">
       <div className="w-full max-w-sm">
+        <BackButton href="/login" label="Back to sign in" className="mb-5" />
         <Logo className="mb-5 h-12 w-auto text-[#0e2e2b]" />
         <h1 className="mb-1 text-2xl font-semibold tracking-tight">Forgot your password?</h1>
         <p className="mb-4 text-sm text-stone-500">
@@ -41,9 +42,6 @@ export default function RecoverPage() {
         <p className="mt-3 text-xs text-stone-500">
           No code? An Owner or the System Admin can set a new password for you on the Staff page.
         </p>
-        <Link href="/login" className="mt-2 inline-block text-sm text-stone-600 hover:underline">
-          ← Back to sign in
-        </Link>
       </div>
     </main>
   );
