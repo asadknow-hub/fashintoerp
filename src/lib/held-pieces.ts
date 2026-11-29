@@ -16,6 +16,11 @@ export async function heldPieces(tx: Tx | typeof db, orderId: string): Promise<H
     number: number;
     ref: string | null;
     product: string;
+    product_id: string;
+    price: string;
+    price_2: string | null;
+    price_3: string | null;
+    price_4: string | null;
     size: string | null;
     color: string | null;
     sku: string;
@@ -31,7 +36,8 @@ export async function heldPieces(tx: Tx | typeof db, orderId: string): Promise<H
     )
     select
       i.id, i.order_id, up.depth, o.number, o.tracking_number as ref,
-      p.name as product, v.size, v.color, v.sku,
+      p.name as product, p.id as product_id, v.price, p.price_2, p.price_3, p.price_4,
+      v.size, v.color, v.sku,
       i.quantity, i.unit_price, i.discount
     from up
     join orders o on o.id = up.id
@@ -48,11 +54,33 @@ export async function heldPieces(tx: Tx | typeof db, orderId: string): Promise<H
     orderId: row.order_id,
     from: Number(row.depth) > 0 ? orderName(row.ref, Number(row.number)) : null,
     product: row.product,
+    productId: row.product_id,
+    price: Number(row.price),
+    offer: {
+      price2: row.price_2 === null ? null : Number(row.price_2),
+      price3: row.price_3 === null ? null : Number(row.price_3),
+      price4: row.price_4 === null ? null : Number(row.price_4),
+    },
     what: variantLabel(row),
     sku: row.sku,
     quantity: Number(row.quantity),
     value: Number(row.quantity) * Number(row.unit_price) - Number(row.discount),
   }));
+}
+
+// The delivery fee the customer was charged when they paid for the goods: on
+// the order itself, or, for an exchange, on the first order of its chain.
+export async function deliveryFeePaid(tx: Tx | typeof db, orderId: string) {
+  const [row] = await tx.execute<{ fee: string }>(sql`
+    with recursive up as (
+      select o.id, o.exchange_of_id, o.shipping_fee, 0 as depth from orders o where o.id = ${orderId}
+      union all
+      select p.id, p.exchange_of_id, p.shipping_fee, up.depth + 1 from orders p
+      join up on p.id = up.exchange_of_id where up.depth < 50
+    )
+    select shipping_fee as fee from up where exchange_of_id is null limit 1
+  `);
+  return Number(row?.fee ?? 0);
 }
 
 // Marks what comes back and what stays: a picked piece is awaited back, and

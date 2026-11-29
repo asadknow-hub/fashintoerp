@@ -245,7 +245,8 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
   // trips, less what the customer covered.
   const isReturn = order.status === "returned" && wasDelivered;
   const covered = Number(order.returnFee ?? 0);
-  // A return of only some pieces gives back what was paid for those.
+  // A return of only some pieces: the customer pays the product's price for
+  // the pieces they keep, and gets back the rest of what they paid.
   const partReturn = isReturn && order.returnAmount !== null;
   const paidBack = partReturn ? Number(order.returnAmount) : paid;
   const refund = Math.max(paidBack - covered, 0);
@@ -1001,12 +1002,12 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                     className="flex justify-between border-b border-stone-100 py-2"
                   >
                     <dt>
-                      Of that, for the items returned
+                      The items they keep
                       <span className="block text-xs text-stone-500">
-                        The customer keeps the other items.
+                        at the product&apos;s price for that many pieces
                       </span>
                     </dt>
-                    <dd className="shrink-0 pl-3 whitespace-nowrap">{money(paidBack)}</dd>
+                    <dd className="shrink-0 pl-3 whitespace-nowrap">− {money(paid - paidBack)}</dd>
                   </div>
                 )}
                 <div className="flex justify-between border-b border-stone-100 py-2">

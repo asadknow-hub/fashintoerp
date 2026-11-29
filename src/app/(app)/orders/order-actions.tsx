@@ -6,8 +6,8 @@ import { startTransition, useActionState, useEffect, useState } from "react";
 import { Modal } from "@/components/modal";
 import {
   type HeldPiece,
+  paidForPicked,
   pickedAll,
-  pickedShare,
   piecesOf,
   piecesPicked,
 } from "@/lib/held";
@@ -151,9 +151,9 @@ export function StepsModal({
   );
   // A return: the pieces the customer holds (fetched when the return part
   // opens), and which of them are picked to come back.
-  const [held, setHeld] = useState<{ paid: number; pieces: HeldPiece[] } | { error: string } | null>(
-    null,
-  );
+  const [held, setHeld] = useState<
+    { paid: number; deliveryFee: number; pieces: HeldPiece[] } | { error: string } | null
+  >(null);
   const [picks, setPicks] = useState<Record<string, number>>({});
   useEffect(() => {
     if (view !== "return" || held !== null) return;
@@ -203,8 +203,13 @@ export function StepsModal({
   const picked = new Map(Object.entries(picks).filter(([, count]) => count > 0));
   const pickedCount = piecesPicked(picked);
   const everything = pieces.length > 0 && pickedAll(pieces, picked);
-  // What they paid for the pieces coming back: all of it, or their share.
-  const paidForThese = pieces.length ? pickedShare(paidInAll, pieces, picked) : order.paid;
+  // What comes back to them for the pieces picked: all they paid, or what
+  // they paid less the price of the pieces they keep.
+  const feePaid = held && !("error" in held) ? held.deliveryFee : 0;
+  const keptPieces = piecesOf(pieces) - pickedCount;
+  const paidForThese = pieces.length
+    ? paidForPicked(paidInAll, pieces, picked, feePaid)
+    : order.paid;
   const refund = Math.max(paidForThese - covers, 0);
   const returnGap = tripCost - covers;
   const out = order.stage === "dispatched";
@@ -326,8 +331,14 @@ export function StepsModal({
               </div>
               {pickedCount > 0 && !everything && (
                 <div data-return-part className="flex justify-between border-b border-stone-100 py-1.5">
-                  <dt>Of that, for the items returned</dt>
-                  <dd>{money(paidForThese)}</dd>
+                  <dt>
+                    {keptPieces === 1 ? "The 1 item they keep" : `The ${keptPieces} items they keep`}
+                    <span className="block text-xs text-stone-500">
+                      at the product&apos;s price for {keptPieces === 1 ? "one piece" : "that many pieces"}
+                      {feePaid > 0 ? `, plus the ${money(feePaid)} delivery they were charged` : ""}
+                    </span>
+                  </dt>
+                  <dd className="shrink-0 pl-3 whitespace-nowrap">− {money(paidInAll - paidForThese)}</dd>
                 </div>
               )}
               <div className="flex justify-between border-b border-stone-100 py-1.5">

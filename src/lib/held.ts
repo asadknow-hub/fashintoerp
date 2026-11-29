@@ -1,3 +1,5 @@
+import { type Offer, pieceCost } from "@/lib/offer";
+
 // What a customer holds, and what part of it comes back.
 //
 // A return or an exchange is made piece by piece: the pieces picked come
@@ -12,6 +14,11 @@ export type HeldPiece = {
   orderId: string;
   from: string | null;
   product: string;
+  productId: string;
+  // What one piece costs by itself, and the product's prices for several
+  // pieces ("2 pieces = 99"), as set on the product.
+  price: number;
+  offer: Offer;
   // "M Black"
   what: string;
   sku: string;
@@ -59,25 +66,35 @@ export const pickedAll = (held: HeldPiece[], picked: Picked) =>
 export const piecesOf = (held: HeldPiece[]) => held.reduce((sum, piece) => sum + piece.quantity, 0);
 export const piecesPicked = (picked: Picked) => [...picked.values()].reduce((sum, n) => sum + n, 0);
 
-// The part of what the customer paid that belongs to the picked pieces:
-// split by what the lines come to, or by pieces when no prices were typed.
-export function pickedShare(paid: number, held: HeldPiece[], picked: Picked) {
-  if (pickedAll(held, picked)) return paid;
-  const all = held.reduce((sum, piece) => sum + Math.max(piece.value, 0), 0);
-  let part = 0;
-  let whole = 0;
+// What the pieces the customer keeps cost at the product's own prices for
+// that many pieces: one trouser kept is the price of one, two kept are the
+// price of two ("2 pieces = 99"), whichever pieces were sent back. Pieces
+// are counted product by product, across sizes and colors, the same way an
+// order is priced when it is taken.
+export function keptCost(held: HeldPiece[], picked: Picked) {
+  const counted = new Map<string, { pieces: number; one: number }>();
+  let cents = 0;
   for (const piece of held) {
-    const taken = picked.get(piece.id) ?? 0;
-    if (all > 0) {
-      part += (Math.max(piece.value, 0) * taken) / piece.quantity;
-      whole += Math.max(piece.value, 0);
-    } else {
-      part += taken;
-      whole += piece.quantity;
+    const kept = piece.quantity - (picked.get(piece.id) ?? 0);
+    if (kept <= 0) continue;
+    const tally = counted.get(piece.productId) ?? { pieces: 0, one: piece.price };
+    for (let n = 0; n < kept; n++) {
+      tally.pieces++;
+      cents += Math.round(Math.min(piece.price, pieceCost(tally.one, piece.offer, tally.pieces)) * 100);
     }
+    counted.set(piece.productId, tally);
   }
-  if (whole <= 0) return 0;
-  return Math.round(((paid * part) / whole) * 100) / 100;
+  return cents / 100;
+}
+
+// What the customer gets back for the picked pieces, before the delivery
+// cost they cover: what they paid, less what the pieces they keep cost (and
+// less the delivery fee they were charged on the order, which they still
+// owe). Everything picked: all of what they paid.
+export function paidForPicked(paid: number, held: HeldPiece[], picked: Picked, deliveryFee: number) {
+  if (pickedAll(held, picked)) return paid;
+  const stays = keptCost(held, picked) + Math.max(deliveryFee, 0);
+  return Math.min(Math.max(Math.round((paid - stays) * 100) / 100, 0), paid);
 }
 
 // "1 × Linen Shirt · M Black, 2 × …" for the pieces picked.

@@ -31,15 +31,16 @@ import {
 } from "@/lib/format";
 import {
   type HeldPiece,
+  keptCost,
+  paidForPicked,
   pickedAll,
   pickedSaid,
-  pickedShare,
   picksFit,
   piecesOf,
   piecesPicked,
   readPicked,
 } from "@/lib/held";
-import { forgetKept, heldPieces, markComingBack } from "@/lib/held-pieces";
+import { deliveryFeePaid, forgetKept, heldPieces, markComingBack } from "@/lib/held-pieces";
 import { nextRefNumber } from "@/lib/order-ref";
 import { getPrefs } from "@/lib/settings";
 import { changeStock, piecesShort, StockError } from "@/lib/stock";
@@ -1235,19 +1236,22 @@ export async function createReturn(
         throw new StaleError("The items of this order changed meanwhile. Pick what is returned again.");
       }
       const everything = pickedAll(held, picked);
-      // What they paid for the pieces sent back: all of it, or their share.
-      const paidForThese = everything ? paid : pickedShare(paid, held, picked);
+      // What comes back to them for the pieces sent back: all they paid, or
+      // what they paid less the price of the pieces they keep (the product's
+      // own price for that many pieces).
+      const paidForThese = paidForPicked(paid, held, picked, await deliveryFeePaid(tx, orderId));
+      const keeps = everything ? 0 : keptCost(held, picked);
       if (Number(fee) > paidForThese + 0.005) {
         throw new StockError(
           everything
             ? "The customer can't cover more than they paid for the order."
-            : "The customer can't cover more than they paid for the items they return.",
+            : "The customer can't cover more than comes back to them for the items they return.",
         );
       }
       refund = Math.max(paidForThese - Number(fee), 0);
       back = everything
         ? ""
-        : `${pickedSaid(held, picked)} (${piecesPicked(picked)} of ${piecesOf(held)} pieces; the customer keeps the rest)`;
+        : `${pickedSaid(held, picked)} (${piecesPicked(picked)} of ${piecesOf(held)} pieces; the customer keeps the rest, which costs ${formatMoney(keeps)} at the price for that many)`;
       await tx
         .update(orders)
         .set({
@@ -1286,7 +1290,7 @@ export async function createReturn(
 // a delivered order holds, and what they paid for them.
 export async function customerHolds(
   orderId: string,
-): Promise<{ error: string } | { paid: number; pieces: HeldPiece[] }> {
+): Promise<{ error: string } | { paid: number; deliveryFee: number; pieces: HeldPiece[] }> {
   await requireUser();
   if (!isUuid(orderId)) return { error: "Order not found." };
   const [order] = await db
@@ -1306,7 +1310,13 @@ export async function customerHolds(
     order.refundBase ??
       (order.payment === "cod" || order.exchangeOfId ? order.codAmount : order.total),
   );
-  return { paid, pieces: await heldPieces(db, orderId) };
+  return {
+    paid,
+    // The delivery fee they were charged for the goods, which they still owe
+    // when they keep some of the pieces.
+    deliveryFee: await deliveryFeePaid(db, orderId),
+    pieces: await heldPieces(db, orderId),
+  };
 }
 
 // Ticked on a returned order once the customer's money has been sent back

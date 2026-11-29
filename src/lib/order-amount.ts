@@ -67,13 +67,27 @@ export const itemShares = sql`
       -- a piece the customer kept when the rest was returned was still sold
       or (i.back_state = 'kept' and o.status in ('delivered', 'returned') and o.exchange_of_id is null)
     ) as counts,
-      (case when o.payment = 'cod' or o.exchange_of_id is not null then o.cod_amount else o.total end)
-    * (case
-        when sum(i.quantity * i.unit_price - i.discount) over w > 0
-          then (i.quantity * i.unit_price - i.discount)
-            / sum(i.quantity * i.unit_price - i.discount) over w
-        else i.quantity::numeric / nullif(sum(i.quantity) over w, 0)
-      end) as share
+    (case
+      -- returned in part: what the customer ended up paying, over the pieces kept
+      when o.status = 'returned' and o.return_amount is not null and i.back_state = 'kept' then
+        greatest(
+          (case when o.payment = 'cod' or o.exchange_of_id is not null then o.cod_amount else o.total end)
+          - o.return_amount, 0)
+        * (case
+            when sum(i.quantity * i.unit_price - i.discount) filter (where i.back_state = 'kept') over w > 0
+              then (i.quantity * i.unit_price - i.discount)
+                / sum(i.quantity * i.unit_price - i.discount) filter (where i.back_state = 'kept') over w
+            else i.quantity::numeric / nullif(sum(i.quantity) filter (where i.back_state = 'kept') over w, 0)
+          end)
+      else
+        (case when o.payment = 'cod' or o.exchange_of_id is not null then o.cod_amount else o.total end)
+        * (case
+            when sum(i.quantity * i.unit_price - i.discount) over w > 0
+              then (i.quantity * i.unit_price - i.discount)
+                / sum(i.quantity * i.unit_price - i.discount) over w
+            else i.quantity::numeric / nullif(sum(i.quantity) over w, 0)
+          end)
+    end) as share
   from order_items i
   join orders o on o.id = i.order_id
   window w as (partition by i.order_id)`;
@@ -101,7 +115,8 @@ export const courierCharges = sql<string>`(
 // What goes back to the customer by bank transfer on a return: what they
 // paid for the goods (on an exchange, what they paid on the order it
 // replaced), less the part of the delivery cost they agreed to cover.
-// On a return of only some pieces, that is what they paid for those pieces.
+// On a return of only some pieces, that is what they paid less the price of
+// the pieces they keep.
 export const customerRefund = sql<string>`(
   case when ${orders.status} = 'returned' and ${orders.deliveredAt} is not null
     then greatest(coalesce(${orders.returnAmount}, ${orders.refundBase}, ${orderAmount}) - coalesce(${orders.returnFee}, 0), 0)

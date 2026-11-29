@@ -388,9 +388,10 @@ export const orders = pgTable(
     // replaces. A return of the exchange gives that back (its own COD is only
     // the delivery charge).
     refundBase: money("refund_base"),
-    // On a return of only some of the pieces: what the customer paid for the
-    // pieces sent back (the others they keep, marked "kept" on their lines).
-    // Empty on a return of everything.
+    // On a return of only some of the pieces: what comes back to the customer
+    // for them, before the delivery cost they cover. That is what they paid,
+    // less the product's price for the pieces they keep (marked "kept" on
+    // their lines). Empty on a return of everything.
     returnAmount: money("return_amount"),
     shippingFee: money("shipping_fee").notNull().default("0"),
     discount: money("discount").notNull().default("0"),
