@@ -14,6 +14,6 @@ export const config = {
   // (The home-screen icon and its description are asked for without the
   // session, by the phone itself: they stay open.)
   matcher: [
-    "/((?!login|setup|recover|api|_next/static|_next/image|favicon.ico|manifest.webmanifest|icons/).*)",
+    "/((?!login|setup|recover|api|_next/static|_next/image|favicon.ico|icon.svg|manifest.webmanifest|icons/).*)",
   ],
 };

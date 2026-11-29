@@ -8,11 +8,13 @@ import { Field } from "@/components/ui";
 import { db } from "@/db";
 import { users } from "@/db/schema";
 import { getUser } from "@/lib/auth";
+import { Logo } from "@/components/logo";
 
 export default function LoginPage() {
   return (
     <main className="flex min-h-screen items-center justify-center px-4">
       <div className="w-full max-w-sm">
+        <Logo className="mb-5 h-12 w-auto text-[#0e2e2b]" />
         <h1 className="mb-1 text-2xl font-semibold tracking-tight">Sign in</h1>
         <p className="mb-6 text-sm text-stone-500">
           Stock, orders and customers in one place.

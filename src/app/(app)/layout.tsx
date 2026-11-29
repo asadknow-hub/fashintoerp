@@ -1,8 +1,9 @@
 import { and, eq, inArray, lte, sql } from "drizzle-orm";
-import { Bell, Box, ChevronDown, PackageX, Settings, Truck, TriangleAlert, UserCog } from "lucide-react";
+import { Bell, ChevronDown, PackageX, Settings, Truck, TriangleAlert, UserCog } from "lucide-react";
 import { IntentLink as Link } from "@/components/intent-link";
 import { Suspense } from "react";
 import { SignOut } from "@/components/sign-out";
+import { Logo } from "@/components/logo";
 import { Menu } from "@/components/menu";
 import { Online } from "@/components/online";
 import { Crumbs, Nav } from "@/components/nav";
@@ -21,9 +22,7 @@ export default function AppLayout({ children }: LayoutProps<"/">) {
       sidebar={
         <>
           <Link href="/" className="mb-5 flex items-center gap-2.5 px-2">
-            <span className="flex size-8 items-center justify-center rounded-lg bg-brand text-white">
-              <Box className="size-[18px]" strokeWidth={2.2} />
-            </span>
+            <Logo className="h-8 w-auto shrink-0 text-[#0e2e2b]" />
             <span className="truncate text-base font-extrabold tracking-tight">
               <Suspense fallback="ERP">
                 <BusinessName />
