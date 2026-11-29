@@ -611,6 +611,7 @@ export function ItemsEditor({
   lines,
   missing,
   sentOut,
+  exchangedWith,
 }: {
   orderId: string;
   name: string;
@@ -622,6 +623,9 @@ export function ItemsEditor({
   missing: Record<string, number>;
   // Already sent out: it can no longer be "waiting for stock".
   sentOut: boolean;
+  // The order that replaced this one in an exchange, if any: its pieces
+  // are then the ones that come back.
+  exchangedWith: string | null;
   // What the order holds now. A price that is the product's own is passed
   // as null, so it keeps following the product's multi-piece prices.
   lines: { variantId: string; quantity: number; unitPrice: number | null }[];
@@ -743,6 +747,17 @@ export function ItemsEditor({
               )}
             />
             <div className="space-y-2 p-4">
+              {exchangedWith && (
+                <p
+                  data-edit-exchanged
+                  className="rounded-lg border border-brand-100 bg-brand-50 px-3 py-2 text-xs text-stone-700"
+                >
+                  This order was exchanged with <b>{exchangedWith}</b>, so its pieces are the ones
+                  that come back. A piece that stays keeps how it was settled (back in stock,
+                  discarded…). A piece you add is taken out of stock and waits to come back: mark it
+                  on {exchangedWith} once it does.
+                </p>
+              )}
               {priced.map(({ row, product, variant, ready, total, short }) => (
                 <div
                   key={row.key}

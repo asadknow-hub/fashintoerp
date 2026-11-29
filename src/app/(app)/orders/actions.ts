@@ -1744,17 +1744,25 @@ export async function editOrderItems(
       if (closed.includes(order.status)) {
         throw new StockError(`This order is ${order.status}, so its items can't be changed.`);
       }
-      const swapped = await liveExchange(tx, orderId);
-      if (swapped) {
-        throw new StockError(`This order was exchanged with ${swapped}, so its items can't be changed.`);
-      }
       const before = await tx
         .select()
         .from(orderItems)
         .where(eq(orderItems.orderId, orderId))
         .for("update");
-      if (before.some((item) => item.backState !== null)) {
-        throw new StockError("Pieces of this order have already been settled, so its items can't be changed.");
+      // An order that was exchanged can be put right too. Its pieces are the
+      // ones that come back, and some may already be settled (put back into
+      // stock, discarded, not coming back). A size and color that stays on
+      // the order keeps how it was settled; one that is added is awaited
+      // back like the rest.
+      const settledAs = new Map<string, { state: (typeof before)[number]["backState"]; at: Date | null }>();
+      for (const item of before) {
+        const known = settledAs.get(item.variantId);
+        if (known && known.state !== item.backState) {
+          throw new StockError(
+            "The same item is on this order twice, settled in two different ways. Its items can't be changed here.",
+          );
+        }
+        settledAs.set(item.variantId, { state: item.backState, at: item.backAt });
       }
 
       // How many of each item the order takes now, against what it took.
@@ -1781,7 +1789,10 @@ export async function editOrderItems(
       if (found.length !== touched.length) throw new StockError("One of the items no longer exists.");
       const name = orderName(order.ref, order.number);
       for (const item of found) {
-        const more = (wants.get(item.id) ?? 0) - (had.get(item.id) ?? 0);
+        // Pieces that came back into stock are no longer out with the
+        // order: changing them moves no stock (they left and returned).
+        const back = settledAs.get(item.id)?.state === "stock";
+        const more = back ? 0 : (wants.get(item.id) ?? 0) - (had.get(item.id) ?? 0);
         // Counted as part of the sale either way, so "units sold" stays right.
         // Pieces added may be more than there are: the order is then short.
         const after = await changeStock(tx, {
@@ -1806,6 +1817,8 @@ export async function editOrderItems(
         lines.map((line) => ({
           ...line,
           orderId,
+          backState: settledAs.get(line.variantId)?.state ?? null,
+          backAt: settledAs.get(line.variantId)?.at ?? null,
           unitCost: costWas.has(line.variantId)
             ? costWas.get(line.variantId)
             : Number(costNow.get(line.variantId)) > 0
@@ -1822,6 +1835,19 @@ export async function editOrderItems(
           payment: Number(codAmount) > 0 || order.exchangeOfId ? "cod" : "prepaid",
         })
         .where(eq(orders.id, orderId));
+      // What the customer paid here is what a return of the order that
+      // replaced it (and of any further exchange) gives back.
+      if (!order.exchangeOfId) {
+        const paid =
+          Number(codAmount) > 0 ? codAmount : (subtotal + Number(order.shippingFee)).toFixed(2);
+        await tx.execute(sql`
+          with recursive chain as (
+            select x.id from orders x where x.exchange_of_id = ${orderId}
+            union all
+            select y.id from orders y join chain c on y.exchange_of_id = c.id
+          )
+          update orders set refund_base = ${paid} where id in (select id from chain)`);
+      }
 
       // In the order the lines were on the order, not the order the database
       // happened to return them.

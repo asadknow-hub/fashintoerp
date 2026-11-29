@@ -407,13 +407,10 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
     restockByDefault: stage === "new" || stage === "portal",
     status: order.status,
   };
-  // Items can be changed until the order's stock is settled: not once it is
-  // closed, was exchanged, or has pieces that came back.
-  const itemsEditable =
-    admin &&
-    stage !== "closed" &&
-    swappedWith === undefined &&
-    items.every((item) => item.backState === null);
+  // Items can be changed until the order is closed (cancelled or returned).
+  // That includes an order that was exchanged: its pieces are the ones that
+  // come back, and each keeps how it was settled.
+  const itemsEditable = admin && stage !== "closed";
 
   const cardHead = "flex items-center gap-2.5 px-4 pt-4 pb-3";
   const detail = "grid grid-cols-[7.5rem_minmax(0,1fr)] gap-x-3 py-1.5 text-sm";
@@ -611,6 +608,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                     ]),
                   )}
                   sentOut={order.dispatchedAt !== null}
+                  exchangedWith={swappedWith ? orderName(swappedWith.ref, swappedWith.number) : null}
                   lines={items.map((item) => ({
                     variantId: item.variantId,
                     quantity: item.quantity,
