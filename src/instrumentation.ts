@@ -18,12 +18,15 @@ export const onRequestError: Instrumentation.onRequestError = async (error, requ
     // A failed query only says which question failed. Why it failed (the
     // connection dropped, the database timed out, a rule was broken…) is
     // inside it, and goes in front so it can be read at a glance.
-    const { causeOf, connectionLost } = await import("@/db");
+    const { cancelled, causeOf, connectionLost } = await import("@/db");
     const cause =
       said.startsWith("Failed query") || connectionLost(error) ? causeOf(error) : null;
-    const message = cause
-      ? `${connectionLost(error) ? "The connection to the database was lost" : "The database refused it"} (${cause.code}: ${cause.message.slice(0, 200)}) · ${said}`
-      : said;
+    const why = connectionLost(error)
+      ? "The connection to the database was lost"
+      : cancelled(error)
+        ? "The database stopped answering a question part-way"
+        : "The database refused it";
+    const message = cause ? `${why} (${cause.code}: ${cause.message.slice(0, 200)}) · ${said}` : said;
     await logError({ path: `${request.method} ${request.path}`, message, digest });
   } catch (err) {
     // The database itself may be what is failing; the line above is on the

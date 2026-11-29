@@ -4,8 +4,14 @@ import postgres from "postgres";
 import * as schema from "./schema";
 import { databaseSsl, databaseUrl } from "./url";
 
+// Kept in one place for the whole running copy of the app. The app's code
+// is loaded in more than one bundle, each with its own copy of this file:
+// they must all use the same connections, and all let go of them together.
 const globalForDb = globalThis as unknown as {
   pg?: ReturnType<typeof postgres>;
+  orm?: ReturnType<typeof create>;
+  // When a question was last answered (see readAgain).
+  lastAnswer?: number;
 };
 
 function client() {
@@ -39,12 +45,12 @@ function create() {
   return drizzle(client(), { schema });
 }
 
-let instance: ReturnType<typeof create> | undefined;
-
-// Connect on first use so the app can build without a database.
+// Connect on first use so the app can build without a database. Every
+// question goes to the connections in use at that moment, so after they are
+// replaced nothing keeps asking on the old ones.
 export const db = new Proxy({} as ReturnType<typeof create>, {
   get(_target, prop) {
-    instance ??= create();
+    const instance = (globalForDb.orm ??= create());
     const value = Reflect.get(instance, prop);
     return typeof value === "function" ? value.bind(instance) : value;
   },
@@ -92,12 +98,19 @@ const LOST = new Set([
 ]);
 export const connectionLost = (error: unknown) => LOST.has(causeOf(error)?.code ?? "");
 
+// A question the database stopped answering because it was told to cancel
+// it, though nobody here asked for that. It happens when a question stuck on
+// a dead connection is given up on: the "stop" sent for it can land on the
+// question another request is asking at that moment. Nothing was wrong with
+// that question either; asked again, it is answered.
+export const cancelled = (error: unknown) => causeOf(error)?.code === "57014";
+
 // Drops every connection this copy of the app holds, so the next question
 // opens new ones. Questions still being answered get a few seconds.
 function reconnect() {
   const old = globalForDb.pg;
   globalForDb.pg = undefined;
-  instance = undefined;
+  globalForDb.orm = undefined;
   if (old) void old.end({ timeout: 5 }).catch(() => {});
 }
 
@@ -106,14 +119,53 @@ function reconnect() {
 // giving up. Used for what every page and every save asks first (who is
 // signed in, the settings), so a stale connection is found and replaced
 // there, before anything else is asked.
+//
+// Two more things keep a copy of the app that was asleep from stalling:
+//   - connections that have not been used for a while are not trusted: they
+//     are replaced before the question is asked (the database closes idle
+//     ones, and a sleeping copy never hears about it);
+//   - a question that should take a few thousandths of a second and has no
+//     answer after a few seconds is on a dead connection: it is not waited
+//     for any longer, and is asked again on a new one.
+// (Time is read from the running clock of this copy of the app, not the
+// time of day: a page being prepared ahead of a request may not ask what
+// time it is.)
+const sinceStart = () => performance.now();
+const TRUSTED_FOR = 25_000;
+const SLOW = 4_000;
+const tooSlow = Symbol("too slow");
+
 export async function readAgain<T>(read: () => Promise<T>): Promise<T> {
+  const last = globalForDb.lastAnswer ?? 0;
+  if (last !== 0 && sinceStart() - last > TRUSTED_FOR) {
+    // (Marked at once, so the questions asked alongside this one don't each
+    // replace the connections again.)
+    globalForDb.lastAnswer = sinceStart();
+    reconnect();
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await read();
+    const first = read();
+    // (Whatever becomes of the first try once it is no longer waited for.)
+    first.catch(() => {});
+    const answer = await Promise.race([
+      first,
+      new Promise<typeof tooSlow>((resolve) => {
+        timer = setTimeout(() => resolve(tooSlow), SLOW);
+      }),
+    ]);
+    if (answer === tooSlow) throw Object.assign(new Error("No answer from the database in time"), { code: "QUERY_TIMEOUT" });
+    globalForDb.lastAnswer = sinceStart();
+    return answer;
   } catch (error) {
-    if (!connectionLost(error)) throw error;
+    if (!connectionLost(error) && !cancelled(error)) throw error;
     console.warn("Database connection lost; reconnecting and asking again:", causeOf(error)?.code);
     reconnect();
-    return await read();
+    const answer = await read();
+    globalForDb.lastAnswer = sinceStart();
+    return answer;
+  } finally {
+    clearTimeout(timer);
   }
 }
 

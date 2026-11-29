@@ -30,6 +30,13 @@ function headline(message: string) {
   if (message.startsWith("The connection to the database was lost")) {
     return "The connection to the database dropped for a moment.";
   }
+  if (message.startsWith("The database stopped answering")) {
+    return "The database stopped answering part-way (most often after the app had been idle).";
+  }
+  // (Older lines of this kind were filed under "refused".)
+  if (message.startsWith("The database refused it (57014")) {
+    return "The database stopped answering part-way (most often after the app had been idle).";
+  }
   if (message.startsWith("The database refused it")) return "The database refused a change.";
   if (message.startsWith("Failed query")) {
     return "A question to the database failed (most often its connection had dropped for a moment).";
