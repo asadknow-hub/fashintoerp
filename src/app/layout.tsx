@@ -17,6 +17,9 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   themeColor: [{ media: "(max-width: 767px)", color: "#ffffff" }],
   viewportFit: "cover",
+  // A phone must not zoom in each time a box with small text is tapped.
+  // (A laptop's own zoom is not affected by this.)
+  maximumScale: 1,
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

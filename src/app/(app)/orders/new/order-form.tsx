@@ -134,11 +134,11 @@ function IconBox({
   return (
     <span
       className={
-        "flex h-10 overflow-hidden rounded-lg border border-stone-200 bg-white focus-within:border-brand focus-within:ring-1 focus-within:ring-brand " +
+        "flex h-10 overflow-hidden rounded-lg border border-stone-200 bg-white focus-within:border-brand focus-within:ring-1 focus-within:ring-brand max-md:h-9 " +
         className
       }
     >
-      <span className="flex w-11 shrink-0 items-center justify-center border-r border-stone-200 text-stone-800">
+      <span className="flex w-11 shrink-0 items-center justify-center border-r border-stone-200 text-stone-800 max-md:hidden">
         <Icon className="size-[18px]" strokeWidth={2} />
       </span>
       {children}
@@ -545,7 +545,7 @@ function ProductPicker({
             setOpen(false);
           }
         }}
-        className="h-10 w-full rounded-lg border border-stone-200 bg-white pr-8 pl-3 text-sm font-semibold outline-none placeholder:font-medium placeholder:text-stone-400 focus:border-brand focus:ring-1 focus:ring-brand"
+        className="h-10 w-full rounded-lg max-md:h-9 border border-stone-200 bg-white pr-8 pl-3 text-sm font-semibold outline-none placeholder:font-medium placeholder:text-stone-400 focus:border-brand focus:ring-1 focus:ring-brand"
       />
       <Arrow />
       {open && (
@@ -1253,7 +1253,7 @@ function Editor({
   const sectionHead = "flex items-center gap-2.5 rounded-t-xl bg-brand-50 px-4 py-3";
   const th = "px-2 py-2.5 text-left text-[13px] font-semibold text-stone-800";
   const columns =
-    "grid items-center gap-x-3 gap-y-2 md:grid-cols-[1.75rem_minmax(11rem,2fr)_minmax(10.5rem,1.4fr)_minmax(7rem,0.9fr)_8rem_minmax(7rem,1fr)_minmax(7rem,1fr)_2.5rem]";
+    "grid items-center gap-x-3 gap-y-2 max-md:grid-cols-12 max-md:gap-x-2 md:grid-cols-[1.75rem_minmax(11rem,2fr)_minmax(10.5rem,1.4fr)_minmax(7rem,0.9fr)_8rem_minmax(7rem,1fr)_minmax(7rem,1fr)_2.5rem]";
 
   return (
     <form
@@ -1412,8 +1412,8 @@ function Editor({
           <UserRound className="size-5 text-brand" strokeWidth={2} />
           <h2 className="text-base font-bold">Customer &amp; Shipping Details</h2>
         </header>
-        <div className="space-y-4 p-4">
-          <div className="grid gap-4 max-sm:grid-cols-1 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="space-y-4 p-4 max-sm:space-y-2.5 max-sm:p-3">
+          <div className="grid gap-4 max-sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] max-sm:gap-x-2.5 max-sm:gap-y-2.5 sm:grid-cols-2 lg:grid-cols-4">
             <label className="block">
               <Label required>Shipper Ref</Label>
               <IconBox
@@ -1624,7 +1624,7 @@ function Editor({
             </div>
           )}
 
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-[1fr_2fr]">
+          <div className="grid gap-4 max-sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] max-sm:gap-x-2.5 max-sm:gap-y-2.5 sm:grid-cols-2 lg:grid-cols-[1fr_2fr]">
             <label className="block">
               <Label required>COD</Label>
               <IconBox icon={Hash} className={codWrong ? "border-rose-500" : ""}>
@@ -1670,7 +1670,7 @@ function Editor({
             </div>
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_1.4fr]">
+          <div className="grid gap-4 max-sm:grid-cols-2 max-sm:gap-x-2.5 max-sm:gap-y-2.5 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_1.4fr]">
             <label className="block">
               <Label required>Country</Label>
               <IconBox icon={Globe}>
@@ -1800,8 +1800,8 @@ function Editor({
                         {index + 1}
                       </span>
 
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span className="size-10 shrink-0 overflow-hidden rounded-lg border border-stone-200 bg-stone-100">
+                      <div className="flex min-w-0 items-center gap-2 max-md:order-1 max-md:col-span-10">
+                        <span className="size-10 shrink-0 overflow-hidden rounded-lg border border-stone-200 bg-stone-100 max-md:size-9">
                           {product?.photo && (
                             // eslint-disable-next-line @next/next/no-img-element
                             <img src={product.photo} alt="" className="size-full object-cover" />
@@ -1831,7 +1831,8 @@ function Editor({
                             key={part}
                             data-pulse
                             className={
-                              "relative flex h-10 items-center rounded-lg border focus-within:border-brand focus-within:ring-1 focus-within:ring-brand " +
+                              "relative flex h-10 items-center rounded-lg border focus-within:border-brand focus-within:ring-1 focus-within:ring-brand max-md:order-3 max-md:h-9 " +
+                              "max-md:col-span-6 " +
                               // Still to be chosen: this is the box "marked in red".
                               (product && chosen === undefined
                                 ? "border-rose-500 ring-1 ring-rose-200 "
@@ -1893,14 +1894,14 @@ function Editor({
                         );
                       })}
 
-                      <div className="flex h-10 overflow-hidden rounded-lg border border-stone-200 bg-white">
+                      <div className="flex h-10 overflow-hidden rounded-lg border border-stone-200 bg-white max-md:order-4 max-md:col-span-4 max-md:h-9">
                         <button
                           type="button"
                           aria-label="One less"
                           onClick={() =>
                             update(row.key, { quantity: String(Math.max(1, (quantity ?? 1) - 1)) })
                           }
-                          className="flex w-9 cursor-pointer items-center justify-center text-stone-700 hover:bg-stone-100"
+                          className="flex w-9 cursor-pointer items-center justify-center text-stone-700 hover:bg-stone-100 max-md:w-8"
                         >
                           <Minus className="size-4" />
                         </button>
@@ -1915,13 +1916,13 @@ function Editor({
                           type="button"
                           aria-label="One more"
                           onClick={() => update(row.key, { quantity: String((quantity ?? 0) + 1) })}
-                          className="flex w-9 cursor-pointer items-center justify-center text-stone-700 hover:bg-stone-100"
+                          className="flex w-9 cursor-pointer items-center justify-center text-stone-700 hover:bg-stone-100 max-md:w-8"
                         >
                           <Plus className="size-4" />
                         </button>
                       </div>
 
-                      <span className="flex h-10 items-center gap-1 rounded-lg border border-stone-200 bg-stone-100 px-3 text-sm font-semibold tabular-nums focus-within:border-brand focus-within:bg-white">
+                      <span className="flex h-10 items-center gap-1 rounded-lg border border-stone-200 bg-stone-100 px-3 text-sm font-semibold tabular-nums focus-within:border-brand focus-within:bg-white max-md:order-5 max-md:col-span-4 max-md:h-9 max-md:min-w-0 max-md:px-2">
                         <span className="ml-auto">{currency}</span>
                         <input
                           aria-label="Unit Price"
@@ -1932,13 +1933,13 @@ function Editor({
                             update(row.key, { unitPrice: event.target.value, priceTyped: true })
                           }
                           style={{ width: `${Math.max(4, priceText.length || 4)}ch` }}
-                          className="bg-transparent text-right font-semibold outline-none"
+                          className="min-w-0 bg-transparent text-right font-semibold outline-none"
                         />
                       </span>
 
                       <span
                         data-line-total
-                        className="text-center text-base font-extrabold text-brand tabular-nums"
+                        className="text-center text-base font-extrabold text-brand tabular-nums max-md:order-6 max-md:col-span-4 max-md:text-right max-md:text-sm"
                       >
                         {variant && !problem ? formatMoney(lineTotal, currency) : "—"}
                       </span>
@@ -1954,7 +1955,7 @@ function Editor({
                               : current.filter((r) => r.key !== row.key),
                           )
                         }
-                        className="flex size-9 cursor-pointer items-center justify-center rounded-lg border border-rose-200 bg-white text-rose-600 hover:bg-rose-50"
+                        className="flex size-9 cursor-pointer items-center justify-center rounded-lg border border-rose-200 bg-white text-rose-600 hover:bg-rose-50 max-md:order-2 max-md:col-span-2 max-md:justify-self-end"
                       >
                         <Trash2 className="size-4" />
                       </button>
