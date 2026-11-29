@@ -47,7 +47,7 @@ export default async function ProfitAndLossPage({ searchParams }: PageProps<"/ac
     and ${range.to === null ? sql`true` : sql`${at} < ${range.to}`}
   )`;
 
-  const [[fromOrders], [goods], book, [stock], [salaries]] = await Promise.all([
+  const [[fromOrders], [goods], book, [stock], [salaries], [marketing]] = await Promise.all([
     db
       .select({
         sales: money.sales,
@@ -86,6 +86,12 @@ export default async function ProfitAndLossPage({ searchParams }: PageProps<"/ac
       select coalesce(sum(amount - deducted), 0) as paid, count(*)::int as lines
       from salary_payments
       where amount - deducted > 0 and ${dayWithin(sql`day`, range, timezone)}`),
+    // Marketing spend: what each product's running figure rose by, on the
+    // day it was raised (less what was corrected downwards).
+    db.execute<{ spent: string }>(sql`
+      select coalesce(sum(after - before), 0) as spent
+      from marketing_spend_log
+      where ${dayWithin(sql`day`, range, timezone)}`),
   ]);
 
   const sales = Number(fromOrders.sales);
@@ -98,7 +104,9 @@ export default async function ProfitAndLossPage({ searchParams }: PageProps<"/ac
   const expenses = book.filter((line) => line.direction === "out");
   const otherIn = moneyIn.reduce((sum, line) => sum + Number(line.total), 0);
   const salaryPaid = Number(salaries.paid);
-  const spent = expenses.reduce((sum, line) => sum + Number(line.total), 0) + salaryPaid;
+  const marketingSpent = Number(marketing.spent);
+  const spent =
+    expenses.reduce((sum, line) => sum + Number(line.total), 0) + salaryPaid + marketingSpent;
   const net = gross + otherIn - spent;
 
   const show = (value: number) => `${value < 0 ? "− " : ""}${formatMoney(Math.abs(value), currency)}`;
@@ -198,6 +206,14 @@ export default async function ProfitAndLossPage({ searchParams }: PageProps<"/ac
             line(entry.purpose, Number(entry.total), "+", `in:${entry.purpose}`, true),
           )}
           {line("Expenses", spent, "−", "expenses")}
+          {marketingSpent !== 0 &&
+            line(
+              marketingSpent > 0 ? "Marketing spend" : "Marketing spend corrected down",
+              Math.abs(marketingSpent),
+              marketingSpent > 0 ? "−" : "+",
+              "out:marketing",
+              true,
+            )}
           {salaryPaid > 0 &&
             line(
               <>

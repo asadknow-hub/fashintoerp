@@ -19,10 +19,11 @@ const kinds = [
   { key: "in", label: "Money in" },
   { key: "stock", label: "Stock purchases" },
   { key: "salary", label: "Salaries" },
+  { key: "marketing", label: "Marketing" },
 ] as const;
 
 type Row = {
-  source: "manual" | "stock" | "salary";
+  source: "manual" | "stock" | "salary" | "marketing";
   id: string;
   day: string;
   direction: "out" | "in";
@@ -91,6 +92,17 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
       s.created_by_name, s.created_by, null::uuid, s.user_id, s.created_at
     from salary_payments s
     where s.amount - s.deducted > 0
+    union all
+    -- Marketing spend: each time a product's running figure was raised, the
+    -- rise (a figure corrected downwards comes back in).
+    select 'marketing', l.id, l.day, case when l.after >= l.before then 'out' else 'in' end,
+      abs(l.after - l.before),
+      'Marketing spend: ' || mp.name || ' (' || l.before || ' → ' || l.after || ')',
+      l.user_name, l.user_id, m.product_id, null::uuid, l.created_at
+    from marketing_spend_log l
+    join marketing_spend m on m.id = l.spend_id
+    join products mp on mp.id = m.product_id
+    where l.after <> l.before
   ) book`;
   const where = sql`
     ${dayWithin(sql`book.day`, range, timezone)}
@@ -103,6 +115,8 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
             ? sql`book.source = 'stock'`
             : kind === "salary"
               ? sql`book.source = 'salary'`
+              : kind === "marketing"
+                ? sql`book.source = 'marketing'`
             : missing
               ? sql`book.source = 'stock' and book.amount is null`
               : sql`true`
@@ -286,6 +300,10 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
                   <td className="td">
                     {row.source === "stock" ? (
                       <Link href={`/inventory/${row.product_id}`} className="hover:text-brand hover:underline">
+                        {row.purpose}
+                      </Link>
+                    ) : row.source === "marketing" ? (
+                      <Link href="/accounts/marketing" className="hover:text-brand hover:underline">
                         {row.purpose}
                       </Link>
                     ) : row.source === "salary" && row.staff_id ? (

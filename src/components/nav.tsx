@@ -61,6 +61,7 @@ const menu: Entry[] = [
       { label: "Transactions", href: "/accounts" },
       { label: "P&L", href: "/accounts/pnl" },
       { label: "Delivery Receipts", href: "/accounts/receipts" },
+      { label: "Marketing Spend", href: "/accounts/marketing" },
     ],
   },
   { label: "Customers", href: "/customers", icon: Users },
@@ -108,6 +109,7 @@ function place(pathname: string, params: URLSearchParams): Place {
   }
   if (pathname === "/accounts/pnl") return { section: "Accounts", item: "P&L" };
   if (pathname === "/accounts/receipts") return { section: "Accounts", item: "Delivery Receipts" };
+  if (pathname === "/accounts/marketing") return { section: "Accounts", item: "Marketing Spend" };
   if (pathname.startsWith("/accounts/receipts/")) {
     return { section: "Accounts", item: "Delivery Receipts", page: "Statement" };
   }

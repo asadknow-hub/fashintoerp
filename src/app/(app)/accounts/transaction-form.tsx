@@ -109,7 +109,7 @@ export function TransactionButton({
           >
             <div className="space-y-3 p-4 text-sm">
               <div className="flex flex-wrap gap-2">
-                {kind("out", "Paid out", "Rent, packaging, salaries, ads…")}
+                {kind("out", "Paid out", "Rent, packaging, bills…")}
                 {kind("in", "Received", "Money that came in, not from an order")}
               </div>
               <div className="grid gap-3 sm:grid-cols-2">

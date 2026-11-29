@@ -211,6 +211,13 @@
       "when": 1795949493549,
       "tag": "0029_staff_salary",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1795968399314,
+      "tag": "0030_marketing_spend",
+      "breakpoints": true
     }
   ]
 }

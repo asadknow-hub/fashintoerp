@@ -460,6 +460,51 @@ export const transactions = pgTable(
   ],
 ).enableRLS();
 
+// What has been spent on advertising a product, so far. It is one running
+// figure per product: "until today we have spent 1,000", corrected upwards
+// as the spending goes on. Every change of the figure is kept in the log
+// below, with its day, so the P&L can count each rise on the day it was
+// entered, and so the cost of winning one order (the CPA) can be shown.
+export const marketingSpend = pgTable(
+  "marketing_spend",
+  {
+    id: id(),
+    productId: uuid("product_id")
+      .notNull()
+      .unique()
+      .references(() => products.id, { onDelete: "cascade" }),
+    amount: money("amount").notNull(),
+    // Orders are counted from this day on (empty: every order of the
+    // product), for a product that was selling before it was advertised.
+    since: date("since", { mode: "string" }),
+    updatedByName: text("updated_by_name").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: createdAt(),
+  },
+  (t) => [check("marketing_spend_not_negative", sql`${t.amount} >= 0`)],
+).enableRLS();
+
+export const marketingSpendLog = pgTable(
+  "marketing_spend_log",
+  {
+    id: id(),
+    spendId: uuid("spend_id")
+      .notNull()
+      .references(() => marketingSpend.id, { onDelete: "cascade" }),
+    // The day the figure was changed (a calendar day, no time of day).
+    day: date("day", { mode: "string" }).notNull(),
+    before: money("before").notNull(),
+    after: money("after").notNull(),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "set null" }),
+    userName: text("user_name").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("marketing_spend_log_spend_idx").on(t.spendId, t.createdAt),
+    index("marketing_spend_log_day_idx").on(t.day),
+  ],
+).enableRLS();
+
 // Money paid to a member of staff: a salary payment, or an advance on one.
 //
 //   - An advance is money given early. It stays "outstanding" until a salary
