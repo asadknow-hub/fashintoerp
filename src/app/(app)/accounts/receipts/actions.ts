@@ -13,6 +13,7 @@ import {
   orders,
 } from "@/db/schema";
 import { audit } from "@/lib/audit";
+import { isOurUrl, removeFile } from "@/lib/media";
 import { paidOnFirstOrderIs, undoExchange } from "@/lib/held-pieces";
 import { requireUser } from "@/lib/auth";
 import { formatMoney, isUuid } from "@/lib/format";
@@ -507,25 +508,66 @@ export async function recheckReceipt(receiptId: string): Promise<ActionState> {
 class Refused extends Error {}
 type SQL = ReturnType<typeof sql>;
 
-// Ticked once the money of an accepted statement has arrived (and unticked
-// if that was a mistake).
-export async function setReceiptPaid(receiptId: string, paid: boolean): Promise<ActionState> {
+// Recorded once the money of an accepted statement has arrived: the day it
+// came in, how (bank transfer or cash) and, if there is one, a picture that
+// proves it. Saving again changes those. `paid: false` takes it all back
+// (the money did not arrive after all).
+export async function setReceiptPaid(
+  receiptId: string,
+  paid: boolean,
+  details?: { day?: string; method?: string; proofUrl?: string | null },
+): Promise<ActionState> {
   const user = await requireUser();
   if (user.role === "staff") return NOT_FOR_STAFF;
   if (!isUuid(String(receiptId))) return { error: "That statement no longer exists." };
+  const { timezone } = await getPrefs();
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+  const day = String(details?.day ?? "") || today;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(day + "T00:00:00Z"))) {
+    return { error: "Choose the day the money was received." };
+  }
+  if (day > today) return { error: "The day the money was received can't be in the future." };
+  const method = details?.method === "cash" ? "cash" : "bank";
+  // A proof is a file in our own storage, or none; left out, the one that
+  // is there stays.
+  const proof = details?.proofUrl;
+  if (typeof proof === "string" && !isOurUrl(proof)) return { error: "Unknown file." };
+
+  const [before] = await db
+    .select({ proofUrl: deliveryReceipts.proofUrl })
+    .from(deliveryReceipts)
+    .where(eq(deliveryReceipts.id, receiptId));
   const [receipt] = await db
     .update(deliveryReceipts)
-    .set({ receivedAt: paid === true ? sql`now()` : null })
+    .set(
+      paid === true
+        ? {
+            receivedAt: sql`coalesce(${deliveryReceipts.receivedAt}, now())`,
+            receivedOn: day,
+            paymentMethod: method,
+            ...(proof !== undefined && { proofUrl: proof }),
+          }
+        : { receivedAt: null, receivedOn: null, paymentMethod: null, proofUrl: null },
+    )
     .where(and(eq(deliveryReceipts.id, receiptId), isNotNull(deliveryReceipts.acceptedAt)))
     .returning({ invoiceNo: deliveryReceipts.invoiceNo, total: deliveryReceipts.statedTotal });
   if (!receipt) return { error: "Accept the statement first." };
+  // A proof that was replaced or taken away is not kept in storage.
+  const gone = paid === true ? (proof !== undefined && before?.proofUrl !== proof ? before?.proofUrl : null) : before?.proofUrl;
+  if (gone) await removeFile(gone);
   await audit(user, {
     area: "money",
     action: "money.receipt_paid",
     subject: `Delivery receipt ${receipt.invoiceNo}`,
     summary:
       paid === true
-        ? `Marked ${formatMoney(receipt.total)} as received from the delivery company`
+        ? `Marked ${formatMoney(receipt.total)} as received from the delivery company on ${day}, by ${method === "cash" ? "cash" : "bank transfer"}` +
+          (proof ? ", with a receipt proof" : "")
         : "Marked the money as not received yet",
   });
   pagesChanged();
@@ -546,7 +588,9 @@ export async function deleteReceipt(receiptId: string): Promise<ActionState> {
       invoiceNo: deliveryReceipts.invoiceNo,
       companyId: deliveryReceipts.companyId,
       accepted: deliveryReceipts.acceptedAt,
+      proofUrl: deliveryReceipts.proofUrl,
     });
+  if (gone?.proofUrl) await removeFile(gone.proofUrl);
   if (gone) {
     const [company] = await db
       .select({ name: deliveryCompanies.name })

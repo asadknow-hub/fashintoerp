@@ -651,6 +651,11 @@ export const deliveryReceipts = pgTable(
     acceptedByName: text("accepted_by_name"),
     // Set when the money itself arrived.
     receivedAt: timestamp("received_at", { withTimezone: true }),
+    // What was recorded about that money: the day it came in, how ("bank" or
+    // "cash"), and the proof of it (a picture of the transfer or the slip).
+    receivedOn: date("received_on", { mode: "string" }),
+    paymentMethod: text("payment_method", { enum: ["bank", "cash"] }),
+    proofUrl: text("proof_url"),
   },
   (t) => [
     // The same statement can't be saved twice.

@@ -1,11 +1,31 @@
 "use client";
 
 import { confirmBox } from "@/components/ask";
-import { BadgeCheck, FileUp, RefreshCw, Trash2 } from "lucide-react";
+import {
+  BadgeCheck,
+  Banknote,
+  CalendarCheck,
+  Ellipsis,
+  FileSearch,
+  FileText,
+  ImageUp,
+  Info,
+  Landmark,
+  RefreshCw,
+  Trash2,
+  Undo2,
+} from "lucide-react";
 import { IntentLink as Link } from "@/components/intent-link";
+import { storeFile } from "@/components/media-manager";
+import { Modal } from "@/components/modal";
+import { IMAGE_TYPES, MAX_IMAGE_BYTES, type MediaMode } from "@/lib/media-rules";
+import { methodLabel as methodName } from "@/lib/salary";
 import { useRouter } from "next/navigation";
-import { useRef, useState, useTransition } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { acceptReceipt, deleteReceipt, recheckReceipt, setReceiptPaid } from "./actions";
+
+// What is recorded about a statement's money once it has arrived.
+export type Payment = { day: string | null; method: "bank" | "cash" | null; proofUrl: string | null };
 
 // The box that takes the PDF a delivery company sent. The file is read by
 // the system and opens as a statement "to check": nothing changes until it
@@ -20,10 +40,13 @@ export function UploadStatement({ companies }: { companies: { id: string; name: 
   const usual =
     companies.find((company) => /turbo\s*dash/i.test(company.name))?.id ?? companies[0]?.id ?? "";
 
+  const [picked, setPicked] = useState<string | null>(null);
+  const [over, setOver] = useState(false);
+
   return (
     <form
       data-upload-statement
-      className="card flex flex-wrap items-end gap-3 p-3"
+      className="grid items-end gap-x-4 gap-y-3 md:grid-cols-[minmax(0,1fr)_14rem_auto]"
       onSubmit={async (event) => {
         event.preventDefault();
         if (busy || moving) return;
@@ -36,6 +59,7 @@ export function UploadStatement({ companies }: { companies: { id: string; name: 
           if (response.ok && answer.id) {
             const id = answer.id;
             if (file.current) file.current.value = "";
+            setPicked(null);
             startMove(() => {
               // The list of statements the browser holds is out of date now.
               router.refresh();
@@ -51,21 +75,53 @@ export function UploadStatement({ companies }: { companies: { id: string; name: 
         }
       }}
     >
-      <label className="block min-w-64 flex-1">
-        <span className="label">The statement they sent (PDF)</span>
-        <input
-          ref={file}
-          type="file"
-          name="file"
-          required
-          accept="application/pdf,.pdf"
-          className="input cursor-pointer py-1 file:mr-3 file:cursor-pointer file:rounded-md file:border-0 file:bg-brand-100 file:px-3 file:py-1 file:text-xs file:font-semibold file:text-brand"
-        />
-      </label>
-      {companies.length > 1 ? (
+      <div className="block min-w-0">
+        <span className="label">Upload Statement (PDF)</span>
+        {/* The whole strip is the file box: click it, or drop the PDF on it. */}
+        <label
+          data-drop
+          onDragOver={(event) => {
+            event.preventDefault();
+            setOver(true);
+          }}
+          onDragLeave={() => setOver(false)}
+          onDrop={(event) => {
+            event.preventDefault();
+            setOver(false);
+            const dropped = event.dataTransfer.files;
+            if (!dropped.length || !file.current) return;
+            file.current.files = dropped;
+            setPicked(dropped[0].name);
+          }}
+          className={
+            "flex h-10 cursor-pointer items-center gap-2.5 rounded-lg border px-3 text-sm " +
+            (over ? "border-brand bg-brand-50" : "border-stone-200 bg-stone-100/70 hover:border-brand-300")
+          }
+        >
+          <FileText className="size-4 shrink-0 text-brand" />
+          {picked ? (
+            <span className="min-w-0 truncate font-semibold text-stone-900">{picked}</span>
+          ) : (
+            <span className="min-w-0 truncate text-stone-600">
+              <b className="font-semibold text-brand">Choose PDF file</b> or drag and drop
+            </span>
+          )}
+          <input
+            ref={file}
+            type="file"
+            name="file"
+            required
+            accept="application/pdf,.pdf"
+            aria-label="The statement they sent (PDF)"
+            onChange={(event) => setPicked(event.target.files?.[0]?.name ?? null)}
+            className="sr-only"
+          />
+        </label>
+      </div>
+      {companies.length > 0 ? (
         <label className="block">
           <span className="label">From</span>
-          <select name="companyId" defaultValue={usual} className="input">
+          <select name="companyId" defaultValue={usual} className="input h-10">
             {companies.map((company) => (
               <option key={company.id} value={company.id}>
                 {company.name}
@@ -76,16 +132,23 @@ export function UploadStatement({ companies }: { companies: { id: string; name: 
       ) : (
         <input type="hidden" name="companyId" value={usual} />
       )}
-      <button type="submit" disabled={busy || moving || companies.length === 0} className="btn">
-        <FileUp className="size-4" /> {busy || moving ? "Reading…" : "Check statement"}
+      <button
+        type="submit"
+        disabled={busy || moving || companies.length === 0}
+        className="btn h-10 px-8 max-md:w-full"
+      >
+        <FileSearch className="size-4" /> {busy || moving ? "Reading…" : "Upload Statement"}
       </button>
+      <p className="flex items-start gap-1.5 text-xs text-stone-500 md:col-span-3">
+        <Info className="mt-px size-3.5 shrink-0" />
+        Upload the PDF exactly as they sent it. It will be read line by line and matched against
+        your orders; nothing changes until you accept it.
+      </p>
       {companies.length === 0 && (
-        <p className="w-full text-xs text-amber-800">
-          Add the delivery company in Settings first.
-        </p>
+        <p className="text-xs text-amber-800 md:col-span-3">Add the delivery company in Settings first.</p>
       )}
       {error && (
-        <p role="alert" className="w-full text-sm font-semibold text-rose-700">
+        <p role="alert" className="text-sm font-semibold text-rose-700 md:col-span-3">
           {error.text}{" "}
           {error.id && (
             <Link href={`/accounts/receipts/${error.id}`} className="underline">
@@ -95,6 +158,335 @@ export function UploadStatement({ companies }: { companies: { id: string; name: 
         </p>
       )}
     </form>
+  );
+}
+
+// "Money received": the day it came in, how, and a picture that proves it.
+export function MoneyReceived({
+  id,
+  invoiceNo,
+  total,
+  today,
+  mode,
+  payment,
+  onClose,
+}: {
+  id: string;
+  invoiceNo: string;
+  // The statement's net total, written out ("AED 1,268.00").
+  total: string;
+  today: string;
+  // Where files go: "off" when storage is not connected (no proof then).
+  mode: MediaMode;
+  // What is recorded already, when this is a correction.
+  payment: Payment | null;
+  onClose: () => void;
+}) {
+  const [day, setDay] = useState(payment?.day ?? today);
+  const [method, setMethod] = useState<"bank" | "cash">(payment?.method ?? "bank");
+  const [proof, setProof] = useState<File | null>(null);
+  // The proof saved before is kept unless it is taken away or replaced.
+  const [keep, setKeep] = useState(!!payment?.proofUrl);
+  const [error, setError] = useState<string | null>(null);
+  const [working, start] = useTransition();
+  const [sent, setSent] = useState(0);
+  // The picture chosen, shown before it is sent.
+  const shown = useMemo(() => (proof ? URL.createObjectURL(proof) : null), [proof]);
+  useEffect(
+    () => () => {
+      if (shown) URL.revokeObjectURL(shown);
+    },
+    [shown],
+  );
+  const tile = (value: "bank" | "cash", Icon: typeof Landmark) => (
+    <label
+      className={
+        "flex cursor-pointer items-center justify-center gap-2 rounded-lg border px-3 py-2 text-sm font-semibold " +
+        (method === value ? "border-brand bg-brand-50 text-brand" : "border-stone-200 bg-white")
+      }
+    >
+      <input
+        type="radio"
+        name="method"
+        value={value}
+        checked={method === value}
+        onChange={() => setMethod(value)}
+        className="sr-only"
+      />
+      <Icon className="size-4" /> {methodName[value]}
+    </label>
+  );
+
+  return (
+    <Modal
+      title={payment ? `Payment of ${invoiceNo}` : `Money received for ${invoiceNo}`}
+      subtitle={`${total} from the delivery company`}
+      onClose={onClose}
+    >
+      <form
+        data-money-received
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (working) return;
+          setError(null);
+          start(async () => {
+            try {
+              let proofUrl: string | null | undefined = keep ? undefined : null;
+              if (proof) {
+                if (!IMAGE_TYPES.includes(proof.type)) {
+                  return setError("The proof has to be a picture (a photo or a screenshot).");
+                }
+                if (proof.size > MAX_IMAGE_BYTES) return setError("That picture is too big (10 MB at most).");
+                proofUrl = await storeFile(mode, "receipts", proof, setSent);
+              }
+              const result = await setReceiptPaid(id, true, { day, method, proofUrl });
+              if (result?.error) setError(result.error);
+              else onClose();
+            } catch (problem) {
+              setError(problem instanceof Error ? problem.message : "The picture could not be sent.");
+            }
+          });
+        }}
+      >
+        <div className="space-y-3 p-4 text-sm">
+          <label className="block">
+            <span className="label">Money received on</span>
+            <input
+              type="date"
+              name="day"
+              required
+              value={day}
+              max={today}
+              onChange={(event) => setDay(event.target.value)}
+              className="input"
+            />
+          </label>
+          <div>
+            <span className="label">Payment method</span>
+            <div className="grid grid-cols-2 gap-2">
+              {tile("bank", Landmark)}
+              {tile("cash", Banknote)}
+            </div>
+          </div>
+          <div>
+            <span className="label">Receipt proof (optional)</span>
+            {mode === "off" ? (
+              <p className="text-xs text-stone-500">
+                File storage is not connected, so a picture can&apos;t be added.
+              </p>
+            ) : (
+              <div className="flex items-center gap-3">
+                {(shown || (keep && payment?.proofUrl)) && (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={shown ?? payment!.proofUrl!}
+                    alt="Receipt proof"
+                    className="size-14 shrink-0 rounded-lg border border-stone-200 object-cover"
+                  />
+                )}
+                <label className="btn-secondary cursor-pointer">
+                  <ImageUp className="size-4" />
+                  {shown || (keep && payment?.proofUrl) ? "Change picture" : "Add a picture"}
+                  <input
+                    type="file"
+                    accept={IMAGE_TYPES.join(",")}
+                    aria-label="Receipt proof"
+                    onChange={(event) => {
+                      const chosen = event.target.files?.[0] ?? null;
+                      setProof(chosen);
+                      if (chosen) setKeep(false);
+                    }}
+                    className="sr-only"
+                  />
+                </label>
+                {(shown || (keep && payment?.proofUrl)) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProof(null);
+                      setKeep(false);
+                    }}
+                    className="cursor-pointer text-xs font-semibold text-rose-700 hover:underline"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+            )}
+            <span className="mt-1 block text-xs text-stone-500">
+              A photo or screenshot of the transfer or the cash slip.
+            </span>
+          </div>
+          {error && (
+            <p role="alert" className="text-sm font-semibold text-rose-700">
+              {error}
+            </p>
+          )}
+        </div>
+        <footer className="flex flex-wrap items-center justify-end gap-2 border-t border-stone-200 bg-stone-50 px-4 py-3">
+          <button type="button" onClick={onClose} className="btn-secondary">
+            Cancel
+          </button>
+          <button type="submit" disabled={working} className="btn px-5">
+            <CalendarCheck className="size-4" />
+            {working ? (proof && sent < 100 ? `Sending… ${Math.round(sent)}%` : "Saving…") : payment ? "Save" : "Money received"}
+          </button>
+        </footer>
+      </form>
+    </Modal>
+  );
+}
+
+// The "…" at the end of a statement's row: open it, record its money, or
+// take it out.
+export function StatementActions({
+  id,
+  invoiceNo,
+  total,
+  accepted,
+  payment,
+  today,
+  mode,
+}: {
+  id: string;
+  invoiceNo: string;
+  total: string;
+  accepted: boolean;
+  // Set once the money has arrived.
+  payment: Payment | null;
+  today: string;
+  mode: MediaMode;
+}) {
+  const router = useRouter();
+  const button = useRef<HTMLButtonElement>(null);
+  // Where the little list opens: under the button, wherever the table is.
+  const [at, setAt] = useState<{ top: number; right: number } | null>(null);
+  const [paying, setPaying] = useState(false);
+  const [working, start] = useTransition();
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!at) return;
+    const close = (event: Event) => {
+      if (event.type === "keydown" && (event as KeyboardEvent).key !== "Escape") return;
+      if (event.type === "mousedown" && (event.target as HTMLElement).closest("[data-statement-menu]")) return;
+      setAt(null);
+    };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", close);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", close);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [at]);
+  const run = (action: () => Promise<{ error?: string; go?: string } | null>) =>
+    start(async () => {
+      const result = await action();
+      setError(result?.error ?? null);
+      // (Deleting from the list stays on the list.)
+      if (result?.go && result.go !== "/accounts/receipts") router.push(result.go);
+    });
+  const item = "flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-sm hover:bg-stone-100";
+
+  return (
+    <>
+      <button
+        ref={button}
+        type="button"
+        aria-label={`Actions for statement ${invoiceNo}`}
+        aria-expanded={at !== null}
+        disabled={working}
+        onClick={() => {
+          if (at) return setAt(null);
+          const box = button.current!.getBoundingClientRect();
+          setAt({ top: box.bottom + 4, right: Math.max(8, window.innerWidth - box.right) });
+        }}
+        className="btn-secondary btn-sm px-2"
+      >
+        <Ellipsis className="size-4" />
+      </button>
+      {at && (
+        <div
+          data-statement-menu
+          role="menu"
+          style={{ top: at.top, right: at.right }}
+          className="card fixed z-40 w-60 overflow-hidden py-1 text-stone-800 shadow-lg"
+          onClick={() => setAt(null)}
+        >
+          <Link href={`/accounts/receipts/${id}`} className={item} role="menuitem">
+            <FileSearch className="size-4 text-stone-500" /> {accepted ? "Open the statement" : "Check and accept it"}
+          </Link>
+          {accepted && (
+            <button type="button" role="menuitem" className={item} onClick={() => setPaying(true)}>
+              <CalendarCheck className="size-4 text-emerald-600" />
+              {payment ? "Change the payment details" : "Money received…"}
+            </button>
+          )}
+          {accepted && payment && (
+            <button
+              type="button"
+              role="menuitem"
+              className={item}
+              onClick={async () => {
+                if (
+                  await confirmBox(`Mark the money of ${invoiceNo} as not received after all? Its date, method and proof are cleared.`, {
+                    title: "Money not received",
+                    yes: "Yes, not received",
+                    danger: true,
+                  })
+                ) {
+                  run(() => setReceiptPaid(id, false));
+                }
+              }}
+            >
+              <Undo2 className="size-4 text-stone-500" /> Money not received after all
+            </button>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            className={item + " text-rose-700"}
+            onClick={async () => {
+              if (
+                await confirmBox(
+                  accepted
+                    ? `Delete statement ${invoiceNo}? Its orders will show as owed again. What it marked on the orders stays.`
+                    : `Discard statement ${invoiceNo}? Nothing was changed by it.`,
+                  {
+                    title: accepted ? "Delete statement" : "Discard statement",
+                    yes: accepted ? "Delete" : "Discard",
+                    danger: true,
+                  },
+                )
+              ) {
+                run(() => deleteReceipt(id));
+              }
+            }}
+          >
+            <Trash2 className="size-4" /> {accepted ? "Delete" : "Discard"}
+          </button>
+        </div>
+      )}
+      {paying && (
+        <MoneyReceived
+          id={id}
+          invoiceNo={invoiceNo}
+          total={total}
+          today={today}
+          mode={mode}
+          payment={payment}
+          onClose={() => setPaying(false)}
+        />
+      )}
+      {error && (
+        <p role="alert" className="mt-1 text-xs font-semibold text-rose-700">
+          {error}
+        </p>
+      )}
+    </>
   );
 }
 
@@ -108,11 +500,21 @@ export function ReceiptControls({
   toMark,
   toCorrect,
   toCheck,
+  total,
+  today,
+  mode,
+  payment,
 }: {
   id: string;
   invoiceNo: string;
   accepted: boolean;
   paid: boolean;
+  // For recording the money: the net total written out, today's date, where
+  // files go, and what is recorded already.
+  total: string;
+  today: string;
+  mode: MediaMode;
+  payment: Payment | null;
   // How many orders accepting would mark, how many figures it would take
   // from the statement, and how many lines it would leave for a person.
   toMark: number;
@@ -124,6 +526,7 @@ export function ReceiptControls({
   const [error, setError] = useState<string | null>(null);
   // What "Check again" found, said in words.
   const [said, setSaid] = useState<string | null>(null);
+  const [paying, setPaying] = useState(false);
   const run = (action: () => Promise<{ error?: string; go?: string; ok?: string } | null>, say = false) =>
     start(async () => {
       const result = await action();
@@ -177,11 +580,43 @@ export function ReceiptControls({
         <button
           type="button"
           disabled={working}
-          onClick={() => run(() => setReceiptPaid(id, !paid))}
+          data-money-button
+          onClick={() => setPaying(true)}
           className={paid ? "btn-secondary" : "btn"}
         >
-          {paid ? "Money not received after all" : "Money received"}
+          <CalendarCheck className="size-4" /> {paid ? "Payment details" : "Money received"}
         </button>
+      )}
+      {accepted && paid && (
+        <button
+          type="button"
+          disabled={working}
+          onClick={async () => {
+            if (
+              await confirmBox(`Mark the money of ${invoiceNo} as not received after all? Its date, method and proof are cleared.`, {
+                title: "Money not received",
+                yes: "Yes, not received",
+                danger: true,
+              })
+            ) {
+              run(() => setReceiptPaid(id, false));
+            }
+          }}
+          className="btn-secondary"
+        >
+          Money not received after all
+        </button>
+      )}
+      {paying && (
+        <MoneyReceived
+          id={id}
+          invoiceNo={invoiceNo}
+          total={total}
+          today={today}
+          mode={mode}
+          payment={payment}
+          onClose={() => setPaying(false)}
+        />
       )}
       <button
         type="button"

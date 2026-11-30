@@ -25,6 +25,7 @@ import {
   settled,
   type Verdict,
 } from "@/lib/receipts";
+import { mediaMode } from "@/lib/media";
 import { getPrefs } from "@/lib/settings";
 import { ReceiptControls } from "../receipt-controls";
 import { type SettleRow, SettleTable, type Tone } from "../settle-table";
@@ -165,6 +166,12 @@ export default async function ReceiptPage({ params }: PageProps<"/accounts/recei
   // the statement's period, still owed, and not on it: possibly forgotten.
   const onIt = lines.flatMap((line) => (line.orderId ? [line.orderId] : [])).concat(liveIds);
   const eventDay = sql`(${eventAt} at time zone ${timezone})::date`;
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
   const left =
     statement.periodFrom && statement.periodTo
       ? await db
@@ -213,6 +220,18 @@ export default async function ReceiptPage({ params }: PageProps<"/accounts/recei
               toMark={rows.filter((row) => row.marks).length}
               toCorrect={rows.reduce((sum, row) => sum + row.fixes, 0)}
               toCheck={count(["check", "missing"])}
+              total={formatMoney(statement.statedTotal, currency)}
+              today={today}
+              mode={mediaMode()}
+              payment={
+                statement.receivedAt
+                  ? {
+                      day: statement.receivedOn,
+                      method: statement.paymentMethod,
+                      proofUrl: statement.proofUrl,
+                    }
+                  : null
+              }
             />
           </div>
         </div>
@@ -245,7 +264,23 @@ export default async function ReceiptPage({ params }: PageProps<"/accounts/recei
         Uploaded by {statement.uploadedByName} on {formatDateTime(statement.createdAt, timezone)}
         {statement.acceptedAt &&
           ` · accepted by ${statement.acceptedByName ?? "—"} on ${formatDateTime(statement.acceptedAt, timezone)}`}
-        {statement.receivedAt && ` · money received ${formatDate(statement.receivedAt, timezone)}`}
+        {statement.receivedAt &&
+          ` · money received ${statement.receivedOn ? dayText(statement.receivedOn) : formatDate(statement.receivedAt, timezone)}` +
+            (statement.paymentMethod ? ` by ${statement.paymentMethod === "cash" ? "cash" : "bank transfer"}` : "")}
+        {statement.receivedAt && statement.proofUrl && (
+          <>
+            {" · "}
+            <a
+              href={statement.proofUrl}
+              target="_blank"
+              rel="noreferrer"
+              data-proof-link
+              className="font-semibold text-brand hover:underline"
+            >
+              receipt proof
+            </a>
+          </>
+        )}
         {Math.abs(added - Number(statement.statedTotal)) > 0.05 &&
           ` · its lines add up to ${formatMoney(added, currency)}`}
       </p>

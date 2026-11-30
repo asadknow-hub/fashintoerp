@@ -64,7 +64,7 @@ function sendLocal(file: File, onProgress: (percent: number) => void) {
 }
 
 // Sends one file to storage and returns its address.
-async function storeFile(
+export async function storeFile(
   mode: MediaMode,
   folder: string,
   file: File,

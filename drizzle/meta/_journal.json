@@ -239,6 +239,13 @@
       "when": 1795992774320,
       "tag": "0033_back_for",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1796045551009,
+      "tag": "0034_receipt_payment",
+      "breakpoints": true
     }
   ]
 }
