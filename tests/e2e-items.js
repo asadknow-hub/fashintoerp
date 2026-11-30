@@ -371,7 +371,8 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
 
   /* ---------- Create Order: the same customer, typed a little differently ---------- */
   {
-    // "Part Returner" is saved with +971551230001.
+    // "Part Returner" is an older record, saved with the country code.
+    sql("update customers set phone = '+971551230001' where name = 'Part Returner'");
     const open = async () => {
       await staff.goto(BASE + "/orders/new");
       await staff.locator('input[aria-label="Product"]:visible').first().waitFor();

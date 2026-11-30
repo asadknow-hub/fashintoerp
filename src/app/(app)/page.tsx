@@ -89,7 +89,9 @@ export default async function DashboardPage() {
     // Housekeeping an owner should not forget.
     db
       .select({
-        backupDue: sql<boolean>`(select ${settings.lastBackupAt} is null or ${settings.lastBackupAt} < now() - interval '7 days' from ${settings} limit 1)`,
+        // The system saves a copy by itself every day; an owner is only told
+        // when that has stopped and they have not downloaded one either.
+        backupDue: sql<boolean>`(select (${settings.lastBackupAt} is null or ${settings.lastBackupAt} < now() - interval '7 days') and (${settings.lastAutoBackupAt} is null or ${settings.lastAutoBackupAt} < now() - interval '3 days') from ${settings} limit 1)`,
         hasData: sql<boolean>`exists (select 1 from ${products})`,
         hasCode: sql<boolean>`${users.recoveryHash} is not null`,
         duties: users.duties,
@@ -102,7 +104,7 @@ export default async function DashboardPage() {
     user.role !== "staff"
       ? [
           care?.backupDue && care.hasData
-            ? "You haven't downloaded a safety copy of your data in the last 7 days."
+            ? "No safety copy of your data was saved in the last 3 days. Download one in Settings."
             : null,
           care && !care.hasCode
             ? "You have no recovery code, so a forgotten password could lock you out."

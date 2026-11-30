@@ -34,6 +34,10 @@ export const settings = pgTable("settings", {
   timezone: text("timezone").notNull().default("UTC"),
   // When an owner last downloaded a safety copy of the data.
   lastBackupAt: timestamp("last_backup_at", { withTimezone: true }),
+  // When the system last saved a safety copy by itself, and when it last
+  // set out to (so a copy that fails is tried again, but not at once).
+  lastAutoBackupAt: timestamp("last_auto_backup_at", { withTimezone: true }),
+  autoBackupTriedAt: timestamp("auto_backup_tried_at", { withTimezone: true }),
   createdAt: createdAt(),
 }).enableRLS();
 

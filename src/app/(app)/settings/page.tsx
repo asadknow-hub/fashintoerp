@@ -192,22 +192,39 @@ export default async function SettingsPage() {
             <h2 className="text-sm font-bold text-stone-900">
               Safety copy of your data
             </h2>
-            <div className="card space-y-2 p-3">
+            <div className="card space-y-2 p-3" data-safety-copy>
               <p className="text-sm text-stone-600">
-                Downloads everything (products, stock, orders, customers, activity log)
-                as one file. Keep it somewhere safe, for example in your email
-                or Google Drive. Do this every week.
+                The system saves a copy of everything (products, stock, orders, customers,
+                activity log) by itself once a day, and keeps the last 30 days of them.
+              </p>
+              <p className="text-sm font-medium" data-auto-copy>
+                {business?.lastAutoBackupAt
+                  ? `Last automatic copy: ${formatDateTime(business.lastAutoBackupAt, business.timezone)}`
+                  : "No automatic copy yet. The first one is saved within a day."}
+              </p>
+              <p className="text-sm text-stone-600">
+                You can also download a copy as one file and keep it somewhere of your own, for
+                example in your email or Google Drive. Once a month is a good habit.
               </p>
               <p className="text-sm font-medium">
                 {business?.lastBackupAt
                   ? `Last downloaded: ${formatDateTime(business.lastBackupAt, business.timezone)}`
                   : "Never downloaded yet."}
               </p>
-              <form method="post" action="/api/backup">
-                <button type="submit" className="btn">
-                  Download backup
-                </button>
-              </form>
+              <div className="flex flex-wrap gap-2">
+                <form method="post" action="/api/backup">
+                  <button type="submit" className="btn">
+                    Download backup
+                  </button>
+                </form>
+                {business?.lastAutoBackupAt && (
+                  <form method="post" action="/api/backup/latest">
+                    <button type="submit" className="btn-secondary">
+                      Download the latest automatic copy
+                    </button>
+                  </form>
+                )}
+              </div>
             </div>
           </section>
         )}

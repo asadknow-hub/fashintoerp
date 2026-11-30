@@ -21,6 +21,7 @@ import { requireUser } from "@/lib/auth";
 import {
   amount,
   cleanPhone,
+  localPhone,
   digitsApart,
   formatDateTime,
   formatMoney,
@@ -229,7 +230,7 @@ export async function createOrder(
 ): Promise<ActionState> {
   const user = await requireUser();
   const name = upTo(120, text(form, "name"));
-  const phone = cleanPhone(text(form, "phone")) || null;
+  const phone = localPhone(text(form, "phone")) || null;
   const phone2 = cleanPhone(text(form, "phone2")) || null;
   const country = upTo(80, text(form, "country")) || null;
   const city = upTo(80, text(form, "city")) || null;
@@ -578,7 +579,7 @@ export async function editOrder(
   const full = form.has("name");
   if (full && user.role === "staff") return { error: "Only an Owner or the System Admin can change these details." };
   const name = upTo(120, text(form, "name"));
-  const phone = cleanPhone(text(form, "phone")) || null;
+  const phone = localPhone(text(form, "phone")) || null;
   const phone2 = cleanPhone(text(form, "phone2")) || null;
   const country = upTo(80, text(form, "country")) || null;
   const city = upTo(80, text(form, "city")) || null;

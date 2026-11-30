@@ -40,10 +40,12 @@ import { cameFromInside } from "@/lib/came-from";
 import { colorDot } from "@/lib/colors";
 import {
   cleanPhone,
+  localPhone,
   formatMoney,
   keepPlainDigits,
   samePhone,
   variantLabel,
+  zeroFirst,
 } from "@/lib/format";
 import { COUNTRIES, DEFAULT_COUNTRY, UAE_AREAS, UAE_CITIES } from "@/lib/locations";
 import { type HeldPiece, piecesOf, piecesPicked } from "@/lib/held";
@@ -1504,8 +1506,13 @@ function Editor({
                   name="phone"
                   inputMode="tel"
                   value={customer.phone}
-                  onChange={(event) => set({ phone: event.target.value })}
-                  onBlur={() => findCustomer()}
+                  onChange={(event) => set({ phone: zeroFirst(event.target.value) })}
+                  onBlur={() => {
+                    // Written the local way ("+971 55…" becomes "055…").
+                    const phone = localPhone(customer.phone);
+                    if (phone !== customer.phone) set({ phone });
+                    findCustomer(phone);
+                  }}
                   placeholder="Mobile Number"
                   className={inside}
                 />
@@ -1519,7 +1526,7 @@ function Editor({
                   inputMode="tel"
                   value={customer.phone2}
                   onChange={(event) => set({ phone2: event.target.value })}
-                  placeholder="Alternate Number"
+                  placeholder="Enter number they ordered from if differs"
                   className={inside}
                 />
               </IconBox>

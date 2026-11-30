@@ -165,6 +165,25 @@ export function samePhone(a: string, b: string) {
   return long.endsWith(short);
 }
 
+// Mobile 1 is always written the local way, starting with 0: "551234567",
+// "+971 55 123 4567" and "00971551234567" all become "0551234567". A number
+// of another country ("+44…", "0044…") is left as it was typed.
+export function localPhone(value: string) {
+  const phone = cleanPhone(value);
+  const abroad =
+    (phone.startsWith("+") && !phone.startsWith("+971")) || (phone.startsWith("00") && !phone.startsWith("00971"));
+  if (!phone || abroad) return phone;
+  const core = phoneCore(phone);
+  return core ? "0" + core : phone;
+}
+
+// While a mobile number is being typed: one that starts with any digit but
+// 0 gets the 0 in front at once.
+export function zeroFirst(typed: string) {
+  const value = typed.trimStart();
+  return /^[1-9]/.test(plainDigits(value)) ? "0" + value : typed;
+}
+
 // How alike two names are, from 0 (nothing in common) to 1 (the same),
 // whatever the capitals, spaces and dots: "Mohamed Irfan" and "Mohammed
 // Irfaan" come out close. (The share of letter pairs the two have in common.)

@@ -648,6 +648,23 @@ const waMessage = (id, text) => ({
   await page.waitForSelector('input[aria-label="Product"]');
   const line1 = page.locator("[data-line]").first();
   await page.fill('[name=name]', "Sara Khan");
+  // Mobile 1 always starts with 0; a number of another country is left alone
+  {
+    const mobile = page.locator("[name=phone]");
+    await mobile.pressSequentially("551234567");
+    const typed = await mobile.inputValue();
+    await mobile.fill("+971 55 123 4567");
+    await mobile.blur();
+    const withCode = await mobile.inputValue();
+    await mobile.fill("00971-55-1234567");
+    await mobile.blur();
+    const withZeros = await mobile.inputValue();
+    await mobile.fill("0551234567");
+    await mobile.blur();
+    check("order: Mobile 1 always starts with 0, however the number was typed", typed === "0551234567" && withCode === "0551234567" && withZeros === "0551234567" && (await mobile.inputValue()) === "0551234567", [typed, withCode, withZeros].join(" "));
+    check("order: Mobile 2 says what it is for", (await page.locator("[name=phone2]").getAttribute("placeholder")) === "Enter number they ordered from if differs" && (await mobile.getAttribute("placeholder")) === "Mobile Number");
+    await mobile.fill("");
+  }
   await page.fill('[name=phone]', "+92 300 123-4567");
   check("order: the screen is the Create Order (Sales) screen", (await page.locator("main h1:visible").innerText()) === "Create Order (Sales)" && (await page.locator("[data-crumbs]").innerText()).replace(/\s+/g, " ") === "Orders / Create Order");
   check("order: the country starts as the UAE", (await page.inputValue('select[aria-label="Country"]')) === "United Arab Emirates");
@@ -1996,6 +2013,34 @@ const waMessage = (id, text) => ({
   await page.waitForSelector("text=Last downloaded:");
   check("backup: the date of the last download is shown", true);
 
+  // the copy the system saves by itself, once a day
+  {
+    const fs = require("fs");
+    const dir = process.env.MEDIA_LOCAL_DIR + "/backups";
+    let files = [];
+    for (let i = 0; i < 60 && files.length === 0; i++) {
+      files = fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+      if (files.length === 0) await page.waitForTimeout(500);
+    }
+    const raw = files.length ? fs.readFileSync(dir + "/" + files[0]) : Buffer.alloc(0);
+    check("auto backup: the system saved a copy by itself, locked", files.length === 1 && /^erp-backup-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z-[0-9a-f]{32}\.json\.gz\.enc$/.test(files[0]) && raw.subarray(0, 5).toString() === "ERPC1" && raw.length > 200 && !raw.includes("customers") && !raw.includes("Sara"), files.join(","));
+    await page.reload();
+    const card = page.locator("[data-safety-copy]:visible");
+    await card.locator('[data-auto-copy]:has-text("Last automatic copy:")').waitFor();
+    check("auto backup: Settings says when the last one was saved and offers it", (await card.locator('button:has-text("Download the latest automatic copy")').count()) === 1);
+    const latest = await page.evaluate(async () => {
+      const response = await fetch("/api/backup/latest", { method: "POST" });
+      const text = await response.text();
+      let data = null;
+      try { data = JSON.parse(text); } catch {}
+      return { status: response.status, disposition: response.headers.get("content-disposition"), names: data ? Object.keys(data.tables) : [], by: data && data.takenBy, leaks: /password_?hash|recovery_?hash|token_?hash|"sessions"/i.test(text) };
+    });
+    check("auto backup: an Owner can download the latest one, opened", latest.status === 200 && latest.disposition.includes("erp-backup-automatic-") && ["orders", "order_items", "customers", "products", "variants", "transactions"].every((name) => latest.names.includes(name)) && latest.by === "The system, by itself" && latest.leaks === false, JSON.stringify(latest).slice(0, 400));
+    check("auto backup: signed-out visitors can't download it", (await fetch(BASE + "/api/backup/latest", { method: "POST" })).status === 401);
+    const once = execSync(`PGPASSWORD=erp psql -h localhost -U erp fashinto -Atc "select (last_auto_backup_at > now() - interval '1 hour')::text || (auto_backup_tried_at <= last_auto_backup_at)::text || (select count(*) from error_log where path = 'Automatic safety copy') from settings"`).toString().trim();
+    check("auto backup: it is noted as saved, and nothing went wrong", once === "truetrue0", once);
+  }
+
   // recovery code: get back in after a forgotten password
   const sqlOneEarly = (query) => execSync(`PGPASSWORD=erp psql -h localhost -U erp fashinto -Atc "${query}"`).toString().trim();
   const codeForm = page.locator('form:has(button:has-text("Create my recovery code")):visible');
@@ -2410,7 +2455,7 @@ const waMessage = (id, text) => ({
     ref: await page.locator('input[aria-label="Shipper Ref"]:visible').inputValue(),
     cod: await page.locator('input[aria-label="COD"]:visible').inputValue(),
   };
-  check("exchange: starts a new order for the same customer, with the next FO number, marked as an exchange", exchangeStart.banner.includes("Exchange for Order FO780") && exchangeStart.name === "Bundle Buyer" && exchangeStart.phone === "+971550001111" && exchangeStart.city === "Dubai" && exchangeStart.area === "Business Bay" && exchangeStart.ref === "781", JSON.stringify(exchangeStart));
+  check("exchange: starts a new order for the same customer, with the next FO number, marked as an exchange", exchangeStart.banner.includes("Exchange for Order FO780") && exchangeStart.name === "Bundle Buyer" && exchangeStart.phone === "0550001111" && exchangeStart.city === "Dubai" && exchangeStart.area === "Business Bay" && exchangeStart.ref === "781", JSON.stringify(exchangeStart));
   check("exchange: the COD starts as the delivery company's charge, and says where that money goes", exchangeStart.cod === "18.00" && exchangeStart.banner.includes("it stays with the delivery company"), exchangeStart.cod);
   // the pieces of the first order are listed, and what comes back has to be ticked
   const backPick = page.locator("[data-exchange-back]:visible");
@@ -2739,7 +2784,7 @@ const waMessage = (id, text) => ({
   await adminPage.locator("[data-order-side] >> text=Sara Khan Fixed").waitFor();
   const fixedSide = (await adminPage.locator("[data-order-side]").innerText()).replace(/\s+/g, " ");
   const fixedDb = sqlOne(`select c.name || '|' || c.phone || '|' || o.phone2 || '|' || o.area || '|' || o.street || '|' || o.cod_amount || '|' || o.instruction || '|' || o.shipping_address from orders o join customers c on c.id = o.customer_id where o.number = 1002`);
-  check("admin: edited details are saved on the order and its customer", fixedSide.includes("Sara Khan Fixed") && fixedSide.includes("+971550002222") && fixedSide.includes("+971550003333") && fixedSide.includes("Cluster D, Tower 1, JLT, Dubai") && fixedSide.includes("AED 75.00") && fixedSide.includes("Ring the bell") && fixedDb === "Sara Khan Fixed|+971550002222|+971550003333|JLT|Cluster D, Tower 1|75.00|Ring the bell|Cluster D, Tower 1, JLT, Dubai, United Arab Emirates", fixedSide + " | " + fixedDb);
+  check("admin: edited details are saved on the order and its customer", fixedSide.includes("Sara Khan Fixed") && fixedSide.includes("0550002222") && fixedSide.includes("+971550003333") && fixedSide.includes("Cluster D, Tower 1, JLT, Dubai") && fixedSide.includes("AED 75.00") && fixedSide.includes("Ring the bell") && fixedDb === "Sara Khan Fixed|0550002222|+971550003333|JLT|Cluster D, Tower 1|75.00|Ring the bell|Cluster D, Tower 1, JLT, Dubai, United Arab Emirates", fixedSide + " | " + fixedDb);
   check("admin: the money on the page follows the corrected COD", (await adminPage.locator("[data-order-return] [data-refund]").innerText()).trim() === "AED 65.00" && (await adminPage.locator("[data-order-summary]").innerText()).replace(/\s+/g, " ").includes("Total (COD) AED 75.00"));
   // an order entered by mistake: delete it and its pieces come back
   await admin.goto(BASE + "/orders/new");
@@ -2860,9 +2905,9 @@ const waMessage = (id, text) => ({
   await adminEdit.locator("[name=instruction]").fill("Leave with security");
   await adminEdit.locator('button:has-text("Save")').click();
   await adminEdit.waitFor({ state: "detached" });
-  await adminPage.locator("[data-order-side] >> text=+971559991234").waitFor();
+  await adminPage.locator("[data-order-side] >> text=0559991234").waitFor();
   const cardTimeline = (await adminPage.locator("[data-order-timeline]").innerText()).replace(/\s+/g, " ");
-  check("customer card: the pen fixes a wrong mobile number or a missing instruction", (await adminPage.locator("[data-order-side]").innerText()).includes("Leave with security") && cardTimeline.includes("Edited: mobile 1 +971559990000 → +971559991234; instruction Open to Check Allowed → Leave with security"), cardTimeline);
+  check("customer card: the pen fixes a wrong mobile number or a missing instruction", (await adminPage.locator("[data-order-side]").innerText()).includes("Leave with security") && cardTimeline.includes("Edited: mobile 1 0559990000 → 0559991234; instruction Open to Check Allowed → Leave with security"), cardTimeline);
   await adminPage.locator('button[aria-label="Edit this order"]').click();
   await adminEdit.locator('button:has-text("Delete Order")').click();
   const deleteBox = admin.locator("[data-delete-order]:visible");
@@ -3072,6 +3117,8 @@ const waMessage = (id, text) => ({
     await partner.locator("[data-activity]:visible").waitFor();
     const safety = await partnerContext.request.post(BASE + "/api/backup");
     check("roles: an Owner can open the activity log and download the backup", safety.status() === 200, String(safety.status()));
+    const autoCopy = await partnerContext.request.post(BASE + "/api/backup/latest");
+    check("roles: an Owner can download the latest automatic copy too", autoCopy.status() === 200, String(autoCopy.status()));
     await partner.goto(BASE + "/orders/" + sqlOne("select id from orders where tracking_number = 'FO779'"));
     await partner.locator('[data-order-page]:visible h1:has-text("Order FO779")').waitFor();
     check("roles: only the System Admin can correct an order's journey, not an Owner", (await partner.locator("[data-correct-journey]").count()) === 0 && (await partner.locator('[data-order-page]:visible button[aria-label="Edit this order"]').count()) === 1);
@@ -3305,6 +3352,7 @@ const waMessage = (id, text) => ({
     await page.waitForURL(BASE + "/");
     const staffTry = await page.request.post(BASE + "/api/receipts", { multipart: { companyId: company, file: { name: "s.pdf", mimeType: "application/pdf", buffer: require("fs").readFileSync(__dirname + "/sample-statement.pdf") } } });
     check("receipts: staff can neither open them nor upload a statement", staffTry.status() === 403);
+    check("auto backup: staff can't download a copy", (await page.request.post(BASE + "/api/backup/latest")).status() === 403 && (await page.request.post(BASE + "/api/backup")).status() === 403);
 
     // deleting an accepted statement puts its orders back as owed
     onceAsk(books, (d) => d.accept());

@@ -13,6 +13,8 @@ su postgres -c "pgbouncer -d /etc/pgbouncer/pgbouncer.ini" 2>/dev/null; sleep 2
 set -a; . ./.env.local; set +a
 export DATABASE_URL="postgres://erp:erp@127.0.0.1:6432/fashinto"
 npm run db:migrate 2>&1 | tail -1
+# Automatic safety copies of earlier runs go.
+if [ -n "$MEDIA_LOCAL_DIR" ]; then rm -rf "$MEDIA_LOCAL_DIR/backups"; fi
 if [ "$1" != "nobuild" ]; then npm run build 2>&1 | grep -i "error\|fail" | head; fi
 mkdir -p tests/shots
 (nohup npx next start -p 3000 > tests/shots/server.log 2>&1 &); sleep 6

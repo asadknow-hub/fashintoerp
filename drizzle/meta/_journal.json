@@ -246,6 +246,13 @@
       "when": 1796045551009,
       "tag": "0034_receipt_payment",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1796055007559,
+      "tag": "0035_auto_backup_and_mobile_zero",
+      "breakpoints": true
     }
   ]
 }
