@@ -1,6 +1,6 @@
 "use client";
 
-import { confirmBox } from "@/components/ask";
+import { askText, confirmBox } from "@/components/ask";
 import { Boxes, Pencil, Plus, Trash2 } from "lucide-react";
 import { startTransition, useActionState, useEffect, useState } from "react";
 import type { ActionState } from "@/components/action-form";
@@ -242,6 +242,54 @@ function BatchModal({
       : { by: "unit", text: "" },
   );
 
+  // Sizes and colors added in this form: they arrive with the batch. A new
+  // size gets a box for every color, a new color a box for every size.
+  const [moreSizes, setMoreSizes] = useState<string[]>([]);
+  const [moreColors, setMoreColors] = useState<string[]>([]);
+  const [fresh, setFresh] = useState<Record<string, string>>({});
+  const [addError, setAddError] = useState<string | null>(null);
+  const allSizes = [...sizes, ...moreSizes];
+  const allColors = [...colors, ...moreColors];
+  const cell = (color: string | null, size: string | null) => JSON.stringify([color, size]);
+  const isNew = (color: string | null, size: string | null) =>
+    (size !== null && moreSizes.includes(size)) || (color !== null && moreColors.includes(color));
+  const freshNow = (color: string | null, size: string | null) => {
+    const value = number(fresh[cell(color, size)] ?? "");
+    return value !== null && Number.isInteger(value) && value > 0 ? value : 0;
+  };
+  // What arrived of the new sizes and colors, in a row, a column, or in all.
+  const freshSum = (pick: (color: string | null, size: string | null) => boolean) =>
+    allColors.reduce(
+      (total, color) =>
+        total +
+        allSizes.reduce(
+          (inRow, size) => inRow + (isNew(color, size) && pick(color, size) ? freshNow(color, size) : 0),
+          0,
+        ),
+      0,
+    );
+  const addOption = async (part: "size" | "color") => {
+    const typed = await askText(
+      part === "size"
+        ? "The new size (3XL, say). It is added for every color of this product."
+        : "The new color. It is added in every size of this product.",
+      { title: part === "size" ? "Add a size" : "Add a color", yes: "Add" },
+    );
+    const name = (typed ?? "").trim().replace(/\s+/g, " ").slice(0, 40);
+    if (!name) return;
+    const there = (part === "size" ? allSizes : allColors).some(
+      (other) => (other ?? "").toLowerCase() === name.toLowerCase(),
+    );
+    if (there) return setAddError(`This product already has the ${part} "${name}".`);
+    setAddError(null);
+    if (part === "size") setMoreSizes((current) => [...current, name]);
+    else setMoreColors((current) => [...current, name]);
+  };
+  const dropOption = (part: "size" | "color", name: string) => {
+    if (part === "size") setMoreSizes((current) => current.filter((one) => one !== name));
+    else setMoreColors((current) => current.filter((one) => one !== name));
+  };
+
   const was = (v: BatchVariant) =>
     batch?.lines.find((line) => line.variantId === v.id)?.quantity ?? 0;
   const now = (v: BatchVariant) => {
@@ -252,7 +300,7 @@ function BatchModal({
     variants.find((v) => v.color === color && v.size === size);
   const sum = (list: BatchVariant[]) => list.reduce((total, v) => total + now(v), 0);
 
-  const pieces = recordOnly ? (number(plainUnits) ?? 0) : sum(variants);
+  const pieces = recordOnly ? (number(plainUnits) ?? 0) : sum(variants) + freshSum(() => true);
   const typedCost = number(cost.text);
   const total =
     typedCost === null ? null : cost.by === "total" ? typedCost : typedCost * pieces;
@@ -278,6 +326,20 @@ function BatchModal({
     for (const v of variants) {
       const raw = (typed[v.id] ?? "").trim();
       if (raw) data.set(`qty:${v.id}`, raw);
+    }
+    if (moreSizes.length || moreColors.length) {
+      data.set(
+        "added",
+        JSON.stringify({
+          sizes: moreSizes,
+          colors: moreColors,
+          quantities: allColors.flatMap((color) =>
+            allSizes
+              .filter((size) => isNew(color, size) && freshNow(color, size) > 0)
+              .map((size) => ({ size, color, quantity: freshNow(color, size) })),
+          ),
+        }),
+      );
     }
     onSave(data);
   };
@@ -363,16 +425,31 @@ function BatchModal({
                   <thead>
                     <tr>
                       <th className="th w-36">Color</th>
-                      {sizes.map((size) => (
+                      {allSizes.map((size) => (
                         <th key={size ?? "-"} className="th min-w-16 text-center">
                           {size ?? "One size"}
+                          {size !== null && moreSizes.includes(size) && (
+                            <NewMark onRemove={() => dropOption("size", size)} what={`size ${size}`} />
+                          )}
                         </th>
                       ))}
+                      <th className="th w-10 px-1 text-center">
+                        <button
+                          type="button"
+                          data-add-size
+                          aria-label="Add a size"
+                          title="Add a size"
+                          onClick={() => addOption("size")}
+                          className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md border border-brand bg-white text-brand hover:bg-brand-50"
+                        >
+                          <Plus className="size-3.5" strokeWidth={2.4} />
+                        </button>
+                      </th>
                       <th className="th w-20 text-center">Total</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {colors.map((color) => (
+                    {allColors.map((color) => (
                       <tr key={color ?? "-"} className="border-b border-stone-100">
                         <th className="px-3 py-1.5 text-left font-semibold whitespace-nowrap">
                           <span className="flex items-center gap-2">
@@ -381,10 +458,34 @@ function BatchModal({
                               style={{ backgroundColor: colorDot(color) }}
                             />
                             {color ?? "—"}
+                            {color !== null && moreColors.includes(color) && (
+                              <NewMark onRemove={() => dropOption("color", color)} what={`color ${color}`} />
+                            )}
                           </span>
                         </th>
-                        {sizes.map((size) => {
+                        {allSizes.map((size) => {
                           const v = find(color, size);
+                          if (!v && isNew(color, size)) {
+                            // A piece that does not exist yet: it is made
+                            // when the batch is saved.
+                            const at = cell(color, size);
+                            return (
+                              <td key={size ?? "-"} className="px-1 py-1 text-center">
+                                <input
+                                  inputMode="numeric"
+                                  data-new-piece
+                                  aria-label={`${color ?? ""} ${size ?? ""}`.trim() || "Quantity"}
+                                  value={fresh[at] ?? ""}
+                                  placeholder="0"
+                                  onChange={(event) =>
+                                    setFresh((current) => ({ ...current, [at]: event.target.value }))
+                                  }
+                                  className="input mx-auto w-16 border-brand-200 bg-brand-50 px-1 py-1 text-center"
+                                />
+                                <span className="mt-0.5 block text-[11px] text-brand">new</span>
+                              </td>
+                            );
+                          }
                           if (!v) {
                             return (
                               <td key={size ?? "-"} className="px-2 py-1.5 text-center text-stone-300">
@@ -423,20 +524,36 @@ function BatchModal({
                             </td>
                           );
                         })}
+                        <td />
                         <td className="bg-stone-50 px-3 py-1.5 text-center font-bold">
-                          {sum(variants.filter((v) => v.color === color))}
+                          {sum(variants.filter((v) => v.color === color)) +
+                            freshSum((itsColor) => itsColor === color)}
                         </td>
                       </tr>
                     ))}
+                    <tr>
+                      <td colSpan={allSizes.length + 3} className="px-3 py-2">
+                        <button
+                          type="button"
+                          data-add-color
+                          onClick={() => addOption("color")}
+                          className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-brand hover:underline"
+                        >
+                          <Plus className="size-3.5" strokeWidth={2.4} /> Add a color
+                        </button>
+                      </td>
+                    </tr>
                   </tbody>
                   <tfoot>
                     <tr className="bg-brand-100 font-bold">
                       <th className="px-3 py-2 text-left">Total</th>
-                      {sizes.map((size) => (
+                      {allSizes.map((size) => (
                         <td key={size ?? "-"} className="px-2 py-2 text-center">
-                          {sum(variants.filter((v) => v.size === size))}
+                          {sum(variants.filter((v) => v.size === size)) +
+                            freshSum((_color, itsSize) => itsSize === size)}
                         </td>
                       ))}
+                      <td />
                       <td className="bg-brand px-3 py-2 text-center text-white" data-batch-units>
                         {pieces}
                       </td>
@@ -447,8 +564,15 @@ function BatchModal({
               <p className="mt-2 text-xs text-stone-500">
                 {batch
                   ? "Changing a number here changes the stock by the difference."
-                  : "Saving adds these pieces to your stock."}
+                  : "Saving adds these pieces to your stock."}{" "}
+                A size or color that is new can be added with the + buttons: it is saved with the
+                batch.
               </p>
+              {addError && (
+                <p role="alert" className="mt-1 text-sm font-semibold text-rose-700">
+                  {addError}
+                </p>
+              )}
             </div>
           )}
 
@@ -502,5 +626,24 @@ function BatchModal({
         </footer>
       </form>
     </Modal>
+  );
+}
+
+// Beside a size or color that was added in the form: it is new, and can be
+// taken off again before saving.
+function NewMark({ onRemove, what }: { onRemove: () => void; what: string }) {
+  return (
+    <span className="ml-1 inline-flex items-center gap-0.5 rounded bg-brand-100 px-1 py-px align-middle text-[10px] font-bold text-brand-700">
+      new
+      <button
+        type="button"
+        aria-label={`Take off the new ${what}`}
+        title="Take it off again"
+        onClick={onRemove}
+        className="cursor-pointer leading-none hover:text-rose-700"
+      >
+        ×
+      </button>
+    </span>
   );
 }

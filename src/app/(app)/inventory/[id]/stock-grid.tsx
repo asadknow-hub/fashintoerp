@@ -1,7 +1,7 @@
 "use client";
 
-import { confirmBox } from "@/components/ask";
-import { Shirt } from "lucide-react";
+import { askText, confirmBox } from "@/components/ask";
+import { Pencil, Shirt } from "lucide-react";
 import {
   startTransition,
   useActionState,
@@ -15,8 +15,48 @@ import {
   adjustStockGrid,
   applyCount,
   deleteCount,
+  renameOption,
   saveCount,
 } from "../actions";
+
+// The small pencil beside a color or a size: puts its name right on every
+// piece of the product ("Bleu" → "Blue").
+function RenameOption({
+  productId,
+  part,
+  name,
+  onError,
+}: {
+  productId: string;
+  part: "color" | "size";
+  name: string;
+  onError: (message: string | null) => void;
+}) {
+  const [working, start] = useTransition();
+  return (
+    <button
+      type="button"
+      data-rename={part}
+      aria-label={`Rename the ${part} ${name}`}
+      title={`Rename this ${part}`}
+      disabled={working}
+      onClick={async () => {
+        const typed = await askText(
+          `The new name for the ${part} "${name}". It changes on every piece of this product, and on its orders.`,
+          { title: `Rename ${part}`, yes: "Rename", value: name },
+        );
+        if (typed === null || typed.trim() === "" || typed.trim() === name) return;
+        start(async () => {
+          const result = await renameOption(productId, part, name, typed);
+          onError(result?.error ?? null);
+        });
+      }}
+      className="ml-1 inline-flex size-5 cursor-pointer items-center justify-center rounded align-middle text-stone-400 opacity-0 group-hover/name:opacity-100 hover:bg-stone-200 hover:text-brand focus-visible:opacity-100 max-md:opacity-100"
+    >
+      <Pencil className="size-3" />
+    </button>
+  );
+}
 
 export type GridVariant = {
   id: string;
@@ -96,6 +136,8 @@ export function StockGrid({
   const [editing, setEditing] = useState<CountSnapshot | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [working, startWork] = useTransition();
+  // A rename that was refused (the name is taken, say).
+  const [renameError, setRenameError] = useState<string | null>(null);
 
   if (result !== seen) {
     setSeen(result);
@@ -241,8 +283,11 @@ export function StockGrid({
               <tr>
                 <th className="th w-36 rounded-l-lg max-md:sticky max-md:left-0 max-md:z-[1]">Color</th>
                 {sizes.map((size) => (
-                  <th key={size ?? "-"} className="th min-w-14 text-center">
+                  <th key={size ?? "-"} className="th group/name min-w-14 text-center">
                     {size ?? "One size"}
+                    {canEdit && size !== null && (
+                      <RenameOption productId={productId} part="size" name={size} onError={setRenameError} />
+                    )}
                   </th>
                 ))}
                 <th className="th w-20 rounded-r-lg text-center">Total</th>
@@ -251,13 +296,16 @@ export function StockGrid({
             <tbody>
               {colors.map((color) => (
                 <tr key={color ?? "-"} className="border-b border-stone-100">
-                  <th className="px-3 py-1.5 text-left font-semibold whitespace-nowrap max-md:sticky max-md:left-0 max-md:z-[1] max-md:bg-white">
+                  <th className="group/name px-3 py-1.5 text-left font-semibold whitespace-nowrap max-md:sticky max-md:left-0 max-md:z-[1] max-md:bg-white">
                     <span className="flex items-center gap-2">
                       <span
                         className="size-3 shrink-0 rounded-sm border border-stone-300"
                         style={{ backgroundColor: colorDot(color) }}
                       />
                       {color ?? "—"}
+                      {canEdit && color !== null && (
+                        <RenameOption productId={productId} part="color" name={color} onError={setRenameError} />
+                      )}
                     </span>
                   </th>
                   {sizes.map((size) => {
@@ -375,6 +423,11 @@ export function StockGrid({
             </tfoot>
           </table>
         </div>
+        {renameError && (
+          <p role="alert" data-rename-error className="px-4 pb-3 text-sm font-semibold text-rose-700">
+            {renameError}
+          </p>
+        )}
 
         {mode && (
           <div className="flex flex-wrap items-center gap-2 border-t border-stone-200 px-4 py-3">

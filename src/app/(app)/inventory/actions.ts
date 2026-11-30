@@ -515,6 +515,54 @@ export async function addVariants(
 }
 
 // Saves the whole "Prices & codes" table in one go.
+// Puts a color's (or a size's) name right on every piece of a product that
+// carries it: "Bleu" becomes "Blue". Orders, stock and history follow by
+// themselves, as they point at the pieces. (The SKUs stay as they are: they
+// may already be on labels.)
+export async function renameOption(
+  productId: string,
+  part: "color" | "size",
+  from: string,
+  toTyped: string,
+): Promise<ActionState> {
+  const user = await requireUser();
+  if (user.role === "staff") return NOT_FOR_STAFF;
+  if (!isUuid(String(productId)) || (part !== "color" && part !== "size")) {
+    return { error: "Product not found." };
+  }
+  const to = String(toTyped ?? "").trim().replace(/\s+/g, " ").slice(0, 40);
+  const was = String(from ?? "");
+  const what = part === "color" ? "color" : "size";
+  if (!to) return { error: `Type the new name of the ${what}.` };
+  if (to === was) return { ok: "Nothing to change." };
+  const column = part === "color" ? variants.color : variants.size;
+  const others = await db
+    .selectDistinct({ name: column })
+    .from(variants)
+    .where(eq(variants.productId, productId));
+  if (!others.some((other) => other.name === was)) {
+    return { error: `That ${what} is no longer on this product.` };
+  }
+  // Two names that only differ in capitals are the same one being fixed;
+  // any other name already in use would merge two colors into one.
+  if (others.some((other) => other.name !== was && (other.name ?? "").toLowerCase() === to.toLowerCase())) {
+    return { error: `This product already has a ${what} called "${to}".` };
+  }
+  await db
+    .update(variants)
+    .set(part === "color" ? { color: to } : { size: to })
+    .where(and(eq(variants.productId, productId), eq(column, was)));
+  await audit(user, {
+    area: "products",
+    action: "product.option_renamed",
+    subject: await productSubject(productId),
+    summary: `Renamed the ${what} "${was}" to "${to}"`,
+    productId,
+  });
+  pagesChanged();
+  return { ok: "Renamed." };
+}
+
 export async function updateVariants(
   productId: string,
   _state: ActionState,
@@ -699,6 +747,13 @@ export async function saveBatch(
   const paid = text(form, "totalPaid");
   const totalCost = paid === "" ? null : amount(form, "totalPaid");
   if (paid !== "" && totalCost === null) return { error: "The cost must be a number." };
+  // Sizes and colors added in the form itself, with what arrived of them.
+  const added = readAdded(text(form, "added"));
+  if (added === null) return { error: "Something is wrong with the new sizes or colors. Add them again." };
+  const addedNames = [
+    ...added.sizes.map((size) => `size ${size}`),
+    ...added.colors.map((color) => `color ${color}`),
+  ];
 
   try {
     await db.transaction(async (tx) => {
@@ -707,6 +762,20 @@ export async function saveBatch(
         .from(variants)
         .where(eq(variants.productId, productId))
         .for("update");
+      // The pieces of a size or color that is new with this batch: they are
+      // made first (a new size for every color, a new color for every
+      // size), then filled like the others.
+      const arrived = new Map<string, number>();
+      if (addedNames.length > 0) {
+        const made = await addOptions(tx, productId, added);
+        for (const piece of made) {
+          items.push({ id: piece.id, cost: piece.cost });
+          const quantity = added.quantities.find(
+            (one) => one.size === piece.size && one.color === piece.color,
+          )?.quantity;
+          if (quantity) arrived.set(piece.id, quantity);
+        }
+      }
 
       const [batch] = batchId
         ? await tx
@@ -743,7 +812,8 @@ export async function saveBatch(
       const lines: { variantId: string; quantity: number }[] = [];
       for (const item of items) {
         const typed = text(form, `qty:${item.id}`);
-        const quantity = typed === "" ? 0 : wholeNumber(form, `qty:${item.id}`);
+        const quantity =
+          arrived.get(item.id) ?? (typed === "" ? 0 : wholeNumber(form, `qty:${item.id}`));
         if (!(quantity >= 0) || quantity > 1_000_000) {
           throw new StockError("Use whole numbers, 0 or more.");
         }
@@ -810,11 +880,106 @@ export async function saveBatch(
     summary:
       (batchId ? "Changed a purchase batch" : "Added a purchase batch (stock received)") +
       (note ? `: ${note}` : "") +
-      (totalCost !== null ? `, total cost ${totalCost}` : ""),
+      (totalCost !== null ? `, total cost ${totalCost}` : "") +
+      (addedNames.length ? `; added ${addedNames.join(", ")}` : ""),
     productId,
   });
   pagesChanged();
   return { ok: "Saved." };
+}
+
+// What the batch form says was added in it: the new sizes and colors, and
+// how many pieces arrived of each new size-and-color. Null if it is not that.
+type Added = {
+  sizes: string[];
+  colors: string[];
+  quantities: { size: string | null; color: string | null; quantity: number }[];
+};
+function readAdded(raw: string): Added | null {
+  if (raw === "") return { sizes: [], colors: [], quantities: [] };
+  let sent: unknown;
+  try {
+    sent = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof sent !== "object" || sent === null) return null;
+  const { sizes, colors, quantities } = sent as Record<string, unknown>;
+  const names = (list: unknown) => {
+    if (!Array.isArray(list) || list.length > 30) return null;
+    const clean: string[] = [];
+    for (const one of list) {
+      if (typeof one !== "string") return null;
+      const name = one.trim().replace(/\s+/g, " ").slice(0, 40);
+      if (!name || clean.some((other) => other.toLowerCase() === name.toLowerCase())) return null;
+      clean.push(name);
+    }
+    return clean;
+  };
+  const [newSizes, newColors] = [names(sizes ?? []), names(colors ?? [])];
+  if (!newSizes || !newColors) return null;
+  if (!Array.isArray(quantities ?? []) || (quantities as unknown[] | undefined ?? []).length > 2000) return null;
+  const counted: Added["quantities"] = [];
+  for (const one of (quantities as unknown[] | undefined) ?? []) {
+    if (typeof one !== "object" || one === null) return null;
+    const { size, color, quantity } = one as Record<string, unknown>;
+    if (size !== null && typeof size !== "string") return null;
+    if (color !== null && typeof color !== "string") return null;
+    if (!Number.isInteger(quantity) || (quantity as number) < 0 || (quantity as number) > 1_000_000) return null;
+    counted.push({ size: size as string | null, color: color as string | null, quantity: quantity as number });
+  }
+  return { sizes: newSizes, colors: newColors, quantities: counted };
+}
+
+// Makes the pieces of new sizes and colors of a product: a new size for
+// every color there is (and every new color), a new color for every size.
+// They start with the prices of the product's first piece and no stock.
+async function addOptions(tx: Tx, productId: string, added: Added) {
+  const [product] = await tx
+    .select({ name: products.name, sku: products.sku })
+    .from(products)
+    .where(eq(products.id, productId));
+  if (!product) throw new StockError("Product not found.");
+  const existing = await tx
+    .select()
+    .from(variants)
+    .where(eq(variants.productId, productId))
+    .orderBy(variants.createdAt);
+  const sizes = [...new Set(existing.map((v) => v.size))];
+  const colors = [...new Set(existing.map((v) => v.color))];
+  const taken = (list: (string | null)[], name: string) =>
+    list.some((other) => (other ?? "").toLowerCase() === name.toLowerCase());
+  for (const size of added.sizes) {
+    if (taken(sizes, size)) throw new StockError(`This product already has the size "${size}".`);
+  }
+  for (const color of added.colors) {
+    if (taken(colors, color)) throw new StockError(`This product already has the color "${color}".`);
+  }
+  const combos: { size: string | null; color: string | null }[] = [];
+  for (const size of added.sizes) {
+    for (const color of [...(colors.length ? colors : [null]), ...added.colors]) combos.push({ size, color });
+  }
+  for (const color of added.colors) {
+    for (const size of sizes.length ? sizes : [null]) combos.push({ size, color });
+  }
+  const template = existing[0];
+  const used = new Set<string>();
+  const rows: (typeof variants.$inferInsert)[] = [];
+  for (const combo of combos) {
+    rows.push({
+      ...combo,
+      productId,
+      sku: await uniqueSku(skuFor(product.sku || productCode(product.name), combo.size, combo.color), used),
+      price: template?.price ?? "0",
+      cost: template?.cost ?? "0",
+      lowStockAt: template?.lowStockAt ?? 5,
+    });
+  }
+  if (rows.length === 0) return [];
+  return tx
+    .insert(variants)
+    .values(rows)
+    .returning({ id: variants.id, size: variants.size, color: variants.color, cost: variants.cost });
 }
 
 // Deleting a batch takes its pieces back out of stock. (An old money-only

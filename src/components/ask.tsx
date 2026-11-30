@@ -19,6 +19,8 @@ type Options = {
   no?: string;
   // The "yes" removes or cannot be undone: it is shown in red.
   danger?: boolean;
+  // For a question that asks for text: what is in the box to start with.
+  value?: string;
 };
 type Asked =
   | ({ kind: "confirm"; text: string; done: (answer: boolean) => void } & Options)
@@ -57,7 +59,7 @@ export function AskHost() {
         else old.done(null);
       }
       current.current = next;
-      setTyped("");
+      setTyped(next.kind === "text" ? (next.value ?? "") : "");
       setAsked(next);
     };
     return () => {
