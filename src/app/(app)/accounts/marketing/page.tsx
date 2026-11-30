@@ -44,7 +44,7 @@ export default async function MarketingPage() {
     orders.status = 'delivered'
     or (orders.status = 'returned' and orders.return_amount is not null and i.back_state = 'kept')
   )`;
-  const [lines, logs, counts, earned, all] = await Promise.all([
+  const [lines, logs, counts, [overall], earned, all] = await Promise.all([
     db
       .select({
         id: marketingSpend.id,
@@ -71,6 +71,20 @@ export default async function MarketingPage() {
       join orders on orders.id = i.order_id
       where m.since is null or (orders.created_at at time zone ${timezone})::date >= m.since
       group by m.id`),
+    // The same over all advertised products together. An order is one order
+    // however many advertised products (or pieces) are on it: the marketing
+    // was spent to win the order.
+    db.execute<{ taken: number; kept: number }>(sql`
+      select
+        count(distinct orders.id) filter (where orders.exchange_of_id is null)::int as taken,
+        count(distinct orders.id) filter (
+          where ${keptHere} and ${countsAsSale}
+        )::int as kept
+      from marketing_spend m
+      join variants v on v.product_id = m.product_id
+      join order_items i on i.variant_id = v.id
+      join orders on orders.id = i.order_id
+      where m.since is null or (orders.created_at at time zone ${timezone})::date >= m.since`),
     // What the delivered-and-kept orders brought in for each product: its
     // part of what the customers paid and of the delivery charge (an order
     // with other products too is split by the value of its lines), and what
@@ -148,8 +162,8 @@ export default async function MarketingPage() {
   const listed = new Set(lines.map((line) => line.productId));
   const free = all.filter((product) => !listed.has(product.id));
   const totalSpent = rows.reduce((sum, row) => sum + row.spent, 0);
-  const totalTaken = rows.reduce((sum, row) => sum + row.taken, 0);
-  const totalKept = rows.reduce((sum, row) => sum + row.kept, 0);
+  const totalTaken = Number(overall?.taken ?? 0);
+  const totalKept = Number(overall?.kept ?? 0);
   const totalProfit = rows.reduce((sum, row) => sum + row.profit, 0);
   const per = (spent: number, orders: number) =>
     orders > 0 ? formatMoney(spent / orders, currency) : "—";
