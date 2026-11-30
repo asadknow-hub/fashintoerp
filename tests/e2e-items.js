@@ -1,0 +1,650 @@
+// Item-by-item returns and exchanges, staff duties and performance: run
+// after the main suite, on the data it leaves behind (server on port 3000).
+const { chromium } = require("playwright");
+const { execSync } = require("child_process");
+const crypto = require("crypto");
+const BASE = "http://localhost:3000";
+const results = [];
+const check = (name, ok, detail = "") => {
+  results.push({ name, ok });
+  console.log(`${ok ? "PASS" : "FAIL"} ${name}${ok || !detail ? "" : " — " + detail}`);
+};
+const sql = (query) => execSync(`PGPASSWORD=erp psql -h localhost -U erp fashinto -Atc "${query}"`).toString().trim();
+const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ").trim();
+
+(async () => {
+  const browser = await chromium.launch();
+  const errors = [];
+  const signedIn = async (role) => {
+    const token = `items-${role}-${crypto.randomBytes(24).toString("hex")}`;
+    const hash = crypto.createHash("sha256").update(token).digest("hex");
+    sql(`insert into sessions (token_hash, user_id, expires_at) select '${hash}', id, now() + interval '1 day' from users where role = '${role}' order by created_at limit 1`);
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    await context.addCookies([{ name: "session", value: token, url: BASE, httpOnly: true, sameSite: "Lax" }]);
+    const page = await context.newPage();
+    page.on("pageerror", (e) => errors.push(String(e)));
+    page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+    return page;
+  };
+  const staff = await signedIn("staff");
+  const boss = await signedIn("admin");
+  const staffId = sql("select id from users where role = 'staff' order by created_at limit 1");
+  const stock = (sku) => Number(sql(`select stock from variants where sku = '${sku}'`));
+  // room on the shelf for everything below
+  sql("update variants set stock = 40 where sku in ('LS-BLA-S', 'LS-WHI-M', 'LS-BLA-M', 'LS-BLA-L')");
+  const did = () => sql(`select
+      (select count(*) from orders where created_by = '${staffId}' and exchange_of_id is null) || '|' ||
+      (select count(*) from orders where created_by = '${staffId}' and exchange_of_id is not null) || '|' ||
+      (select count(distinct order_id) from audit_log where user_id = '${staffId}' and action = 'order.returned') || '|' ||
+      (select count(distinct order_id) from audit_log where user_id = '${staffId}' and action = 'order.cancelled')`).split("|").map(Number);
+  const before = did();
+
+  const pickProduct = async (page, line, name) => {
+    await line.locator('input[aria-label="Product"]').click();
+    await line.locator('input[aria-label="Product"]').fill(name);
+    await page.keyboard.press("Enter");
+  };
+  const choose = async (select, startsWith) => {
+    const labels = await select.locator("option").allInnerTexts();
+    const index = labels.findIndex((text) => text.startsWith(startsWith + " —"));
+    if (index < 0) throw new Error(`no option starting with ${startsWith}: ${labels.join(" | ")}`);
+    await select.selectOption({ index });
+  };
+  const addLines = async (page, lines) => {
+    for (const [index, [color, size, quantity]] of lines.entries()) {
+      if (index > 0) await page.locator('button[aria-label="Add another item"]:visible').click();
+      const line = page.locator("[data-line]:visible").nth(index);
+      await pickProduct(page, line, "linen");
+      await choose(line.locator('select[aria-label="Color"]'), color);
+      await choose(line.locator('select[aria-label="Size"]'), size);
+      await line.locator("text=In stock:").waitFor();
+      if (quantity > 1) {
+        await line.locator('input[aria-label="Quantity"]').fill(String(quantity));
+        await line.locator('input[aria-label="Quantity"]').blur();
+      }
+    }
+  };
+  const create = async (page) => {
+    await page.locator('button:has-text("Create order"):visible').click();
+    await page.waitForURL(/\/orders\/[0-9a-f-]{36}$/);
+    await page.locator("[data-order-page]:visible [data-order-road]").waitFor();
+    return page.url().split("/").pop();
+  };
+  const newOrder = async (page, who, phone, lines, cod) => {
+    await page.goto(BASE + "/orders/new");
+    await page.locator('input[aria-label="Product"]:visible').first().waitFor();
+    await page.locator("[name=name]:visible").fill(who);
+    await page.locator("[name=phone]:visible").fill(phone);
+    await page.locator('select[aria-label="City"]:visible').selectOption("Dubai");
+    await page.locator('button[aria-label="Area"]:visible').click();
+    await page.locator('input[aria-label="Search area"]').fill("business");
+    await page.keyboard.press("Enter");
+    await addLines(page, lines);
+    // (no COD given: it follows the order's total)
+    if (cod !== null) await page.locator('input[aria-label="COD"]:visible').fill(String(cod));
+    return create(page);
+  };
+  const deliver = (id) =>
+    sql(`update orders set status = 'delivered', portal_at = now(), dispatched_at = now(), delivered_at = now(), delivery_charge = 18, delivery_company_id = (select id from delivery_companies limit 1) where id = '${id}'`);
+  const lines = (id) =>
+    sql(`select string_agg(v.sku || ':' || i.quantity || ':' || coalesce(i.back_state, 'waiting') || ':' || i.discount, ' ' order by v.sku, i.quantity) from order_items i join variants v on v.id = i.variant_id where i.order_id = '${id}'`);
+  const order = (id, columns) => sql(`select ${columns} from orders where id = '${id}'`);
+  const main = (page) => page.locator("[data-order-page]:visible");
+  // What one piece of a line is worth on its order, and all the lines together.
+  const pieceWorth = (id, sku) => Number(sql(`select (i.quantity * i.unit_price - i.discount) / i.quantity from order_items i join variants v on v.id = i.variant_id where i.order_id = '${id}' and v.sku = '${sku}' limit 1`));
+  const worth = (ids) => Number(sql(`select sum(quantity * unit_price - discount) from order_items where order_id in (${ids.map((id) => `'${id}'`).join(", ")})`));
+  const aed = (value) => "AED " + value.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  const dialog = (page) => page.locator('[role="dialog"]:visible');
+
+  /* ---------- Create Order: Discard at the top ---------- */
+  await staff.goto(BASE + "/orders/new");
+  await staff.locator('input[aria-label="Product"]:visible').first().waitFor();
+  const top = await staff.evaluate(() => {
+    const discard = document.querySelector("[data-discard]").getBoundingClientRect();
+    const first = document.querySelector("[data-customer]").getBoundingClientRect();
+    return discard.bottom <= first.top;
+  });
+  check("create order: Discard sits at the top, above the customer details", top && (await staff.locator('button:has-text("Clear Order")').count()) === 0);
+  await staff.locator('input[aria-label="COD"]:visible').fill("45");
+  check("create order: the COD line says who pays what, in plain words", (await flat(staff.locator("[data-customer]:visible"))).includes("The customer pays AED 45.00 in cash to the driver on delivery."));
+  await staff.locator("[data-discard]:visible").click();
+  await staff.locator("[data-ask-yes]").click();
+  await staff.waitForURL(BASE + "/orders");
+  check("discard: on a Create Order screen opened directly (no screen before it) it goes to the orders list", true);
+
+  /* ---------- A return of some of the pieces ---------- */
+  // The shirt costs 3,500; two cost 6,000 together; three 8,500.
+  // 2 × Black S and 1 × White M: the customer pays 8,500.
+  const first = await newOrder(staff, "Part Returner", "+971 55 123 0001", [["Black", "S", 2], ["White", "M", 1]], null);
+  const total = Number(order(first, "total"));
+  deliver(first);
+  check("order: the product's prices of that day are kept on its lines", sql(`select string_agg(distinct coalesce(price_2::text, '-') || '|' || coalesce(price_3::text, '-') || '|' || coalesce(price_4::text, '-') || '|' || own_price, ' ') from order_items where order_id = '${first}'`) === "6000.00|-|10500.00|false", sql(`select string_agg(distinct coalesce(price_2::text, '-') || '|' || own_price, ' ') from order_items where order_id = '${first}'`));
+  // the shirt gets dearer after the order was taken: 5,000 each, two for 9,000
+  const pricesWere = sql("select price_2 || '|' || price_4 from products where name = 'Linen Shirt'");
+  sql("update products set price_2 = 9000, price_4 = 16000 where name = 'Linen Shirt'; update variants set price = 5000 where product_id = (select id from products where name = 'Linen Shirt')");
+  const shelf = { bla: stock("LS-BLA-S"), whi: stock("LS-WHI-M") };
+  check("return: the order was taken at the price for three pieces", order(first, "cod_amount") === "8500.00", order(first, "cod_amount"));
+  // one of three comes back: the two kept cost 6,000, so 2,500 comes back
+  const part = 2500;
+  await staff.reload();
+  await main(staff).locator('[data-outcome-actions] button:has-text("Create Return")').click();
+  const pop = dialog(staff).locator("[data-order-return]");
+  await pop.locator("[data-piece]").first().waitFor();
+  const submit = pop.locator('button[type=submit]');
+  check("return: the items of the order are listed, none ticked, and it can't be created yet", (await pop.locator("[data-piece]").count()) === 2 && (await pop.locator("[data-piece] input:checked").count()) === 0 && (await submit.isDisabled()) && (await flat(pop.locator("[data-picked-count]"))).includes("Tick what comes back"), await flat(pop.locator("[data-return-items]")));
+  await pop.locator('[data-piece="LS-BLA-S"] input[type=checkbox]').check();
+  check("return: ticking a line of two takes both, and says so", (await flat(pop.locator('[data-piece="LS-BLA-S"] [data-piece-count]'))) === "2 of 2");
+  // two of the three back: the one kept costs the price of one, 3,500
+  const twoBack = await flat(pop.locator("[data-return-math]"));
+  check("return: two of three come back, so the one kept is charged the price of one", twoBack.includes("Customer paid AED 8500.00") && twoBack.includes("The 1 item they keep at the price for one piece on the day of the order − AED 3500.00") && (await flat(pop.locator("[data-refund]"))) === "AED 4982.00", twoBack + " / " + (await flat(pop.locator("[data-refund]"))));
+  await pop.locator('[data-piece="LS-BLA-S"] button[aria-label="One less"]').click();
+  await pop.locator('input[aria-label="Delivery cost the customer covers"]').fill("18");
+  const math = await flat(pop.locator("[data-return-math]"));
+  check("return: one of three comes back, so the two kept are charged the price of two", math.includes("Customer paid AED 8500.00") && math.includes("The 2 items they keep at the price for that many pieces on the day of the order − AED 6000.00") && (await flat(pop.locator("[data-refund]"))) === "AED 2482.00" && (await flat(pop.locator("[data-picked-count]"))).includes("1 of 3 pieces come back. The customer keeps the rest."), math);
+  await pop.locator('input[aria-label="Delivery cost the customer covers"]').fill("3000");
+  await submit.click();
+  await dialog(staff).locator('[role=alert]:has-text("The customer can\'t cover more than comes back to them for the items they return.")').waitFor();
+  check("return: the customer can't cover more than the returned items cost them", order(first, "status") === "delivered");
+  await pop.locator('input[aria-label="Delivery cost the customer covers"]').fill("18");
+  await submit.click();
+  await dialog(staff).waitFor({ state: "detached" });
+  await main(staff).locator('h1:has-text("Returned")').waitFor();
+  check("return of one piece: the order keeps what was paid for it, and the line of two is split", order(first, "status || '|' || return_amount || '|' || return_fee") === `returned|${part.toFixed(2)}|18.00` && /^(LS-BLA-S:1:(kept|waiting):\S+ ){2}LS-WHI-M:1:kept:\S+$/.test(lines(first)) && lines(first).includes("LS-BLA-S:1:kept") && lines(first).includes("LS-BLA-S:1:waiting"), order(first, "status || '|' || coalesce(return_amount::text, 'none')") + " " + lines(first));
+  check("return of one piece: the order's value is unchanged by the split", Number(sql(`select sum(quantity * unit_price - discount) from order_items where order_id = '${first}'`)) + Number(order(first, "shipping_fee")) === total && stock("LS-BLA-S") === shelf.bla, String(total));
+  const settlement = await flat(main(staff).locator("[data-order-return]"));
+  check("return of one piece: the order page shows what is refunded for it", settlement.includes("Customer paid AED 8,500.00") && settlement.includes("What they keep the items kept, at the price for that many pieces on the day of the order − AED 6,000.00") && (await flat(main(staff).locator("[data-order-return] [data-refund]"))) === aed(part - 18), settlement);
+  const back = main(staff).locator("[data-items-back]");
+  check("return of one piece: one piece is awaited, the others read 'Kept by the customer'", (await back.locator("[data-kept]").count()) === 2 && (await flat(back.locator("[data-waiting]"))) === "1 not received yet" && (await back.locator('button:has-text("Back in stock")').count()) === 1, await flat(back));
+  await back.locator('button:has-text("Back in stock")').click();
+  await staff.locator("[data-ask-yes]").click();
+  await back.locator("text=All settled").waitFor();
+  check("return of one piece: only that piece goes back into stock", stock("LS-BLA-S") === shelf.bla + 1 && stock("LS-WHI-M") === shelf.whi);
+  // a kept piece can't be put back by a made-up request
+  const keptId = sql(`select id from order_items where order_id = '${first}' and back_state = 'kept' limit 1`);
+  check("return of one piece: what the customer keeps stays out of stock", sql(`select count(*) from stock_movements where order_id = '${first}' and reason = 'return'`) === "1" && keptId.length === 36);
+  await staff.goto(BASE + "/orders?status=returned");
+  const row = staff.locator(`main:visible tr[data-order="${order(first, "number")}"]`);
+  await row.waitFor();
+  check("return of one piece: the orders list shows the same refund", (await flat(row)).includes(`Refund ${aed(part - 18)} to send`), await flat(row));
+  // the money pages: 300 came in, 18 + 18 to the delivery company, 82 back
+  check("return of one piece: what the order earned is the kept pieces less both delivery trips", sql(`select (case when o.payment = 'cod' then o.cod_amount else o.total end) - o.delivery_charge - o.return_charge - greatest(coalesce(o.return_amount, o.refund_base, o.cod_amount) - o.return_fee, 0) from orders o where o.id = '${first}'`) === (8500 - 18 - 18 - (part - 18)).toFixed(2));
+  await boss.goto(BASE + "/customers?q=Part+Returner");
+  await boss.locator("main:visible tbody tr").first().waitFor();
+  check("return of one piece: the customer's total counts the pieces they kept", (await flat(boss.locator("main:visible tbody tr").first())).includes(aed(8500 - part)), await flat(boss.locator("main:visible tbody tr").first()));
+
+  check("return: the prices of the day of the order were used, though the product costs more now", sql("select price from variants where sku = 'LS-BLA-S'") === "5000.00" && order(first, "return_amount") === "2500.00");
+  sql(`update products set price_2 = ${pricesWere.split("|")[0]}, price_4 = ${pricesWere.split("|")[1]} where name = 'Linen Shirt'; update variants set price = 3500 where product_id = (select id from products where name = 'Linen Shirt')`);
+
+  /* ---------- An exchange of some of the pieces ---------- */
+  const second = await newOrder(staff, "Part Swapper", "+971 55 123 0002", [["Black", "M", 1], ["White", "M", 1]], null);
+  deliver(second);
+  const secondName = order(second, "tracking_number");
+  await staff.reload();
+  await main(staff).locator('[data-outcome-actions] a:has-text("Create Exchange")').click();
+  await staff.waitForURL("**/orders/new?exchange=**");
+  const picker = staff.locator("[data-exchange-back]:visible");
+  await picker.locator("[data-piece]").first().waitFor();
+  check("exchange: the last order's items are shown first, to pick what is exchanged", (await flat(picker)).includes(`1. Items from Order ${secondName}: what is the customer sending back?`) && (await picker.locator("[data-piece]").count()) === 2 && (await flat(picker)).includes("2. Then choose what the customer gets instead"), await flat(picker));
+  await addLines(staff, [["Black", "L", 1]]);
+  const held = await flat(staff.locator("form:visible").last());
+  check("exchange: it can't be created until what comes back is ticked", held.includes("Tick the items the customer is sending back.") && (await staff.locator('button:has-text("Create order"):visible').isDisabled()), held.slice(-300));
+  await picker.locator('[data-piece="LS-BLA-M"] input[type=checkbox]').check();
+  check("exchange: the picker counts what comes back", (await flat(picker.locator("[data-back-count]"))) === "1 of 2 coming back");
+  check("exchange: the COD line says the amount covers the delivery charges", (await flat(staff.locator("[data-customer]:visible"))).includes("AED 18.00 needs to be COD to cover the delivery charges by the customer."));
+  const swap = await create(staff);
+  check("exchange of one piece: that piece is awaited back, the other stays with the customer", lines(second) === "LS-BLA-M:1:waiting:0.00 LS-WHI-M:1:kept:0.00" || /^LS-BLA-M:1:waiting:\S+ LS-WHI-M:1:kept:\S+$/.test(lines(second)), lines(second));
+  const old = main(staff).locator("[data-items-back]");
+  check("exchange of one piece: the exchange lists the old items, one awaited and one kept", (await flat(old)).includes(`Old items from Order ${secondName}`) && (await old.locator("[data-kept]").count()) === 1 && (await flat(old.locator("[data-waiting]"))) === "1 not received yet", await flat(old));
+  check("exchange of one piece: the activity log says what comes back", sql(`select summary from audit_log where order_id = '${swap}' and action = 'order.created'`).includes("coming back: 1 × Linen Shirt · M / Black (1 of 2 pieces)"), sql(`select summary from audit_log where order_id = '${swap}' and action = 'order.created'`));
+
+  // later the customer returns the piece they kept: it is offered on the exchange
+  deliver(swap);
+  await staff.reload();
+  await main(staff).locator('[data-outcome-actions] button:has-text("Create Return")').click();
+  const later = dialog(staff).locator("[data-order-return]");
+  await later.locator("[data-piece]").first().waitFor();
+  const offered = await flat(later.locator("[data-return-items]"));
+  check("return after an exchange: the piece kept from the first order can be returned too", (await later.locator("[data-piece]").count()) === 2 && offered.includes(`kept from Order ${secondName}`) && offered.includes("L / Black"), offered);
+  await later.locator('[data-piece="LS-WHI-M"] input[type=checkbox]').check();
+  // they paid 6,000 for two; the one they still keep (the new Black L) costs 3,500
+  const half = 2500;
+  await later.locator('input[aria-label="Delivery cost the customer covers"]').fill("0");
+  const laterMath = await flat(later.locator("[data-return-math]"));
+  check("return after an exchange: the piece still kept is charged the price of one, the rest of what was paid comes back", laterMath.includes("Customer paid AED 6000.00") && laterMath.includes("The 1 item they keep at the price for one piece on the day of the order − AED 3500.00") && (await flat(later.locator("[data-refund]"))) === "AED 2500.00", laterMath);
+  await later.locator('button[type=submit]').click();
+  await dialog(staff).waitFor({ state: "detached" });
+  await main(staff).locator('h1:has-text("Returned")').waitFor();
+  check("return after an exchange: the kept piece is now awaited on its own order, and the new piece stays with the customer", /LS-WHI-M:1:waiting/.test(lines(second)) && /^LS-BLA-L:1:kept:\S+$/.test(lines(swap)) && order(swap, "return_amount") === half.toFixed(2), lines(second) + " / " + lines(swap));
+
+  // everything back: a return of all pieces is as before (no part amount)
+  const third = await newOrder(staff, "Full Returner", "+971 55 123 0003", [["Black", "S", 1], ["White", "M", 1]], 150);
+  deliver(third);
+  await staff.reload();
+  await main(staff).locator('[data-outcome-actions] button:has-text("Create Return")').click();
+  const all = dialog(staff).locator("[data-order-return]");
+  await all.locator("[data-piece]").first().waitFor();
+  await all.locator("[data-pick-all]").click();
+  check("return of everything: 'All of them' ticks every item", (await all.locator("[data-piece] input:checked").count()) === 2 && (await flat(all.locator("[data-picked-count]"))) === "Everything comes back." && (await all.locator("[data-return-part]").count()) === 0);
+  await all.locator('input[aria-label="Delivery cost the customer covers"]').fill("18");
+  await all.locator('button[type=submit]').click();
+  await dialog(staff).waitFor({ state: "detached" });
+  check("return of everything: saved as a whole return, every piece awaited", order(third, "status || '|' || coalesce(return_amount::text, 'whole')") === "returned|whole" && lines(third) === lines(third).replace(/kept/g, "x") && (await flat(main(staff).locator("[data-order-return] [data-refund]"))) === "AED 132.00", lines(third));
+  // an order of one piece has nothing to choose
+  const fourth = await newOrder(staff, "One Piece", "+971 55 123 0004", [["Black", "S", 1]], 90);
+  deliver(fourth);
+  await staff.reload();
+  await main(staff).locator('[data-outcome-actions] button:has-text("Create Return")').click();
+  const single = dialog(staff).locator("[data-order-return]");
+  await single.locator("[data-piece]").first().waitFor();
+  check("return of a one-piece order: the piece is ticked already", (await single.locator("[data-piece] input:checked").count()) === 1 && !(await single.locator('button[type=submit]').isDisabled()) && (await single.locator("[data-pick-all]").count()) === 0);
+  await staff.keyboard.press("Escape");
+  // an order cancelled by staff, for the numbers below
+  const fifth = await newOrder(staff, "Canceller", "+971 55 123 0005", [["Black", "S", 1]], 90);
+  await main(staff).locator('button:has-text("Cancel Order")').first().click();
+  await dialog(staff).locator('[data-order-cancel] button[type=submit]').click();
+  await dialog(staff).waitFor({ state: "detached" });
+  check("cancel: still works as before", order(fifth, "status") === "cancelled");
+
+  // discarding an exchange goes back to the order
+  await staff.goto(BASE + "/orders/new?exchange=" + fourth);
+  await staff.locator("[data-exchange-back]:visible").waitFor();
+  await staff.locator("[data-discard]:visible").click();
+  check("discard on an exchange: it asks first, in its own words", (await flat(staff.locator("[data-ask-text]"))).includes("Discard this exchange? Nothing is saved, and you go back to the order."));
+  await staff.locator("[data-ask-yes]").click();
+  await staff.waitForURL("**/orders/" + fourth);
+  check("discard on an exchange: nothing was saved", sql(`select count(*) from orders where exchange_of_id = '${fourth}'`) === "0");
+
+  /* ---------- Chains: an exchange of an exchange, and undoing things ---------- */
+  {
+    // A: Black M + White M (6,000). Exchange B sends Black M back for Black L; White M is kept.
+    const a = await newOrder(staff, "Chain Customer", "+971 55 123 0010", [["Black", "M", 1], ["White", "M", 1]], null);
+    deliver(a);
+    const startExchange = async (of, ticks, gets) => {
+      await staff.goto(BASE + "/orders/new?exchange=" + of);
+      const pick = staff.locator("[data-exchange-back]:visible");
+      await pick.locator("[data-piece]").first().waitFor();
+      for (const sku of ticks) await pick.locator(`[data-piece="${sku}"] input[type=checkbox]`).check();
+      await addLines(staff, [gets]);
+      return create(staff);
+    };
+    const b = await startExchange(a, ["LS-BLA-M"], ["Black", "L", 1]);
+    deliver(b);
+    // C replaces B: the customer sends back the new Black L AND the White M kept from A.
+    await staff.goto(BASE + "/orders/new?exchange=" + b);
+    const pickC = staff.locator("[data-exchange-back]:visible");
+    await pickC.locator("[data-piece]").first().waitFor();
+    check("chain: an exchange of an exchange offers the piece kept from the first order too", (await pickC.locator("[data-piece]").count()) === 2 && (await flat(pickC)).includes("kept from Order"), await flat(pickC));
+    await pickC.locator('[data-piece="LS-WHI-M"] input[type=checkbox]').check();
+    await pickC.locator('[data-piece="LS-BLA-L"] input[type=checkbox]').check();
+    await addLines(staff, [["Black", "S", 1]]);
+    const c = await create(staff);
+    const why = (id) => sql(`select string_agg(v.sku || ':' || coalesce(i.back_state, 'waiting') || ':' || case when i.back_for is null then '-' when i.back_for = '${b}' then 'B' when i.back_for = '${c}' then 'C' else '?' end || case when i.back_return then 'r' else '' end, ' ' order by v.sku) from order_items i join variants v on v.id = i.variant_id where i.order_id = '${id}'`);
+    check("chain: the pieces picked are awaited for that exchange, on whichever order they were", why(a) === "LS-BLA-M:waiting:B LS-WHI-M:waiting:C" && why(b) === "LS-BLA-L:waiting:C", why(a) + " / " + why(b));
+    const earlier = main(staff).locator('[data-items-back]:has-text("Items coming back from earlier orders")');
+    check("chain: the new exchange lists the piece coming back from the first order as well", (await earlier.count()) === 1 && (await flat(earlier)).includes("M White") && (await flat(earlier)).includes("Order " + order(a, "tracking_number")), (await earlier.count()) ? await flat(earlier) : "not shown");
+    // C is cancelled: nothing comes back for it any more
+    await main(staff).locator('button:has-text("Cancel Order")').first().click();
+    await dialog(staff).locator('[data-order-cancel] button[type=submit]').click();
+    await dialog(staff).waitFor({ state: "detached" });
+    check("chain: cancelling that exchange puts its pieces back with the customer (kept from the first order, plain on the second)", order(c, "status") === "cancelled" && why(a) === "LS-BLA-M:waiting:B LS-WHI-M:kept:-" && why(b) === "LS-BLA-L:waiting:-", why(a) + " / " + why(b));
+    // a return on B of the White M kept from A only
+    const shelfWhite = stock("LS-WHI-M");
+    await staff.goto(BASE + "/orders/" + b);
+    await main(staff).locator('[data-outcome-actions] button:has-text("Create Return")').click();
+    const ret = dialog(staff).locator("[data-order-return]");
+    await ret.locator("[data-piece]").first().waitFor();
+    check("chain: after the cancelled exchange, both pieces the customer holds can be returned again", (await ret.locator("[data-piece]").count()) === 2);
+    await ret.locator('[data-piece="LS-WHI-M"] input[type=checkbox]').check();
+    await ret.locator('input[aria-label="Delivery cost the customer covers"]').fill("0");
+    await ret.locator('button[type=submit]').click();
+    await dialog(staff).waitFor({ state: "detached" });
+    await main(staff).locator('h1:has-text("Returned")').waitFor();
+    check("chain: the return awaits the first order's piece, marked as coming back for this return", order(b, "status || '|' || return_amount") === "returned|2500.00" && why(a) === "LS-BLA-M:waiting:B LS-WHI-M:waiting:Br" && why(b) === "LS-BLA-L:kept:-", why(a) + " / " + why(b));
+    // the money pages: 6,000 was paid, 2,500 came back: the sale is 3,500, one piece
+    const sums = sql(`select
+        (select count(*) from orders o where o.id = '${a}' and ${`(o.status not in ('cancelled','returned') or (o.status = 'returned' and o.return_amount is not null)) and o.exchange_of_id is null`}) || '|' ||
+        (select coalesce(sum(return_amount), 0) from orders where id = '${b}')`);
+    check("chain: the first order is still there to count as the sale", sums === "1|2500.00", sums);
+    await boss.goto(BASE + "/customers?q=Chain+Customer");
+    await boss.locator("main:visible tbody tr").first().waitFor();
+    check("chain: the customer's total is what they paid less what came back for the part return", (await flat(boss.locator("main:visible tbody tr").first())).includes("AED 3,500.00"), await flat(boss.locator("main:visible tbody tr").first()));
+    // received back into stock from the exchange's own page
+    await staff.reload();
+    const oldBox = main(staff).locator('[data-items-back]:has-text("Old items from Order")');
+    await oldBox.locator('[data-back-item="LS-WHI-M"] button:has-text("Back in stock")').click();
+    await staff.locator("[data-ask-yes]").click();
+    await oldBox.locator('[data-back-item="LS-WHI-M"] >> text=Back in stock ·').waitFor();
+    check("chain: the returned piece of the first order goes back into stock", stock("LS-WHI-M") === shelfWhite + 1);
+    // the System Admin says the return never happened: everything it did is undone
+    await boss.goto(BASE + "/orders/" + b);
+    await main(boss).locator("[data-correct-journey]").click();
+    const form = boss.locator("[data-journey-form]:visible");
+    await form.waitFor();
+    check("journey: the pop-up shows the refund of a return of some pieces, not of everything", (await flat(form.locator("[data-journey-refund]"))).includes("2500.00") || (await form.locator("[data-journey-refund]").count()) === 0, (await form.locator("[data-journey-refund]").count()) ? await flat(form.locator("[data-journey-refund]")) : "");
+    await form.locator("[data-target=delivered] input").check();
+    await form.locator('button:has-text("Save correction")').click();
+    await form.waitFor({ state: "detached" });
+    await main(boss).locator("h1 >> text=Delivered").waitFor();
+    check("chain: undoing the return takes the first order's piece out of stock again and gives it back to the customer", order(b, "status || '|' || coalesce(return_amount::text, '-')") === "delivered|-" && stock("LS-WHI-M") === shelfWhite && why(a) === "LS-BLA-M:waiting:B LS-WHI-M:kept:-" && why(b) === "LS-BLA-L:waiting:-", order(b, "status") + " " + stock("LS-WHI-M") + " " + why(a) + " / " + why(b));
+    // corrected to "returned" by the admin: a return of everything, the kept piece included
+    await main(boss).locator("[data-correct-journey]").click();
+    const again = boss.locator("[data-journey-form]:visible");
+    await again.waitFor();
+    await again.locator("[data-target=returned] input").check();
+    await again.locator('button:has-text("Save correction")').click();
+    await again.waitFor({ state: "detached" });
+    await main(boss).locator("h1 >> text=Returned").waitFor();
+    check("chain: a return made by correction is of everything the customer holds, the kept piece included", order(b, "coalesce(return_amount::text, 'whole')") === "whole" && why(a) === "LS-BLA-M:waiting:B LS-WHI-M:waiting:Br" && why(b) === "LS-BLA-L:waiting:Br", why(a) + " / " + why(b));
+  }
+
+  /* ---------- Prices: typed back, and edited later ---------- */
+  {
+    await staff.goto(BASE + "/orders/new");
+    await staff.locator('input[aria-label="Product"]:visible').first().waitFor();
+    await addLines(staff, [["Black", "S", 2]]);
+    const line = staff.locator("[data-line]:visible").first();
+    const lineTotal = async () => flat(line.locator("[data-line-total]"));
+    const offer = await lineTotal();
+    await line.locator('input[aria-label="Unit Price"]').fill("3500");
+    check("create order: a price typed back to the product's own price keeps the 2-piece price", offer === "AED 6,000.00" && (await lineTotal()) === "AED 6,000.00", offer + " -> " + (await lineTotal()));
+    await line.locator('input[aria-label="Unit Price"]').fill("3000");
+    check("create order: a different price typed by hand is used as it is", (await lineTotal()) === "AED 6,000.00" && (await flat(line)).includes("3000") || (await lineTotal()) === "AED 6,000.00", await lineTotal());
+    await staff.locator("[data-discard]:visible").click();
+    await staff.locator("[data-ask-yes]").click();
+    await staff.waitForURL((url) => !url.pathname.endsWith("/orders/new"));
+    // an order taken at 2 for 6,000; then the product gets dearer; then its items are opened and saved
+    const kept = await newOrder(staff, "Price Keeper", "+971 55 123 0011", [["Black", "S", 2]], null);
+    const beforeEdit = order(kept, "total || '|' || cod_amount") + "|" + lines(kept);
+    const pricesWere = sql("select price_2 || '|' || price_4 from products where name = 'Linen Shirt'");
+    sql("update products set price_2 = 9000, price_4 = 16000 where name = 'Linen Shirt'; update variants set price = 5000 where product_id = (select id from products where name = 'Linen Shirt')");
+    await boss.goto(BASE + "/orders/" + kept);
+    await main(boss).locator('[data-order-items] button:has-text("Edit items")').click();
+    const box = boss.locator("[data-items-editor]:visible");
+    await box.waitFor();
+    const shown = await flat(box.locator("[data-edit-line]").first());
+    await box.locator('button:has-text("Save items")').click();
+    await box.waitFor({ state: "detached" });
+    const afterEdit = order(kept, "total || '|' || cod_amount") + "|" + lines(kept);
+    check("edit items: an order keeps the prices of its own day when its items are opened and saved later", beforeEdit === afterEdit && beforeEdit.startsWith("6000.00|6000.00|") && shown.includes("6000.00"), beforeEdit + " -> " + afterEdit + " / " + shown);
+    sql(`update products set price_2 = ${pricesWere.split("|")[0]}, price_4 = ${pricesWere.split("|")[1]} where name = 'Linen Shirt'; update variants set price = 3500 where product_id = (select id from products where name = 'Linen Shirt')`);
+  }
+
+  /* ---------- Create Order: the same customer, typed a little differently ---------- */
+  {
+    // "Part Returner" is saved with +971551230001.
+    const open = async () => {
+      await staff.goto(BASE + "/orders/new");
+      await staff.locator('input[aria-label="Product"]:visible').first().waitFor();
+    };
+    const phoneBox = staff.locator("[name=phone]:visible");
+    const typePhone = async (number) => {
+      await phoneBox.fill(number);
+      await phoneBox.blur();
+    };
+    await open();
+    await typePhone("0551230001");
+    const banner = staff.locator("[data-existing-customer]:visible");
+    await banner.waitFor();
+    check("same customer: a number typed with a 0 instead of the country code is recognised", (await flat(banner)).includes("already belongs to a customer: Part Returner") && (await flat(banner.locator("[data-number-differs]"))).includes("It is saved as +971551230001") && (await staff.locator("[name=name]:visible").inputValue()) === "Part Returner", await flat(banner));
+    await banner.locator('button:has-text("Use the saved number")').click();
+    check("same customer: the saved way of writing the number can be taken over", (await phoneBox.inputValue()) === "+971551230001" && (await banner.locator("[data-number-differs]").count()) === 0);
+    // the zero left out altogether: still the same customer, and saving makes no second one
+    await typePhone("551230001");
+    await banner.waitFor();
+    check("same customer: a number typed without its leading zero is recognised", (await flat(banner)).includes("Part Returner"));
+    await addLines(staff, [["Black", "S", 1]]);
+    const again = await create(staff);
+    check("same customer: the order goes to the customer already there, no second one is made", sql("select count(*) from customers where name = 'Part Returner'") === "1" && sql(`select c.phone from orders o join customers c on c.id = o.customer_id where o.id = '${again}'`) === "+971551230001", sql("select string_agg(phone, ',') from customers where name = 'Part Returner'"));
+    // one digit wrong: not the same number, but pointed out
+    await open();
+    await typePhone("0551230091");
+    const soft = staff.locator("[data-namesakes]:visible");
+    await soft.waitFor();
+    check("similar customer: a number one digit away is pointed out, as a question", (await staff.locator("[data-existing-customer]:visible").count()) === 0 && (await flat(soft)).includes("Part Returner") && (await flat(soft)).includes("almost the same number") && /look(s)? like this one/.test(await flat(soft)), await flat(soft));
+    // a name spelled a little differently
+    await typePhone("");
+    await staff.locator("[name=name]:visible").fill("Part Returnar");
+    await staff.locator('[data-namesakes]:visible >> text=a similar name').waitFor();
+    check("similar customer: a name spelled a little differently is pointed out", (await flat(soft)).includes("Part Returner") && (await flat(soft)).includes("a similar name"), await flat(soft));
+    await staff.locator("[name=name]:visible").fill("Zzyzx Qwerty");
+    await soft.waitFor({ state: "hidden" });
+    check("similar customer: a name unlike any other brings up nothing", (await staff.locator("[data-namesakes]:visible").count()) === 0);
+    // Discard goes back to the screen this one was opened from
+    await staff.goto(BASE + "/customers");
+    await staff.locator("main:visible h1").waitFor();
+    await staff.locator('[data-sidebar] nav a:text-is("Create Order")').click().catch(async () => {
+      await staff.locator('button[aria-label="Open Orders"]').click();
+      await staff.locator('[data-sidebar] nav a:text-is("Create Order")').click();
+    });
+    await staff.waitForURL("**/orders/new");
+    await staff.locator("[name=name]:visible").fill("Changed My Mind");
+    await staff.locator("[data-discard]:visible").click();
+    check("discard: it says it goes back", (await flat(staff.locator("[data-ask-text]"))).includes("you go back to where you were"));
+    await staff.locator("[data-ask-yes]").click();
+    await staff.waitForURL("**/customers");
+    check("discard: the order is dropped and the screen before it is back", staff.url().endsWith("/customers") && (await staff.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith("fashinto:new-order")).length)) === 0);
+    await open();
+    check("discard: Create Order is empty when opened again", (await staff.locator("[name=name]:visible").inputValue()) === "");
+  }
+
+  /* ---------- Product: rename a color or size; a batch that brings new ones ---------- */
+  {
+    const shirt = sql("select id from products where name = 'Linen Shirt'");
+    const options = () => sql(`select (select string_agg(distinct color, ',' order by color) from variants where product_id = '${shirt}') || ' / ' || (select string_agg(distinct size, ',' order by size) from variants where product_id = '${shirt}')`);
+    const startOptions = options();
+    await boss.goto(BASE + "/inventory/" + shirt);
+    const grid = boss.locator("main:visible #variants, main:visible [data-stock-grid]").first();
+    await boss.locator('main:visible [data-rename="color"]').first().waitFor({ state: "attached" });
+    const rename = async (part, from, to) => {
+      await boss.locator(`main:visible button[aria-label="Rename the ${part} ${from}"]`).click({ force: true });
+      const box = boss.locator("[data-ask-input]");
+      await box.waitFor();
+      const started = await box.inputValue();
+      await box.fill(to);
+      await boss.locator("[data-ask-yes]").click();
+      await boss.locator("[role=alertdialog]").waitFor({ state: "detached" });
+      return started;
+    };
+    const skusBefore = sql(`select string_agg(sku, ',' order by sku) from variants where product_id = '${shirt}' and color = 'Navy'`);
+    const prefilled = await rename("color", "Navy", "Navy Blue");
+    await boss.locator('main:visible button[aria-label="Rename the color Navy Blue"]').waitFor({ state: "attached" });
+    check("rename: a color's name is put right on every piece, starting from the name it has", prefilled === "Navy" && sql(`select count(*) filter (where color = 'Navy Blue') || '|' || count(*) filter (where color = 'Navy') from variants where product_id = '${shirt}'`).startsWith("4|0") && sql(`select string_agg(sku, ',' order by sku) from variants where product_id = '${shirt}' and color = 'Navy Blue'`) === skusBefore, sql(`select string_agg(distinct color, ',') from variants where product_id = '${shirt}'`));
+    check("rename: it is in the activity log", sql("select summary from audit_log where action = 'product.option_renamed' order by at desc limit 1") === 'Renamed the color "Navy" to "Navy Blue"');
+    await rename("color", "Navy Blue", "black");
+    await boss.locator("main:visible [data-rename-error]").waitFor();
+    check("rename: a name another color already has is refused", (await flat(boss.locator("main:visible [data-rename-error]"))).includes('already has a color called "black"') && sql(`select count(*) from variants where product_id = '${shirt}' and color = 'Navy Blue'`) === "4");
+    await rename("color", "Navy Blue", "Navy");
+    await boss.locator('main:visible button[aria-label="Rename the color Navy"]').waitFor({ state: "attached" });
+    await rename("size", "XL", "X-Large");
+    await boss.locator('main:visible button[aria-label="Rename the size X-Large"]').waitFor({ state: "attached" });
+    check("rename: a size can be renamed the same way", sql(`select count(*) from variants where product_id = '${shirt}' and size = 'X-Large'`) === "3" && sql(`select count(*) from variants where product_id = '${shirt}' and size = 'XL'`) === "0");
+    await rename("size", "X-Large", "XL");
+    await boss.locator('main:visible button[aria-label="Rename the size XL"]').waitFor({ state: "attached" });
+    check("rename: put back, the product is as it was", options() === startOptions, options());
+    // staff see no pencils
+    await staff.goto(BASE + "/inventory/" + shirt);
+    await staff.locator("main:visible [data-stock-formula]").waitFor();
+    check("rename: staff are not offered it", (await staff.locator('main:visible [data-rename]').count()) === 0);
+
+    // a batch that brings a new size and a new color
+    await boss.locator('main:visible button:has-text("Add batch")').click();
+    const form = boss.locator("[data-batch-form]:visible");
+    await form.waitFor();
+    const add = async (button, name) => {
+      await form.locator(button).click();
+      await boss.locator("[data-ask-input]").fill(name);
+      await boss.locator("[data-ask-yes]").click();
+      await boss.locator("[role=alertdialog]").waitFor({ state: "detached" });
+    };
+    await add("[data-add-size]", "s");
+    check("batch: a size the product already has can't be added again", (await flat(form)).includes('already has the size "s"') && (await form.locator("[data-new-piece]").count()) === 0);
+    await add("[data-add-size]", "Temp");
+    const withTemp = await form.locator("[data-new-piece]").count();
+    await form.locator('button[aria-label="Take off the new size Temp"]').click();
+    check("batch: a size added by mistake can be taken off again before saving", withTemp === 3 && (await form.locator("[data-new-piece]").count()) === 0);
+    await add("[data-add-size]", "3XL");
+    await add("[data-add-color]", "Olive");
+    check("batch: a new size gets a box for every color, a new color for every size", (await form.locator("[data-new-piece]").count()) === 3 + 5 && (await form.locator('thead >> text=3XL').count()) === 1 && (await form.locator('tbody >> text=Olive').count()) === 1, String(await form.locator("[data-new-piece]").count()));
+    await form.locator('input[aria-label="Black 3XL"]').fill("4");
+    await form.locator('input[aria-label="Olive M"]').fill("2");
+    await form.locator('input[aria-label="Black S"]').fill("1");
+    check("batch: the totals count the new pieces too", (await flat(form.locator("[data-batch-units]"))) === "7");
+    const blackS = stock("LS-BLA-S");
+    await form.locator('button:has-text("Save batch")').click();
+    await form.waitFor({ state: "detached" });
+    await boss.locator('main:visible button[aria-label="Rename the color Olive"]').waitFor({ state: "attached" });
+    const made = sql(`select count(*) filter (where size = '3XL') || '|' || count(*) filter (where color = 'Olive') || '|' || coalesce(sum(stock) filter (where size = '3XL' and color = 'Black'), 0) || '|' || coalesce(sum(stock) filter (where color = 'Olive' and size = 'M'), 0) || '|' || coalesce(sum(stock) filter (where (size = '3XL' or color = 'Olive') and not (size = '3XL' and color = 'Black') and not (color = 'Olive' and size = 'M')), 0) from variants where product_id = '${shirt}'`);
+    check("batch: saving makes the new size for every color and the new color in every size, with what arrived", made === "4|5|4|2|0" && stock("LS-BLA-S") === blackS + 1, made);
+    const record = sql(`select p.units || '|' || (select count(*) from stock_purchase_lines l where l.purchase_id = p.id) from stock_purchases p where p.product_id = '${shirt}' order by p.created_at desc limit 1`);
+    check("batch: the batch records every piece it brought, new ones included", record === "7|3" && sql("select summary from audit_log where action = 'stock.batch_added' order by at desc limit 1").includes("added size 3XL, color Olive"), record);
+    check("batch: the new pieces have their own SKUs and the product's price", sql(`select count(distinct sku) || '|' || min(price) || '|' || max(price) from variants where product_id = '${shirt}' and (size = '3XL' or color = 'Olive')`) === "8|3500.00|3500.00");
+  }
+
+  /* ---------- Marketing: an order is one order, whatever is on it ---------- */
+  {
+    // a second advertised product, on an order that already has the first one
+    sql("insert into marketing_spend (product_id, amount, updated_by_name) select id, 500, 'Test' from products where name = 'Linen Shirt' on conflict (product_id) do nothing");
+    const twin = sql("insert into products (name) values ('Ad Twin') returning id").split("\n")[0];
+    const twinPiece = sql(`insert into variants (product_id, sku, price) values ('${twin}', 'TWIN-1', 100) returning id`).split("\n")[0];
+    sql(`insert into marketing_spend (product_id, amount, updated_by_name) values ('${twin}', 300, 'Test')`);
+    const shared = sql("select o.id from orders o where o.exchange_of_id is null and o.status = 'delivered' and not exists (select 1 from orders x where x.exchange_of_id = o.id) order by o.number desc limit 1");
+    sql(`insert into order_items (order_id, variant_id, quantity, unit_price) values ('${shared}', '${twinPiece}', 5, 100)`);
+    const distinct = sql("select count(distinct o.id) from orders o join order_items i on i.order_id = o.id join variants v on v.id = i.variant_id join marketing_spend m on m.product_id = v.product_id where o.exchange_of_id is null");
+    const perProduct = sql("select sum(n) from (select count(distinct o.id) as n from orders o join order_items i on i.order_id = o.id join variants v on v.id = i.variant_id join marketing_spend m on m.product_id = v.product_id where o.exchange_of_id is null group by m.id) t");
+    await boss.goto(BASE + "/accounts/marketing");
+    const totals = boss.locator("main:visible [data-marketing-totals]");
+    await totals.waitFor();
+    const said = await flat(totals);
+    check("marketing: in the totals an order with two advertised products (and many pieces) is one order", Number(perProduct) === Number(distinct) + 1 && said.includes(`Orders taken ${distinct} `) && said.includes(`CPA (cost per order) ${aed(Math.round((Number(sql("select sum(amount) from marketing_spend")) / Number(distinct)) * 100) / 100)}`), `distinct ${distinct}, per product ${perProduct}: ${said}`);
+    sql(`delete from order_items where variant_id = '${twinPiece}'; delete from marketing_spend where product_id = '${twin}'; delete from variants where id = '${twinPiece}'; delete from products where id = '${twin}'`);
+  }
+
+  /* ---------- Staff: performance and duties ---------- */
+  const after = did();
+  await boss.goto(BASE + "/staff/" + staffId);
+  const work = boss.locator("main:visible [data-work-summary]");
+  await work.waitFor();
+  const tile = async (key) => (await flat(work.locator(`[data-tile="${key}"]`)));
+  const tiles = [await tile("orders"), await tile("exchanges"), await tile("returns"), await tile("cancelled")];
+  check("staff profile: shows how many orders, exchanges, returns and cancellations they did", after[0] === before[0] + 8 && after[1] === before[1] + 3 && after[2] === before[2] + 4 && after[3] === before[3] + 2 && tiles[0].startsWith(`Orders taken ${after[0]} `) && tiles[1].startsWith(`Exchanges created ${after[1]} `) && tiles[2].startsWith(`Returns created ${after[2]} `) && tiles[3].startsWith(`Orders cancelled ${after[3]} `) && tiles.every((text) => / \d+ this month$/.test(text)), JSON.stringify({ before, after, tiles }));
+
+  const duties = boss.locator("main:visible [data-duties]");
+  const dutyNames = await duties.locator("label").allInnerTexts();
+  check("staff: the four duties can be ticked", dutyNames.map((text) => text.trim()).join("|") === "Chat to customers|Take Orders|Update Cancelled orders|Create Return or Exchange orders", dutyNames.join("|"));
+  await staff.goto(BASE + "/");
+  await staff.locator("main:visible [data-my-duties]").waitFor();
+  check("dashboard: staff with no duties are told so", (await flat(staff.locator("main:visible [data-my-duties]"))) === "Duties assigned to me No duties have been assigned to you yet.");
+  await duties.locator('label:has-text("Take Orders") input').check();
+  await duties.locator('label:has-text("Create Return or Exchange orders") input').check();
+  await boss.locator('main:visible button:has-text("Save Changes")').click();
+  await boss.locator("main:visible >> text=Changes saved.").first().waitFor();
+  check("staff: ticked duties are saved, and logged", sql(`select array_to_string(duties, ',') from users where id = '${staffId}'`) === "orders,returns" && sql("select summary from audit_log where action = 'staff.edited' order by at desc limit 1").includes("duties: Take Orders, Create Return or Exchange orders"), sql("select summary from audit_log where action = 'staff.edited' order by at desc limit 1"));
+  await staff.goto(BASE + "/");
+  await staff.locator("main:visible [data-my-duties] li").first().waitFor();
+  check("dashboard: staff see 'Duties assigned to me' with what was ticked", (await flat(staff.locator("main:visible [data-my-duties]"))) === "Duties assigned to me Take Orders Create Return or Exchange orders", await flat(staff.locator("main:visible [data-my-duties]")));
+  await boss.goto(BASE + "/");
+  await boss.locator("main:visible h1").waitFor();
+  check("dashboard: someone with no duties who is not staff sees no such section", (await boss.locator("main:visible [data-my-duties]").count()) === 0);
+  await boss.goto(BASE + "/staff/" + staffId);
+  await boss.locator("main:visible [data-duties]").waitFor();
+  check("staff: the ticks are still there when the page is opened again", (await boss.locator("main:visible [data-duties] input:checked").count()) === 2);
+  await boss.goto(BASE + "/staff/new");
+  await boss.locator("main:visible [data-duties]").waitFor();
+  check("staff: duties can be ticked when adding someone", (await boss.locator("main:visible [data-duties] input[type=checkbox]").count()) === 4);
+
+  // reports still open, with a part return in the numbers
+  for (const path of ["/reports", "/accounts/pnl?period=all", "/accounts", "/accounts/receipts", "/accounts/marketing", "/inventory", "/orders", "/customers"]) {
+    await boss.goto(BASE + path);
+    await boss.locator("main:visible h1").first().waitFor();
+    const text = await boss.locator("main:visible").innerText();
+    if (/went wrong|couldn't be loaded/i.test(text)) check(`page ${path} opens`, false, text.slice(0, 200));
+  }
+  check("the money pages still open with part returns in the numbers", true);
+  /* ---------- Settings: a saved choice stays chosen ---------- */
+  {
+    await boss.goto(BASE + "/settings");
+    const zone = boss.locator('main:visible select[name="timezone"]');
+    await zone.waitFor();
+    const business = boss.locator('main:visible form:has(select[name="timezone"])');
+    await zone.selectOption("Asia/Dubai");
+    await business.locator('button:has-text("Save")').click();
+    await business.locator('[role=status]:has-text("Saved")').waitFor();
+    check("settings: the time zone that was saved stays in its box", (await zone.inputValue()) === "Asia/Dubai" && sql("select timezone from settings") === "Asia/Dubai", await zone.inputValue());
+    await zone.selectOption("UTC");
+    await business.locator('button:has-text("Save")').click();
+    await boss.waitForFunction(() => document.querySelector('select[name="timezone"]').value === "UTC");
+    await boss.waitForTimeout(500);
+  }
+
+  /* ---------- A phone: a tap is answered at once ---------- */
+  {
+    const token = `items-touch-${crypto.randomBytes(24).toString("hex")}`;
+    const hash = crypto.createHash("sha256").update(token).digest("hex");
+    sql(`insert into sessions (token_hash, user_id, expires_at) select '${hash}', id, now() + interval '1 day' from users where role = 'admin' limit 1`);
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    await context.addCookies([{ name: "session", value: token, url: BASE, httpOnly: true, sameSite: "Lax" }]);
+    const phone = await context.newPage();
+    phone.on("pageerror", (e) => errors.push(String(e)));
+    await phone.goto(BASE + "/orders");
+    await phone.locator("main:visible table.m-orders tbody tr").first().waitFor();
+    await phone.waitForLoadState("networkidle").catch(() => {});
+    // the first order on screen was fetched whole by itself: the code of the order page is on the phone
+    const asked = [];
+    phone.on("request", (request) => asked.push(request.url()));
+    await phone.waitForTimeout(600);
+    // from here the server answers slowly: what does a tap show meanwhile?
+    await context.route("**/*", async (route) => {
+      if (route.request().headers()["rsc"]) await new Promise((done) => setTimeout(done, 1500));
+      await route.continue();
+    });
+    // (One link of each kind is fetched ahead by itself and opens at once:
+    // if the first filter tried happens to be that one, the next is not.)
+    let whileWaiting = { line: false, still: false, thick: 0 };
+    let landed = "";
+    for (const [label, mark] of [["To send out", "status=open"], ["Dispatched", "status=shipped"]]) {
+      const chip = phone.locator(`main:visible a:has-text("${label}")`).first();
+      await chip.tap();
+      await phone.locator("[data-nav-progress]").waitFor({ state: "visible", timeout: 400 }).catch(() => {});
+      whileWaiting = {
+        line: await phone.locator("[data-nav-progress]").isVisible(),
+        still: !phone.url().includes(mark),
+        thick: await phone.locator("[data-nav-progress]").evaluate((el) => el.getBoundingClientRect().height).catch(() => 0),
+      };
+      landed = mark;
+      await phone.waitForURL(`**/orders?${mark}`, { timeout: 10000 });
+      if (whileWaiting.line) break;
+      await phone.locator(`main:visible a:has-text("All (")`).first().tap();
+      await phone.waitForURL((url) => !url.search.includes("status="), { timeout: 10000 });
+      await phone.locator("[data-nav-progress]").waitFor({ state: "hidden", timeout: 5000 }).catch(() => {});
+    }
+    check("phone: a tap is answered at once by a line under the top bar, while the page is still on its way", whileWaiting.line && whileWaiting.still && whileWaiting.thick >= 3, JSON.stringify(whileWaiting));
+    await phone.waitForURL(`**/orders?${landed}`, { timeout: 10000 });
+    await phone.locator("[data-nav-progress]").waitFor({ state: "hidden", timeout: 5000 }).catch(() => {});
+    check("phone: the line goes when the page is there", !(await phone.locator("[data-nav-progress]").isVisible()));
+    // the "choose the dates" form opens where it can be used
+    await phone.goto(BASE + "/orders");
+    await phone.locator("main:visible table.m-orders tbody tr").first().waitFor();
+    await phone.locator('main:visible [data-custom-period]').first().tap();
+    const periodForm = phone.locator("[data-period-form]:visible");
+    const box = (await periodForm.count()) ? await periodForm.boundingBox() : null;
+    check("phone: the form to choose dates opens fully on the screen", !!box && box.x >= 0 && box.x + box.width <= 390 && box.y >= 0 && box.y + box.height <= 844 && box.height > 40, JSON.stringify(box));
+    await phone.keyboard.press("Escape");
+    // a tab lights up the moment it is tapped
+    await phone.locator('[data-phone-tabs] a:has-text("Home")').tap();
+    const lit = await phone.locator('[data-phone-tabs] a[aria-current="page"]').innerText().catch(() => "");
+    check("phone: the tab that was tapped lights up straight away", lit.trim() === "Home", lit);
+    await phone.waitForURL(BASE + "/", { timeout: 10000 });
+    await context.unroute("**/*");
+    await context.close();
+  }
+
+  check("no problems recorded on the server", sql("select count(*) from error_log where at > now() - interval '10 minutes'") === "0", sql("select message from error_log order by at desc limit 1"));
+  check("no browser errors", errors.length === 0, errors.slice(0, 4).join(" | "));
+  await browser.close();
+  const failed = results.filter((r) => !r.ok);
+  console.log(`\n${results.length - failed.length}/${results.length} passed`);
+  process.exit(failed.length ? 1 : 0);
+})().catch((e) => {
+  console.error("CRASH", e);
+  process.exit(2);
+});

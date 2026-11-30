@@ -1,0 +1,31 @@
+# Tests
+
+Two suites that drive the real screens in a browser, on a fresh local
+database. Run them before every change goes live.
+
+    tests/run.sh            # build, start, run everything
+    tests/run.sh nobuild    # the same without building again
+
+- `e2e.js` — the whole system, start to finish (about 570 checks).
+- `e2e-items.js` — returns and exchanges item by item, staff duties and
+  performance. It runs after `e2e.js`, on the data that leaves behind
+  (about 90 checks). Run a second time on the same data, two of its checks
+  fail; that is expected.
+- `sample-statement.pdf` — a made-up delivery company statement, laid out
+  like a real one. Every name, phone number and bank detail in it is
+  invented (`make-sample-statement.py` shows how it was built). Never put a
+  real statement here: it holds customers' names and numbers.
+
+Each suite ends with how many checks passed; only failures are listed.
+
+## What the machine needs
+
+- Postgres with a user `erp` (password `erp`) and pgbouncer listening on
+  port 6432 (transaction pooling, as in production).
+- Playwright with Chromium (`require("playwright")`).
+- `psql` on the path: the tests read and prepare data with it.
+- A `.env.local` with `DATABASE_URL`, `META_VERIFY_TOKEN`,
+  `META_APP_SECRET=local-app-secret` and `MEDIA_LOCAL_DIR` (a folder for
+  uploaded files, so nothing goes to the real file storage).
+
+Before the suites: `npx tsc --noEmit` and `npx eslint src`.

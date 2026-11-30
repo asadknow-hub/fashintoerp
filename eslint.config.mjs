@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // The browser tests are plain scripts, not part of the app.
+    "tests/**",
   ]),
 ]);
 
