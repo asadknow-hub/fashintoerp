@@ -147,6 +147,66 @@ export function cleanPhone(value: string) {
   return digits.startsWith("+") ? "+" + digits.slice(1).replace(/\+/g, "") : digits.replace(/\+/g, "");
 }
 
+// The part of a phone number that is the same however it is written: the
+// digits without a leading 0 or 00, and without the UAE's country code.
+// "0551234567", "551234567", "+971 55 123 4567" and "00971551234567" all
+// come to "551234567".
+export function phoneCore(value: string) {
+  let digits = plainDigits(value).replace(/\D/g, "").replace(/^0+/, "");
+  if (digits.startsWith("971") && digits.length >= 11) digits = digits.slice(3).replace(/^0+/, "");
+  return digits;
+}
+
+// Is this the same number, written two ways? (One may carry a country code
+// the other leaves out: then the shorter is the end of the longer.)
+export function samePhone(a: string, b: string) {
+  const [short, long] = [phoneCore(a), phoneCore(b)].sort((x, y) => x.length - y.length);
+  if (short.length < 7) return short !== "" && short === long;
+  return long.endsWith(short);
+}
+
+// How alike two names are, from 0 (nothing in common) to 1 (the same),
+// whatever the capitals, spaces and dots: "Mohamed Irfan" and "Mohammed
+// Irfaan" come out close. (The share of letter pairs the two have in common.)
+export function nameLikeness(a: string, b: string) {
+  const plain = (name: string) =>
+    name
+      .toLowerCase()
+      .normalize("NFKD")
+      .replace(/[^\p{L}\p{N}]+/gu, "");
+  const [x, y] = [plain(a), plain(b)];
+  if (!x || !y) return 0;
+  if (x === y) return 1;
+  if (x.length < 2 || y.length < 2) return 0;
+  const pairs = (text: string) => {
+    const found = new Map<string, number>();
+    for (let i = 0; i < text.length - 1; i++) {
+      const pair = text.slice(i, i + 2);
+      found.set(pair, (found.get(pair) ?? 0) + 1);
+    }
+    return found;
+  };
+  const [first, second] = [pairs(x), pairs(y)];
+  let shared = 0;
+  for (const [pair, count] of first) shared += Math.min(count, second.get(pair) ?? 0);
+  return (2 * shared) / (x.length - 1 + (y.length - 1));
+}
+
+// How many single changes (a digit dropped, added or mistyped) turn one
+// number into the other, counted up to `limit`.
+export function digitsApart(a: string, b: string, limit = 2) {
+  if (Math.abs(a.length - b.length) > limit) return limit + 1;
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) {
+      next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    row = next;
+  }
+  return Math.min(row[b.length], limit + 1);
+}
+
 // What was typed in a search box, as a pattern for the database: at most 80
 // characters, and with the characters that mean "anything" taken literally.
 export function likeTerm(q: string) {

@@ -36,8 +36,15 @@ import {
   useTransition,
 } from "react";
 import type { ActionState } from "@/components/action-form";
+import { cameFromInside } from "@/lib/came-from";
 import { colorDot } from "@/lib/colors";
-import { cleanPhone, formatMoney, keepPlainDigits, plainNumber, variantLabel } from "@/lib/format";
+import {
+  cleanPhone,
+  formatMoney,
+  keepPlainDigits,
+  samePhone,
+  variantLabel,
+} from "@/lib/format";
 import { COUNTRIES, DEFAULT_COUNTRY, UAE_AREAS, UAE_CITIES } from "@/lib/locations";
 import { type HeldPiece, piecesOf, piecesPicked } from "@/lib/held";
 import { pieceCost } from "@/lib/offer";
@@ -912,7 +919,10 @@ function Editor({
     let stopped = false;
     const timer = setTimeout(async () => {
       try {
-        const found = forName.length >= 3 ? await lookupName(forName) : [];
+        const found =
+          forName.length >= 3 || forPhone.replace(/\D/g, "").length >= 8
+            ? await lookupName(forName, forPhone)
+            : [];
         if (!stopped) setNamesakes(found);
       } catch {
         // Only a hint: nothing is lost without it.
@@ -922,7 +932,7 @@ function Editor({
       stopped = true;
       clearTimeout(timer);
     };
-  }, [forName]);
+  }, [forName, forPhone]);
 
   const startOver = () => {
     if (fullRef) void releaseShipperRef().catch(() => {});
@@ -1118,7 +1128,8 @@ function Editor({
   const description = notesAuto ? written : notes;
   const blocked = lines.some((line) => line.problem);
   const subtotal = ready.reduce((sum, line) => sum + line.lineTotal, 0);
-  const delivery = Number(plainNumber(shippingFee)) || 0;
+  // (A new order has no delivery fee of its own: there is no box for one.)
+  const delivery = 0;
   const total = subtotal + delivery;
   // The COD follows the total until someone types a different amount.
   const codAmount = cod.trim() === "" ? total : Number(cod);
@@ -1184,12 +1195,14 @@ function Editor({
   // Other staff entering an order for the same customer right now.
   const alike = refNow?.alike ?? [];
   // A matching mobile only counts while that number is still in the box.
-  const stillTheirs = existing && cleanPhone(forPhone) === cleanPhone(existing.phone);
+  // (Also when it is written another way: without its 0, or with the code.)
+  const stillTheirs = existing && samePhone(forPhone, existing.phone);
+  const writtenDifferently = !!stillTheirs && cleanPhone(forPhone) !== cleanPhone(existing.phone);
   const differentName =
     !!stillTheirs && forName !== "" && forName.toLowerCase() !== existing.name.trim().toLowerCase();
   // People with the typed name, other than the one the mobile already found.
   const otherNamesakes = namesakes.filter(
-    (person) => !(stillTheirs && cleanPhone(person.phone) === cleanPhone(existing.phone)),
+    (person) => !(stillTheirs && samePhone(person.phone, existing.phone)),
   );
 
   // What still stops the order from being created, and where on the screen
@@ -1311,13 +1324,17 @@ function Editor({
               await confirmBox(
                 defaults.exchange
                   ? "Discard this exchange? Nothing is saved, and you go back to the order."
-                  : "Discard this order? Everything typed here is cleared.",
+                  : "Discard this order? Everything typed here is cleared, and you go back to where you were.",
                 { title: "Discard order", yes: "Yes, discard it", no: "Keep typing", danger: true },
               )
             ) {
               const backTo = defaults.exchange?.id;
               startOver();
+              // Back to the screen this one was opened from (the order, for
+              // an exchange); the orders list when there is no such screen.
               if (backTo) router.push(`/orders/${backTo}`);
+              else if (cameFromInside()) router.back();
+              else router.push("/orders");
             }
           }}
           className="btn-secondary h-10 shrink-0 px-3 text-rose-700"
@@ -1549,6 +1566,18 @@ function Editor({
                       . Are you sure it is the same person?
                     </span>
                   </p>
+                  {writtenDifferently && (
+                    <p className="mt-1.5 pl-6.5" data-number-differs>
+                      It is saved as <b>{existing.phone}</b>: the same number, written another way.{" "}
+                      <button
+                        type="button"
+                        onClick={() => set({ phone: existing.phone })}
+                        className="cursor-pointer font-semibold text-brand underline"
+                      >
+                        Use the saved number
+                      </button>
+                    </p>
+                  )}
                   {differentName && (
                     <p className="mt-1.5 pl-6.5" data-name-differs>
                       You typed <b>“{forName}”</b>, but this number is saved as{" "}
@@ -1602,9 +1631,13 @@ function Editor({
                   <p className="flex items-start gap-2.5">
                     <User className="mt-0.5 size-4 shrink-0 text-stone-500" />
                     <span>
-                      {otherNamesakes.length === 1
-                        ? "A customer with this name already exists. Same person?"
-                        : `${otherNamesakes.length} customers with this name already exist. One of them?`}
+                      {otherNamesakes.every((person) => person.why === "name")
+                        ? otherNamesakes.length === 1
+                          ? "A customer with this name already exists. Same person?"
+                          : `${otherNamesakes.length} customers with this name already exist. One of them?`
+                        : otherNamesakes.length === 1
+                          ? "A customer who looks like this one already exists. Same person?"
+                          : `${otherNamesakes.length} customers who look like this one already exist. One of them?`}
                     </span>
                   </p>
                   <ul className="mt-1 space-y-0.5 pl-6.5 text-xs">
@@ -1615,6 +1648,11 @@ function Editor({
                           {person.phone ? ` · ${person.phone}` : ""}
                           {person.place ? ` · ${person.place}` : ""} · {person.orders}{" "}
                           {person.orders === 1 ? "order" : "orders"}
+                          {person.why === "number"
+                            ? " · almost the same number"
+                            : person.why === "spelling"
+                              ? " · a similar name"
+                              : ""}
                         </span>
                         {person.phone && (
                           <button
@@ -2170,24 +2208,6 @@ function Editor({
             <div className="flex items-center justify-between border-b border-stone-100 px-3 py-2">
               <dt className="font-semibold">Subtotal</dt>
               <dd data-summary-subtotal>{formatMoney(subtotal, currency)}</dd>
-            </div>
-            <div className="flex items-center justify-between px-3 py-1.5">
-              <dt className="font-semibold">Delivery</dt>
-              <dd>
-                <span className="flex h-8 w-28 items-center gap-1 rounded-lg border border-stone-200 px-2 focus-within:border-brand focus-within:ring-1 focus-within:ring-brand">
-                  <span className="ml-auto text-stone-900">{currency}</span>
-                  <input
-                    name="shippingFee"
-                    aria-label="Delivery"
-                    inputMode="decimal"
-                    value={shippingFee}
-                    placeholder="0.00"
-                    onChange={(event) => setShippingFee(event.target.value)}
-                    style={{ width: `${Math.max(4, shippingFee.length || 4)}ch` }}
-                    className="bg-transparent text-right outline-none"
-                  />
-                </span>
-              </dd>
             </div>
             <div className="mt-1 flex items-center justify-between rounded-lg bg-brand-100 px-3 py-2.5 text-lg font-extrabold text-brand-700">
               <dt>Total (COD)</dt>

@@ -21,11 +21,15 @@ import { requireUser } from "@/lib/auth";
 import {
   amount,
   cleanPhone,
+  digitsApart,
   formatDateTime,
   formatMoney,
   isUuid,
+  nameLikeness,
   optional,
   orderName,
+  phoneCore,
+  samePhone,
   text,
   upTo,
   variantLabel,
@@ -376,13 +380,7 @@ export async function createOrder(
       // number then goes below zero by what is owed, and the order says so.
 
       // Reuse the customer if we already know this phone number.
-      const [existing] = phone
-        ? await tx
-            .select({ id: customers.id })
-            .from(customers)
-            .where(eq(customers.phone, phone))
-            .limit(1)
-        : [];
+      const existing = phone ? await customerWithPhone(tx, phone) : undefined;
       let customerId = existing?.id;
       if (customerId) {
         // A returning customer's details follow their latest order.
@@ -828,16 +826,30 @@ export async function deleteOrder(
   return { go: "/orders" };
 }
 
+// The customer a mobile number belongs to. The number as it is saved comes
+// first; failing that, the same number written another way (with or without
+// its leading 0 or the country code), so a zero left out does not make a
+// second customer of the same person.
+async function customerWithPhone(tx: Tx | typeof db, phone: string) {
+  const [exact] = await tx.select().from(customers).where(eq(customers.phone, phone)).limit(1);
+  if (exact) return exact;
+  const core = phoneCore(phone);
+  if (core.length < 8) return undefined;
+  const others = await tx
+    .select()
+    .from(customers)
+    .where(sql`regexp_replace(coalesce(${customers.phone}, ''), '\\D', '', 'g') like ${"%" + core}`)
+    .orderBy(sql`${customers.createdAt} desc`)
+    .limit(5);
+  return others.find((other) => samePhone(other.phone ?? "", phone));
+}
+
 // Looks up a returning customer by phone so their details can be filled in.
 export async function lookupCustomer(phoneTyped: string) {
   await requireUser();
-  const phone = cleanPhone(String(phoneTyped ?? ""));
+  const phone = cleanPhone(String(phoneTyped ?? "")).slice(0, 40);
   if (phone.replace("+", "").length < 6) return null;
-  const [customer] = await db
-    .select()
-    .from(customers)
-    .where(eq(customers.phone, phone))
-    .limit(1);
+  const customer = await customerWithPhone(db, phone);
   if (!customer) return null;
   const { timezone } = await getPrefs();
   const [[{ total }], recent] = await Promise.all([
@@ -883,10 +895,30 @@ export async function lookupCustomer(phoneTyped: string) {
 // Customers who already carry the name being typed on the Create Order
 // screen (whatever the capitals). A softer hint than a matching mobile
 // number: two people can share a name.
-export async function lookupName(nameTyped: string) {
+//
+// The match is loose on purpose: a name spelled a little differently
+// ("Mohamed" / "Mohammed"), and a mobile number that is one slip away from
+// the one typed (a digit dropped, added or mistyped) are both found.
+export async function lookupName(nameTyped: string, phoneTyped = "") {
   await requireUser();
   const name = String(nameTyped ?? "").trim().replace(/\s+/g, " ").slice(0, 120);
-  if (name.length < 3) return [];
+  const core = phoneCore(String(phoneTyped ?? "").slice(0, 40));
+  // Names are looked for by the start of each of their words, numbers by
+  // their first or last digits; the real comparing is done on what comes back.
+  const starts = name
+    .toLowerCase()
+    .split(" ")
+    .filter((word) => word.length >= 3)
+    .slice(0, 4)
+    .map((word) => `%${word.slice(0, 3).replace(/[\\%_]/g, "\\$&")}%`);
+  const digits = sql`regexp_replace(coalesce(${customers.phone}, ''), '\\D', '', 'g')`;
+  const near =
+    core.length >= 8
+      ? [sql`${digits} like ${"%" + core.slice(-5)}`, sql`${digits} like ${"%" + core.slice(0, 5) + "%"}`]
+      : [];
+  if (name.length < 3 && near.length === 0) return [];
+  const loose = [...starts.map((start) => sql`lower(${customers.name}) like ${start}`), ...near];
+  if (loose.length === 0) return [];
   const rows = await db
     .select({
       id: customers.id,
@@ -895,20 +927,42 @@ export async function lookupName(nameTyped: string) {
       city: customers.city,
       area: customers.area,
       orders: sql<number>`count(${orders.id})::int`,
+      latest: sql<Date | null>`max(${orders.createdAt})`,
     })
     .from(customers)
     .leftJoin(orders, eq(orders.customerId, customers.id))
-    .where(sql`lower(trim(${customers.name})) = ${name.toLowerCase()}`)
+    .where(or(...loose))
     .groupBy(customers.id)
     .orderBy(sql`max(${orders.createdAt}) desc nulls last`)
-    .limit(3);
-  return rows.map((row) => ({
-    id: row.id,
-    name: row.name,
-    phone: row.phone ?? "",
-    place: [row.area, row.city].filter(Boolean).join(", "),
-    orders: row.orders,
-  }));
+    .limit(400);
+  return rows
+    .map((row) => {
+      const likeness = name.length >= 3 ? nameLikeness(name, row.name) : 0;
+      const theirs = phoneCore(row.phone ?? "");
+      // The same number written another way is the strong match the screen
+      // already shows; here it is the numbers one slip away.
+      const slips =
+        core.length >= 8 && theirs.length >= 7 && !samePhone(core, theirs)
+          ? digitsApart(core, theirs, 1)
+          : 9;
+      return { row, likeness, slips };
+    })
+    .filter((found) => found.likeness >= 0.72 || found.slips <= 1)
+    .sort(
+      (a, b) =>
+        Math.min(b.likeness, 1) + (b.slips <= 1 ? 0.5 : 0) - (Math.min(a.likeness, 1) + (a.slips <= 1 ? 0.5 : 0)),
+    )
+    .slice(0, 4)
+    .map(({ row, likeness, slips }) => ({
+      id: row.id,
+      name: row.name,
+      phone: row.phone ?? "",
+      place: [row.area, row.city].filter(Boolean).join(", "),
+      orders: row.orders,
+      // Why it is shown: the name is the same, nearly the same, or it is
+      // the number that is nearly the same.
+      why: (likeness === 1 ? "name" : slips <= 1 ? "number" : "spelling") as "name" | "number" | "spelling",
+    }));
 }
 
 // Called by the Create Order screen while a shipper ref is in the box. It
