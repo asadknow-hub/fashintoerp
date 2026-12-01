@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { BackButton } from "@/components/back-button";
 import { IntentLink as Link } from "@/components/intent-link";
 import { notFound } from "next/navigation";
@@ -16,17 +16,16 @@ import { formatDate, formatDateTime, formatMoney, isUuid, orderName } from "@/li
 import {
   eventAt,
   expected,
-  judge,
-  kindOf,
+  type Issue,
+  judgeLines,
   nameOf,
-  orderFor,
-  ordersByRef,
   owedWhere,
   settled,
   type Verdict,
 } from "@/lib/receipts";
 import { mediaMode } from "@/lib/media";
 import { getPrefs } from "@/lib/settings";
+import { CopyButton } from "@/components/copy-button";
 import { ReceiptControls } from "../receipt-controls";
 import { type SettleRow, SettleTable, type Tone } from "../settle-table";
 import { Fresh } from "@/components/fresh";
@@ -73,12 +72,8 @@ export default async function ReceiptPage({ params }: PageProps<"/accounts/recei
 
   // The orders the lines are for: found afresh by FO number while the
   // statement is still to be checked, as recorded once it was accepted.
-  const found = accepted
-    ? new Map()
-    : await ordersByRef(
-        db,
-        lines.map((line) => line.linkedRef ?? line.ref),
-      );
+  const live = accepted ? [] : await judgeLines(db, { id, companyId: statement.companyId }, lines);
+  const liveOf = new Map(live.map((row) => [row.line.id, row]));
   const recorded = accepted
     ? await db
         .select({ id: orders.id, number: orders.number, ref: orders.trackingNumber })
@@ -90,27 +85,16 @@ export default async function ReceiptPage({ params }: PageProps<"/accounts/recei
           ),
         )
     : [];
-  const liveIds = [...found.values()].map((order) => order.id);
-  const before =
-    !accepted && liveIds.length
-      ? await db
-          .select({
-            orderId: deliveryReceiptLines.orderId,
-            status: deliveryReceiptLines.status,
-            invoiceNo: deliveryReceipts.invoiceNo,
-          })
-          .from(deliveryReceiptLines)
-          .innerJoin(deliveryReceipts, eq(deliveryReceipts.id, deliveryReceiptLines.receiptId))
-          .where(
-            and(
-              inArray(deliveryReceiptLines.orderId, liveIds),
-              isNotNull(deliveryReceipts.acceptedAt),
-              ne(deliveryReceipts.id, id),
-            ),
-          )
-      : [];
+  const liveIds = live.flatMap((row) => (row.order ? [row.order.id] : []));
 
-  const rows: (SettleRow & { verdict: Verdict; fixes: number; marks: boolean })[] = lines.map((line): SettleRow & { verdict: Verdict; fixes: number; marks: boolean } => {
+  type Row = SettleRow & {
+    verdict: Verdict;
+    fixes: number;
+    marks: boolean;
+    issue: Issue | null;
+    tracking: string | null;
+  };
+  const rows: Row[] = lines.map((line): Row => {
     const base = {
       key: line.id,
       who: [line.consignee, line.phone].filter(Boolean).join(" · "),
@@ -119,10 +103,13 @@ export default async function ReceiptPage({ params }: PageProps<"/accounts/recei
       cod: Number(line.cod),
       charges: Number(line.charges),
       settle: Number(line.toSettle),
+      tracking: line.tracking,
     };
     if (accepted) {
       const order = recorded.find((row) => row.id === line.orderId);
       const verdict = (line.outcome ?? "check") as Verdict;
+      const open = verdict === "check" || verdict === "missing";
+      const claim = open ? Number(line.claim ?? 0) : 0;
       return {
         ...base,
         ref: order ? orderName(order.ref, order.number) : line.ref,
@@ -132,6 +119,15 @@ export default async function ReceiptPage({ params }: PageProps<"/accounts/recei
         verdict,
         fixes: 0,
         marks: false,
+        issue: open ? (line.issue as Issue | null) : null,
+        money: {
+          claim,
+          canOkay: open && (line.issue === "short" || line.issue === "over"),
+          okayedBy: line.okayedByName,
+          canUndoOkay: false,
+          canSort: claim > 0,
+          sortedBy: line.sortedAt ? (line.sortedByName ?? "someone") : null,
+        },
         // A line that never found its order can still be given one.
         link:
           verdict === "missing" || line.linkedRef
@@ -139,11 +135,8 @@ export default async function ReceiptPage({ params }: PageProps<"/accounts/recei
             : undefined,
       };
     }
-    const order = orderFor(found, line.linkedRef ?? line.ref);
-    const earlier =
-      order &&
-      before.find((old) => old.orderId === order.id && kindOf(old.status) === kindOf(line.status));
-    const judged = judge(line, order, earlier?.invoiceNo ?? null);
+    const judged = liveOf.get(line.id)!;
+    const order = judged.order;
     return {
       ...base,
       ref: order ? nameOf(order) : line.ref,
@@ -153,12 +146,44 @@ export default async function ReceiptPage({ params }: PageProps<"/accounts/recei
       verdict: judged.verdict,
       fixes: judged.verdict === "differs" ? 1 : 0,
       marks: !!(judged.fix.deliver || judged.fix.cancel),
+      issue: judged.issue,
+      money: {
+        claim: judged.claim,
+        canOkay: judged.issue === "short" || judged.issue === "over",
+        okayedBy: line.okayedByName,
+        canUndoOkay: line.okayedAt !== null,
+        canSort: false,
+        sortedBy: null,
+      },
       link:
         judged.verdict === "missing" || line.linkedRef
           ? { stated: line.ref, byHand: !!line.linkedRef, open: true, canClear: !!line.linkedRef }
           : undefined,
     };
   });
+  // What there is to ask the company for: lines that take money they
+  // should not, not yet paid back.
+  const why: Record<Issue, string> = {
+    double: "already billed before",
+    short: "less COD reported than the order says",
+    over: "charged more than was agreed",
+    missing: "not one of our orders",
+  };
+  const claims = rows.flatMap((row) =>
+    row.issue && row.money && row.money.claim > 0 && !row.money.sortedBy
+      ? [{ key: row.key, ref: row.ref, tracking: row.tracking, why: why[row.issue], amount: row.money.claim }]
+      : [],
+  );
+  const claimTotal = claims.reduce((sum, one) => sum + one.amount, 0);
+  const claimText =
+    `Statement ${statement.invoiceNo}: please check these lines.\n` +
+    claims
+      .map(
+        (one) =>
+          `- ${one.ref}${one.tracking ? ` (${one.tracking})` : ""}: ${one.why}, ${formatMoney(one.amount, currency)}`,
+      )
+      .join("\n") +
+    `\nTotal: ${formatMoney(claimTotal, currency)}`;
   const count = (verdicts: Verdict[]) => rows.filter((row) => verdicts.includes(row.verdict)).length;
   const added = rows.reduce((sum, row) => sum + row.settle, 0);
 
@@ -229,6 +254,7 @@ export default async function ReceiptPage({ params }: PageProps<"/accounts/recei
                       day: statement.receivedOn,
                       method: statement.paymentMethod,
                       proofUrl: statement.proofUrl,
+                      amount: statement.receivedAmount,
                     }
                   : null
               }
@@ -300,6 +326,37 @@ export default async function ReceiptPage({ params }: PageProps<"/accounts/recei
         </p>
       )}
 
+      {claims.length > 0 && (
+        <section className="card border-rose-300 bg-rose-50 p-3 text-sm" data-receipt-claims>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <h2 className="font-bold text-rose-950">
+              To ask {receipt.company} about: <span data-claim-total>{formatMoney(claimTotal, currency)}</span>
+            </h2>
+            <span className="text-xs text-rose-900">
+              {claims.length} {claims.length === 1 ? "line takes" : "lines take"} money they should not.
+              Copy the list and send it to them
+              <CopyButton text={claimText} label="list to send them" />
+            </span>
+          </div>
+          <ul className="mt-2 grid gap-x-6 gap-y-0.5 text-xs tabular-nums sm:grid-cols-2">
+            {claims.map((one) => (
+              <li key={one.key} className="flex items-baseline justify-between gap-2">
+                <span className="min-w-0">
+                  <b>{one.ref}</b>
+                  {one.tracking ? ` · ${one.tracking}` : ""} · {one.why}
+                </span>
+                <b className="shrink-0">{formatMoney(one.amount, currency)}</b>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2 text-xs text-rose-900">
+            {accepted
+              ? "When they pay one back, press “They paid it back” on its line below."
+              : "These stay open after you accept the statement, until each one is sorted."}
+          </p>
+        </section>
+      )}
+
       <SettleTable
         rows={rows.map((row) => ({
           key: row.key,
@@ -314,6 +371,7 @@ export default async function ReceiptPage({ params }: PageProps<"/accounts/recei
           tone: row.tone,
           notes: row.notes,
           link: row.link,
+          money: row.money,
         }))}
         currency={currency}
         compared

@@ -660,6 +660,8 @@ export const deliveryReceipts = pgTable(
     receivedOn: date("received_on", { mode: "string" }),
     paymentMethod: text("payment_method", { enum: ["bank", "cash"] }),
     proofUrl: text("proof_url"),
+    // How much actually came in, to set against the statement's total.
+    receivedAmount: money("received_amount"),
   },
   (t) => [
     // The same statement can't be saved twice.
@@ -697,9 +699,21 @@ export const deliveryReceiptLines = pgTable(
     // to be (see src/lib/receipts.ts) and, in words, what was done.
     outcome: text("outcome"),
     note: text("note"),
+    // Why a line needs a person, when it is about money ("double", "short",
+    // "over" or "missing"), and how much there is to ask the company for.
+    issue: text("issue"),
+    claim: money("claim"),
+    // Someone looked and said the company's own figure is right: the line is
+    // then taken as it stands.
+    okayedAt: timestamp("okayed_at", { withTimezone: true }),
+    okayedByName: text("okayed_by_name"),
+    // Someone said the company paid the claim back: it counts as settled.
+    sortedAt: timestamp("sorted_at", { withTimezone: true }),
+    sortedByName: text("sorted_by_name"),
   },
   (t) => [
     index("delivery_receipt_lines_receipt_idx").on(t.receiptId, t.sr),
+    index("delivery_receipt_lines_tracking_idx").on(sql`upper(${t.tracking})`),
     index("delivery_receipt_lines_order_idx").on(t.orderId),
   ],
 ).enableRLS();

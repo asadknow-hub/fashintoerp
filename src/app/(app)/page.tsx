@@ -20,6 +20,7 @@ import {
 import { requireUser } from "@/lib/auth";
 import { formatDate, formatMoney, orderName, variantLabel } from "@/lib/format";
 import { countsAsSale, periodStart, soldAmount } from "@/lib/order-amount";
+import { LATE_MONEY_DAYS, LATE_PARCEL_DAYS, lateOwed, parcelsNotBack } from "@/lib/receipts";
 import { getPrefs } from "@/lib/settings";
 import { Fresh } from "@/components/fresh";
 import { builtAt, heldPage } from "@/lib/page-life";
@@ -31,7 +32,8 @@ export default async function DashboardPage() {
   heldPage();
   const [user, { currency, timezone }] = await Promise.all([requireUser(), getPrefs()]);
 
-  const [[sales], [toShip], [onHand], lowStock, recentOrders, [care]] = await Promise.all([
+  const owner = user.role !== "staff";
+  const [[sales], [toShip], [onHand], lowStock, recentOrders, [care], notBack] = await Promise.all([
     db
       .select({
         total: sql<string>`coalesce(sum(${soldAmount}), 0)`,
@@ -96,10 +98,44 @@ export default async function DashboardPage() {
         hasCode: sql<boolean>`${users.recoveryHash} is not null`,
         duties: users.duties,
         problems: sql<number>`(select count(*)::int from error_log where at > now() - interval '24 hours')`,
+        // Delivery money that needs chasing (Owners and the System Admin).
+        lateOrders: owner
+          ? sql<number>`(select count(*)::int from ${orders} where ${lateOwed})`
+          : sql<number>`0`,
+        lateStatements: owner
+          ? sql<number>`(select count(*)::int from delivery_receipts where accepted_at is not null and received_at is null and accepted_at < now() - interval '${sql.raw(String(LATE_MONEY_DAYS))} days')`
+          : sql<number>`0`,
+        shortStatements: owner
+          ? sql<number>`(select count(*)::int from delivery_receipts where received_at is not null and received_amount is not null and stated_total - received_amount > 0.005)`
+          : sql<number>`0`,
+        claims: owner
+          ? sql<string>`(select coalesce(sum(l.claim), 0) from delivery_receipt_lines l join delivery_receipts r on r.id = l.receipt_id where r.accepted_at is not null and l.outcome in ('check', 'missing') and l.sorted_at is null)`
+          : sql<string>`'0'`,
       })
       .from(users)
       .where(eq(users.id, user.id)),
+    owner ? parcelsNotBack() : Promise.resolve([]),
   ]);
+  const few = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  const moneyAlerts = care
+    ? [
+        care.lateOrders > 0
+          ? `${few(care.lateOrders, "order was", "orders were")} delivered over ${LATE_MONEY_DAYS} days ago and the delivery company has still not paid for ${care.lateOrders === 1 ? "it" : "them"}.`
+          : null,
+        care.lateStatements > 0
+          ? `${few(care.lateStatements, "statement was", "statements were")} accepted over ${LATE_MONEY_DAYS} days ago and the money is still not in.`
+          : null,
+        care.shortStatements > 0
+          ? `${few(care.shortStatements, "statement was", "statements were")} paid short of ${care.shortStatements === 1 ? "its" : "their"} total.`
+          : null,
+        Number(care.claims) > 0
+          ? `${formatMoney(care.claims, currency)} is still to be claimed back from the delivery company.`
+          : null,
+        notBack.length > 0
+          ? `${few(notBack.length, "parcel", "parcels")} sent back over ${LATE_PARCEL_DAYS} days ago ${notBack.length === 1 ? "has" : "have"} not arrived.`
+          : null,
+      ].filter((text) => text !== null)
+    : [];
   const reminders =
     user.role !== "staff"
       ? [
@@ -173,6 +209,20 @@ export default async function DashboardPage() {
       <PageHeader title={`Hello, ${user.name.split(" ")[0]}`} subtitle="Today at a glance." />
       {/* On a phone only, until it is installed or waved away. */}
       <InstallApp banner />
+
+      {moneyAlerts.length > 0 && (
+        <div
+          data-money-alerts
+          className="card mb-3 space-y-0.5 border-rose-300 bg-rose-50 px-3 py-2 text-sm text-rose-900"
+        >
+          {moneyAlerts.map((text) => (
+            <p key={text}>{text}</p>
+          ))}
+          <Link href="/accounts/receipts" className="inline-block font-semibold underline">
+            Open Delivery Receipts
+          </Link>
+        </div>
+      )}
 
       {reminders.length > 0 && (
         <div

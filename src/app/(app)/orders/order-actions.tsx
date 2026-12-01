@@ -13,6 +13,7 @@ import {
   piecesPicked,
 } from "@/lib/held";
 import { cancelOrder, createReturn, customerHolds, setOrderProgress } from "./actions";
+import { EditInstruction } from "./instruction-edit";
 
 // A delivery company: what it usually charges for a delivery, and for a
 // parcel that was opened and then refused.
@@ -856,7 +857,14 @@ function Facts({ order, facts }: { order: OrderCard; facts: OrderFacts }) {
           </div>
         )}
         {line("COD", order.cod, facts.codPlain ? { text: facts.codPlain, label: "COD" } : undefined)}
-        {line("Instruction", facts.instruction, { label: "instruction" })}
+        <div className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-2 py-1.5" data-facts-instruction>
+          <dt className="text-xs leading-5 text-stone-500">Instruction</dt>
+          <dd className="min-w-0 font-semibold break-words">
+            {facts.instruction ?? <span className="font-normal text-stone-400">—</span>}
+            {facts.instruction && <CopyButton text={facts.instruction} label="instruction" />}
+            <EditInstruction orderId={order.id} name={order.name} instruction={facts.instruction} />
+          </dd>
+        </div>
         {line("Note", facts.note)}
         {line("Delivery by", order.company)}
       </dl>

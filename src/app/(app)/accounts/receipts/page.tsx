@@ -7,6 +7,7 @@ import {
   FileText,
   HandCoins,
   Layers,
+  PackageX,
   RefreshCw,
   Truck,
   Upload,
@@ -19,7 +20,15 @@ import { requireOwner } from "@/lib/auth";
 import { formatDate, formatDateTime, formatMoney, isUuid, orderName } from "@/lib/format";
 import { mediaMode } from "@/lib/media";
 import { courierCharges, courierCollected } from "@/lib/order-amount";
-import { eventAt, expected, owedWhere, settled } from "@/lib/receipts";
+import {
+  eventAt,
+  expected,
+  LATE_MONEY_DAYS,
+  LATE_PARCEL_DAYS,
+  owedWhere,
+  parcelsNotBack,
+  settled,
+} from "@/lib/receipts";
 import { getPrefs } from "@/lib/settings";
 import type { OrderCard } from "../../orders/order-actions";
 import { methodLabel as methodName } from "@/lib/salary";
@@ -144,7 +153,7 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
     sql`abs(${expected} - ${settled}) >= 0.005`,
   );
 
-  const [receipts, owed, [figures], onTheWay, deliveredRows] = await Promise.all([
+  const [receipts, owed, [figures], onTheWay, deliveredRows, notBack] = await Promise.all([
     db
       .select({
         id: deliveryReceipts.id,
@@ -154,10 +163,15 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
         periodTo: deliveryReceipts.periodTo,
         statedTotal: deliveryReceipts.statedTotal,
         acceptedAt: deliveryReceipts.acceptedAt,
+        // Days since it was accepted, while its money is still not in.
+        waiting: sql<number | null>`case when ${deliveryReceipts.acceptedAt} is not null and ${deliveryReceipts.receivedAt} is null then extract(day from now() - ${deliveryReceipts.acceptedAt})::int end`,
         receivedAt: deliveryReceipts.receivedAt,
         receivedOn: deliveryReceipts.receivedOn,
         paymentMethod: deliveryReceipts.paymentMethod,
         proofUrl: deliveryReceipts.proofUrl,
+        receivedAmount: deliveryReceipts.receivedAmount,
+        // What its open lines leave to ask the company for.
+        claim: sql<string>`(select coalesce(sum(l.claim), 0) from delivery_receipt_lines l where l.receipt_id = ${deliveryReceipts.id} and l.outcome in ('check', 'missing') and l.sorted_at is null)`,
         uploadedByName: deliveryReceipts.uploadedByName,
         company: deliveryCompanies.name,
         lines: sql<number>`(select count(*)::int from delivery_receipt_lines l where l.receipt_id = ${deliveryReceipts.id})`,
@@ -175,6 +189,7 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
         status: orders.status,
         customer: customers.name,
         at: eventAt,
+        days: sql<number | null>`extract(day from now() - ${eventAt})::int`,
         collected: courierCollected,
         charges: courierCharges,
         expected,
@@ -216,6 +231,8 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
       .where(unpaidDelivered)
       .orderBy(desc(orders.deliveredAt))
       .limit(BOARD_LIMIT),
+    // Parcels sent back long ago that have still not arrived.
+    parcelsNotBack(),
   ]);
 
   const when = (date: Date | null) => (date ? formatDateTime(date, timezone) : null);
@@ -306,12 +323,16 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
         (stateName[order.status] ?? order.status) +
         // A statement already paid part of it (a delivery that was later returned).
         (Math.abs(paidBefore) >= 0.005 ? ` · ${formatMoney(paidBefore, currency)} already settled` : ""),
+      // Money that has waited too long is pointed out.
+      late: order.days !== null && order.days >= LATE_MONEY_DAYS ? `${order.days} days` : undefined,
       cod: Number(order.collected),
       charges: Number(order.charges),
       settle: Number(order.expected) - paidBefore,
     };
   });
   const filtered = !!(companyId || from || to);
+  const lateRows = rows.filter((row) => row.late);
+  const lateSum = lateRows.reduce((sum, row) => sum + row.settle, 0);
 
   return (
     <>
@@ -481,6 +502,29 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
                           {receipt.acceptedAt && receipt.open > 0 && (
                             <Badge tone="red">{receipt.open} to check</Badge>
                           )}
+                          {receipt.acceptedAt && Number(receipt.claim) > 0 && (
+                            <span data-statement-claim>
+                              <Badge tone="red">To claim {formatMoney(receipt.claim, currency)}</Badge>
+                            </span>
+                          )}
+                          {paid &&
+                            receipt.receivedAmount !== null &&
+                            Number(receipt.statedTotal) - Number(receipt.receivedAmount) > 0.005 && (
+                              <span data-statement-short>
+                                <Badge tone="red">
+                                  Short by{" "}
+                                  {formatMoney(
+                                    Number(receipt.statedTotal) - Number(receipt.receivedAmount),
+                                    currency,
+                                  )}
+                                </Badge>
+                              </span>
+                            )}
+                          {receipt.waiting !== null && receipt.waiting >= LATE_MONEY_DAYS && (
+                            <span data-statement-late>
+                              <Badge tone="red">Money late: {receipt.waiting} days</Badge>
+                            </span>
+                          )}
                         </span>
                       </td>
                       <td data-label="Actions" className="td text-right">
@@ -495,6 +539,7 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
                                   day: receipt.receivedOn,
                                   method: receipt.paymentMethod,
                                   proofUrl: receipt.proofUrl,
+                                  amount: receipt.receivedAmount,
                                 }
                               : null
                           }
@@ -575,6 +620,17 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
             to see a shorter stretch.
           </p>
         )}
+        {lateRows.length > 0 && (
+          <p
+            data-owed-late
+            className="card mb-2 border-rose-300 bg-rose-50 px-3 py-2 text-sm font-semibold text-rose-900"
+          >
+            {lateRows.length} {lateRows.length === 1 ? "order has" : "orders have"} waited over{" "}
+            {LATE_MONEY_DAYS} days for {lateRows.length === 1 ? "its" : "their"} money:{" "}
+            {formatMoney(lateSum, currency)}. Ask the delivery company for a statement that covers{" "}
+            {lateRows.length === 1 ? "it" : "them"}.
+          </p>
+        )}
         {rows.length === 0 ? (
           <p className="card px-3 py-6 text-center text-sm text-stone-500" data-owed-none>
             {filtered
@@ -586,6 +642,54 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
           <SettleTable key={`${companyId}|${from}|${to}|${rows.length}`} rows={rows} currency={currency} />
         )}
       </section>
+
+      {notBack.length > 0 && (
+        <section className="card mt-3 border-rose-300 p-4" data-not-back>
+          <div className="mb-2 flex items-start gap-2.5">
+            <PackageX className="mt-0.5 size-5 shrink-0 text-rose-600" />
+            <div className="min-w-0">
+              <h2 className="text-base font-bold">Parcels not back yet</h2>
+              <p className="text-xs text-stone-600">
+                Sent back over {LATE_PARCEL_DAYS} days ago, and their pieces have still not been
+                marked as received. Ask the delivery company where they are; if they did arrive,
+                mark them received on the order.
+              </p>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="m-cards w-full text-sm tabular-nums">
+              <thead>
+                <tr className="text-left text-xs font-semibold text-stone-600">
+                  <th className="rounded-l-lg bg-stone-100 px-3 py-2 font-semibold">Order</th>
+                  <th className="bg-stone-100 px-3 py-2 font-semibold">Customer</th>
+                  <th className="bg-stone-100 px-3 py-2 font-semibold">Why it comes back</th>
+                  <th className="bg-stone-100 px-3 py-2 font-semibold">Delivery company</th>
+                  <th className="bg-stone-100 px-3 py-2 text-center font-semibold">Pieces</th>
+                  <th className="rounded-r-lg bg-stone-100 px-3 py-2 text-right font-semibold">Waiting</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-stone-100">
+                {notBack.map((parcel) => (
+                  <tr key={parcel.id} data-parcel={orderName(parcel.ref, parcel.number)}>
+                    <td data-main className="td font-bold whitespace-nowrap">
+                      <Link href={`/orders/${parcel.id}`} className="text-brand hover:underline">
+                        {orderName(parcel.ref, parcel.number)}
+                      </Link>
+                    </td>
+                    <td data-label="Customer" className="td">{parcel.customer}</td>
+                    <td data-label="Why it comes back" className="td">{parcel.kind}</td>
+                    <td data-label="Delivery company" className="td">{parcel.company ?? "—"}</td>
+                    <td data-label="Pieces" className="td text-center">{parcel.pieces}</td>
+                    <td data-label="Waiting" className="td text-right font-bold whitespace-nowrap text-rose-700">
+                      {parcel.days} days
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
     </>
   );
 }

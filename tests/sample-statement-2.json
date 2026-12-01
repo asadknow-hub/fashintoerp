@@ -1,0 +1,14 @@
+{
+  "invoiceNo": "CP200021999",
+  "date": "29-Nov-26",
+  "from": "26/11/26",
+  "to": "28/11/26",
+  "lines": [
+    {"ref": "FO006", "tracking": "TD00094775", "day": "27-11-26", "name": "Omar", "phone": "0550000101", "status": "Delivered", "cod": 0, "charges": 18},
+    {"ref": "n/a", "tracking": "TD00094781", "day": "27-11-26", "name": "Lina", "phone": "0550000102", "status": "Delivered", "cod": 0, "charges": 18},
+    {"ref": "FO701", "tracking": "TD00097001", "day": "27-11-26", "name": "Tariq", "phone": "0550000201", "status": "Delivered", "cod": 100, "charges": 18},
+    {"ref": "FO701", "tracking": "TD00097002", "day": "27-11-26", "name": "Tariq", "phone": "0550000201", "status": "Delivered", "cod": 0, "charges": 18},
+    {"ref": "FO702", "tracking": "TD00097003", "day": "28-11-26", "name": "Rami", "phone": "0550000202", "status": "Delivered", "cod": 50, "charges": 25},
+    {"ref": "FO703", "tracking": "TD00097004", "day": "28-11-26", "name": "Sami", "phone": "0550000203", "status": "Delivered", "cod": 60, "charges": 18}
+  ]
+}

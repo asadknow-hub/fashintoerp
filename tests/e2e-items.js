@@ -663,6 +663,82 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await context.close();
   }
 
+  /* ---------- The same order entered twice, and the instruction pencil ---------- */
+  {
+    const first = await newOrder(staff, "Twice Typed", "0551239901", [["Black", "S", 1]], null);
+    // the very same order again: asked before it is created
+    await staff.goto(BASE + "/orders/new");
+    await staff.locator('input[aria-label="Product"]:visible').first().waitFor();
+    await staff.locator("[name=name]:visible").fill("Twice Typed");
+    await staff.locator("[name=phone]:visible").fill("0551239901");
+    await staff.locator('select[aria-label="City"]:visible').selectOption("Dubai");
+    await staff.locator('button[aria-label="Area"]:visible').click();
+    await staff.locator('input[aria-label="Search area"]').fill("business");
+    await staff.keyboard.press("Enter");
+    await addLines(staff, [["Black", "S", 1]]);
+    const before = sql("select count(*) from orders");
+    await staff.locator('button:has-text("Create order"):visible').click();
+    const asked = staff.locator("[role=alertdialog]");
+    await asked.waitFor();
+    const question = await flat(asked);
+    await asked.locator("[data-ask-no]").click();
+    await asked.waitFor({ state: "detached" });
+    const stayed = staff.url().endsWith("/orders/new") && sql("select count(*) from orders") === before;
+    check("same order twice: creating the same customer's same items again asks first, and going back creates nothing", question.includes("Is this the same order twice?") && question.includes(`This looks like Order ${order(first, "tracking_number")}`) && question.includes("the same customer and exactly the same items") && stayed, question);
+    // a different quantity is a different order: not asked
+    await staff.locator("[data-line]:visible").first().locator('input[aria-label="Quantity"]').fill("2");
+    await staff.locator("[data-line]:visible").first().locator('input[aria-label="Quantity"]').blur();
+    const other = await create(staff);
+    check("same order twice: different items are created without a question", other !== first && order(other, "status") === "new");
+    // the same again, said to be a new order: created
+    await staff.goto(BASE + "/orders/new");
+    await staff.locator('input[aria-label="Product"]:visible').first().waitFor();
+    await staff.locator("[name=name]:visible").fill("Twice Typed");
+    await staff.locator("[name=phone]:visible").fill("0551239901");
+    await staff.locator('select[aria-label="City"]:visible').selectOption("Dubai");
+    await staff.locator('button[aria-label="Area"]:visible').click();
+    await staff.locator('input[aria-label="Search area"]').fill("business");
+    await staff.keyboard.press("Enter");
+    await addLines(staff, [["Black", "S", 1]]);
+    await staff.locator('button:has-text("Create order"):visible').click();
+    await asked.waitFor();
+    await asked.locator("[data-ask-yes]").click();
+    await staff.waitForURL(/\/orders\/[0-9a-f-]{36}$/);
+    check("same order twice: said to be a new order, it is created", sql("select count(*) from orders where customer_id = (select customer_id from orders where id = '" + first + "')") === "3");
+
+    // the instruction: anyone can change it from the list, or empty it
+    const name = order(first, "tracking_number");
+    await staff.goto(BASE + "/orders?q=" + name);
+    const listRow = staff.locator(`main:visible [data-orders] tbody tr:has-text("${name}")`).first();
+    await listRow.waitFor();
+    await listRow.locator("[data-edit-instruction]").click();
+    await asked.waitFor();
+    const startsWith = await asked.locator("[data-ask-input]").inputValue();
+    await asked.locator("[data-ask-input]").fill("Call before coming");
+    await asked.locator("[data-ask-yes]").click();
+    await listRow.locator("text=Call before coming").waitFor();
+    const saved = order(first, "instruction");
+    await listRow.locator("[data-edit-instruction]").click();
+    await asked.waitFor();
+    await asked.locator("[data-ask-input]").fill("");
+    await asked.locator("[data-ask-yes]").click();
+    await asked.waitFor({ state: "detached" });
+    for (let i = 0; i < 40 && order(first, "coalesce(instruction, '-')") !== "-"; i++) await staff.waitForTimeout(250);
+    check("instruction: staff can change it from the orders list, and empty it; the order's history says so", typeof startsWith === "string" && saved === "Call before coming" && order(first, "coalesce(instruction, '-')") === "-" && sql(`select count(*) from audit_log where order_id = '${first}' and summary like 'Edited: instruction %'`) === "2", startsWith + " | " + saved);
+    // and from the board's pop-up
+    await staff.goto(BASE + "/orders?view=board");
+    await staff.locator("[data-board]:visible").waitFor();
+    await staff.locator(`[data-board]:visible [data-card] button[aria-label="Open order ${name}"]`).click();
+    const peek = staff.locator("[role=dialog]:visible");
+    await peek.locator("[data-facts-instruction] [data-edit-instruction]").click();
+    await asked.waitFor();
+    await asked.locator("[data-ask-input]").fill("Leave at reception");
+    await asked.locator("[data-ask-yes]").click();
+    await peek.locator('[data-facts-instruction]:has-text("Leave at reception")').waitFor();
+    check("instruction: it can be changed in the board's pop-up too", order(first, "instruction") === "Leave at reception" && (await peek.locator('[data-facts-instruction] [data-copy="instruction"]').count()) === 1);
+    await peek.locator('button:has-text("Close")').click();
+  }
+
   check("no problems recorded on the server", sql("select count(*) from error_log where at > now() - interval '10 minutes'") === "0", sql("select message from error_log order by at desc limit 1"));
   check("no browser errors", errors.length === 0, errors.slice(0, 4).join(" | "));
   await browser.close();

@@ -53,6 +53,7 @@ import { pieceCost } from "@/lib/offer";
 import { PiecePicker } from "../order-actions";
 import {
   createOrder,
+  sameOrderLately,
   lookupCustomer,
   lookupName,
   releaseShipperRef,
@@ -833,6 +834,8 @@ function Editor({
   const [namesakes, setNamesakes] = useState<Namesake[]>([]);
   const [, startLookup] = useTransition();
   const [state, run, pending] = useActionState(createOrder, null);
+  // While it is being asked whether this order was already entered.
+  const [asking, setAsking] = useState(false);
 
   const touched =
     rows.some((row) => row.productId) ||
@@ -1293,10 +1296,32 @@ function Editor({
           event.preventDefault();
         }
       }}
-      onSubmit={(event) => {
+      onSubmit={async (event) => {
         event.preventDefault();
-        if (hold || pending || leaving) return;
+        if (hold || pending || leaving || asking) return;
         const data = new FormData(event.currentTarget);
+        // The same customer, the same pieces, in the last three days: most
+        // likely this very order, entered a second time. (An exchange is a
+        // new parcel by design.)
+        if (!defaults.exchange) {
+          setAsking(true);
+          try {
+            const same = await sameOrderLately(String(data.get("phone") ?? ""), String(data.get("items") ?? ""));
+            if (
+              same &&
+              !(await confirmBox(
+                `This looks like Order ${same.name}, taken ${same.when}${same.by ? ` by ${same.by}` : ""}: the same customer and exactly the same items. If both are sent, the delivery company delivers and charges for both.`,
+                { title: "Is this the same order twice?", yes: "No, it is a new order: create it", no: "Go back" },
+              ))
+            ) {
+              return;
+            }
+          } catch {
+            // The check could not be made: the order is still created.
+          } finally {
+            setAsking(false);
+          }
+        }
         startTransition(() => run(data));
       }}
     >

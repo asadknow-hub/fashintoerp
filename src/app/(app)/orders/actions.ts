@@ -843,6 +843,87 @@ async function customerWithPhone(tx: Tx | typeof db, phone: string) {
   return others.find((other) => samePhone(other.phone ?? "", phone));
 }
 
+// The pencil beside an order's instruction, on the orders list and in the
+// board's pop-up: anyone can change what the delivery company is told
+// ("Open to Check Allowed", "Call before coming"…), or empty it.
+export async function setInstruction(orderId: string, typed: string): Promise<ActionState> {
+  const user = await requireUser();
+  if (!isUuid(String(orderId))) return { error: "Order not found." };
+  const instruction = upTo(300, String(typed ?? "").trim().replace(/\s+/g, " ")) || null;
+  const [order] = await db
+    .select({ number: orders.number, ref: orders.trackingNumber, instruction: orders.instruction })
+    .from(orders)
+    .where(eq(orders.id, orderId));
+  if (!order) return { error: "Order not found." };
+  if ((order.instruction ?? null) === instruction) return { ok: "Saved." };
+  await db.update(orders).set({ instruction }).where(eq(orders.id, orderId));
+  await audit(user, {
+    area: "orders",
+    action: "order.edited",
+    subject: `Order ${orderName(order.ref, order.number)}`,
+    summary: `Edited: instruction ${order.instruction || "empty"} → ${instruction || "empty"}`,
+    orderId,
+  });
+  pagesChanged();
+  return { ok: "Saved." };
+}
+
+// Asked just before an order is created: did this customer already get an
+// order with exactly these pieces in the last three days (one that was not
+// cancelled)? Then it is probably the same order being entered twice, and
+// the delivery company would deliver, and charge for, both. Says which
+// order that is, or nothing.
+export async function sameOrderLately(phoneTyped: string, itemsTyped: string) {
+  await requireUser();
+  const phone = localPhone(String(phoneTyped ?? "")).slice(0, 40);
+  if (phone.replace("+", "").length < 6) return null;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(String(itemsTyped ?? "").slice(0, 100_000));
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(raw)) return null;
+  const pieces = new Map<string, number>();
+  for (const item of raw) {
+    const variantId = String(item?.variantId ?? "");
+    const quantity = Number(item?.quantity);
+    if (!isUuid(variantId) || !Number.isInteger(quantity) || quantity < 1) return null;
+    pieces.set(variantId, (pieces.get(variantId) ?? 0) + quantity);
+  }
+  if (pieces.size === 0) return null;
+  const customer = await customerWithPhone(db, phone);
+  if (!customer) return null;
+  const said = [...pieces].sort(([a], [b]) => (a < b ? -1 : 1)).map(([id, n]) => `${id}:${n}`).join(",");
+  const { timezone } = await getPrefs();
+  const [same] = await db
+    .select({ number: orders.number, ref: orders.trackingNumber, createdAt: orders.createdAt, by: users.name })
+    .from(orders)
+    .leftJoin(users, eq(users.id, orders.createdBy))
+    .where(
+      and(
+        eq(orders.customerId, customer.id),
+        ne(orders.status, "cancelled"),
+        sql`${orders.exchangeOfId} is null`,
+        sql`${orders.createdAt} > now() - interval '3 days'`,
+        sql`(
+          select string_agg(t.v || ':' || t.q, ',' order by t.v) from (
+            select i.variant_id::text as v, sum(i.quantity)::text as q
+            from order_items i where i.order_id = ${orders.id} group by 1
+          ) t
+        ) = ${said}`,
+      ),
+    )
+    .orderBy(sql`${orders.createdAt} desc`)
+    .limit(1);
+  if (!same) return null;
+  return {
+    name: orderName(same.ref, same.number),
+    when: formatDateTime(same.createdAt, timezone),
+    by: same.by,
+  };
+}
+
 // Looks up a returning customer by phone so their details can be filled in.
 export async function lookupCustomer(phoneTyped: string) {
   await requireUser();

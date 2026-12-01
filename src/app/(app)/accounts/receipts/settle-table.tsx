@@ -3,7 +3,8 @@
 import { Check, Pencil, X } from "lucide-react";
 import { IntentLink as Link } from "@/components/intent-link";
 import { useRef, useState, useTransition } from "react";
-import { linkReceiptLine } from "./actions";
+import { confirmBox } from "@/components/ask";
+import { linkReceiptLine, okayReceiptLine, sortReceiptLine } from "./actions";
 
 // red: someone has to do something; amber: only a figure differs, and
 // accepting takes theirs; blue: accepting marks the order; green: the same
@@ -21,6 +22,8 @@ export type SettleRow = {
   cod: number;
   charges: number;
   settle: number;
+  // How long its money has waited, when that is too long ("12 days").
+  late?: string;
   // How the line reads next to the system (a statement's lines only).
   tone?: Tone;
   notes?: string[];
@@ -28,6 +31,17 @@ export type SettleRow = {
   // printed, whether a hand-given number is on it now, whether it can still
   // be changed, and whether it can be taken off again.
   link?: { stated: string; byHand: boolean; open: boolean; canClear: boolean };
+  // A statement line and its money: what there is to ask the company for,
+  // and what can be said about it ("their figure is right", "they paid it
+  // back"), with who said so.
+  money?: {
+    claim: number;
+    canOkay: boolean;
+    okayedBy: string | null;
+    canUndoOkay: boolean;
+    canSort: boolean;
+    sortedBy: string | null;
+  };
 };
 
 const toneName: Record<Tone, string> = {
@@ -126,6 +140,85 @@ function LinkOrder({ row }: { row: SettleRow }) {
         </span>
       )}
     </form>
+  );
+}
+
+// What can be said about a line whose money needs a person.
+function LineMoney({ row, money }: { row: SettleRow; money: (value: number) => string }) {
+  const [error, setError] = useState<string | null>(null);
+  const [working, start] = useTransition();
+  const facts = row.money!;
+  const run = (work: () => Promise<{ error?: string } | null>) =>
+    start(async () => {
+      const result = await work();
+      setError(result?.error ?? null);
+    });
+  const small = "cursor-pointer rounded-md border px-2 py-1 text-[11px] font-semibold disabled:opacity-50";
+  return (
+    <span className="mt-1 flex flex-wrap items-center gap-1.5" data-line-money>
+      {facts.claim > 0 && !facts.sortedBy && (
+        <span data-claim className="rounded bg-rose-100 px-1.5 py-0.5 text-[11px] font-bold text-rose-800">
+          To claim: {money(facts.claim)}
+        </span>
+      )}
+      {facts.sortedBy && (
+        <span data-paid-back className="rounded bg-emerald-100 px-1.5 py-0.5 text-[11px] font-bold text-emerald-800">
+          Paid back: {money(facts.claim)}
+        </span>
+      )}
+      {facts.okayedBy && (
+        <span data-okayed className="text-[11px] text-stone-600">
+          {facts.okayedBy} said their figure is right.
+        </span>
+      )}
+      {facts.canOkay && !facts.canUndoOkay && (
+        <button
+          type="button"
+          data-okay-line
+          disabled={working}
+          onClick={async () => {
+            if (
+              await confirmBox(
+                `Take their figure for ${row.ref}? Your order is changed to what the statement says, and nothing is claimed for it.`,
+                { title: "Their figure is right", yes: "Yes, use their figure", no: "No, keep it open" },
+              )
+            ) {
+              run(() => okayReceiptLine(row.key, true));
+            }
+          }}
+          className={small + " border-stone-300 bg-white text-stone-800 hover:bg-stone-50"}
+        >
+          Their figure is right
+        </button>
+      )}
+      {facts.canUndoOkay && (
+        <button
+          type="button"
+          data-okay-undo
+          disabled={working}
+          onClick={() => run(() => okayReceiptLine(row.key, false))}
+          className={small + " border-stone-300 bg-white text-stone-800 hover:bg-stone-50"}
+        >
+          Undo
+        </button>
+      )}
+      {facts.canSort && (
+        <button
+          type="button"
+          data-sort-line
+          disabled={working}
+          onClick={() => run(() => sortReceiptLine(row.key, !facts.sortedBy))}
+          className={small + " border-stone-300 bg-white text-stone-800 hover:bg-stone-50"}
+        >
+          {facts.sortedBy ? "Not paid back after all" : "They paid it back"}
+        </button>
+      )}
+      {error && (
+        <span role="alert" className="block w-full text-[11px] font-semibold text-rose-700">
+          {error}
+        </span>
+      )}
+    </span>
   );
 }
 
@@ -308,11 +401,26 @@ export function SettleTable({
                           {note}
                         </span>
                       ))}
+                      {row.money &&
+                        (row.money.claim > 0 ||
+                          row.money.canOkay ||
+                          row.money.canUndoOkay ||
+                          row.money.okayedBy) && <LineMoney row={row} money={money} />}
                     </td>
                   )}
                   <td data-label="Date" className={cell + " whitespace-nowrap text-stone-600"}>{row.day}</td>
                   <td data-label="Customer" className={cell}>{row.who}</td>
-                  <td data-label="Status" className={cell}>{row.status}</td>
+                  <td data-label="Status" className={cell}>
+                    {row.status}
+                    {row.late && (
+                      <span
+                        data-late
+                        className="ml-1.5 inline-block rounded bg-rose-100 px-1.5 py-0.5 text-[11px] font-bold whitespace-nowrap text-rose-800"
+                      >
+                        waiting {row.late}
+                      </span>
+                    )}
+                  </td>
                   <td data-label="COD" className={cell + " text-right whitespace-nowrap"}>{money(row.cod)}</td>
                   <td data-label="Charges" className={cell + " text-right whitespace-nowrap"}>{money(row.charges)}</td>
                   <td data-label="To settle" className={cell + " text-right font-bold whitespace-nowrap"}>

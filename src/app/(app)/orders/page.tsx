@@ -37,6 +37,7 @@ import { waitingForStock } from "@/lib/shelf";
 import { RememberList } from "./list-place";
 import { OrderActions, type OrderCard } from "./order-actions";
 import { OrderBoard } from "./order-board";
+import { EditInstruction } from "./instruction-edit";
 import { CustomPeriod } from "./order-period";
 import { OrderSearch } from "./order-search";
 import { Fresh } from "@/components/fresh";
@@ -807,6 +808,11 @@ export default async function OrdersPage({
                       ) : (
                         "—"
                       )}
+                      <EditInstruction
+                        orderId={row.id}
+                        name={orderName(row.ref, row.number)}
+                        instruction={row.instruction}
+                      />
                     </td>
                     <td className={cell + " max-w-56"} data-order-contents>
                       {inside

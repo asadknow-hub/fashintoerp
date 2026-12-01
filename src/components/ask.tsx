@@ -19,8 +19,10 @@ type Options = {
   no?: string;
   // The "yes" removes or cannot be undone: it is shown in red.
   danger?: boolean;
-  // For a question that asks for text: what is in the box to start with.
+  // For a question that asks for text: what is in the box to start with,
+  // and whether an empty box is an answer too.
   value?: string;
+  mayBeEmpty?: boolean;
 };
 type Asked =
   | ({ kind: "confirm"; text: string; done: (answer: boolean) => void } & Options)
@@ -116,7 +118,7 @@ export function AskHost() {
         onSubmit={(event) => {
           event.preventDefault();
           event.stopPropagation();
-          if (asked.kind === "text" && typed.trim() === "") return;
+          if (asked.kind === "text" && !asked.mayBeEmpty && typed.trim() === "") return;
           answer(true);
         }}
         className="my-auto w-full max-w-md"

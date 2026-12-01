@@ -1,6 +1,6 @@
 "use server";
 
-import { and, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { pagesChanged } from "@/lib/changed";
 import type { ActionState } from "@/components/action-form";
 import { db, type Tx } from "@/db";
@@ -17,15 +17,7 @@ import { isOurUrl, removeFile } from "@/lib/media";
 import { paidOnFirstOrderIs, undoExchange } from "@/lib/held-pieces";
 import { requireUser } from "@/lib/auth";
 import { formatMoney, isUuid } from "@/lib/format";
-import {
-  judge,
-  type Judged,
-  kindOf,
-  nameOf,
-  orderFor,
-  ordersByRef,
-  type OrderSide,
-} from "@/lib/receipts";
+import { type JudgedLine, judgeLines, nameOf, orderFor, ordersByRef } from "@/lib/receipts";
 import { getPrefs } from "@/lib/settings";
 
 const NOT_FOR_STAFF = { error: "Only an Owner or the System Admin can do this." };
@@ -36,10 +28,7 @@ const chunks = <T,>(rows: T[], size = 400) =>
     rows.slice(index * size, (index + 1) * size),
   );
 
-type Judgement = {
-  line: typeof deliveryReceiptLines.$inferSelect;
-  order: OrderSide | undefined;
-} & Judged;
+type Judgement = JudgedLine;
 
 // Does to the orders what the judged lines call for, stamps each line with
 // what it turned out to be, and writes each changed order's history. Used
@@ -169,14 +158,15 @@ async function applyJudged(
 
   for (const part of chunks(judged)) {
     await tx.execute(sql`
-      update delivery_receipt_lines l set outcome = v.outcome, note = v.note, order_id = v.order_id
+      update delivery_receipt_lines l set outcome = v.outcome, note = v.note, order_id = v.order_id,
+        issue = v.issue, claim = v.claim
       from (values ${sql.join(
         part.map(
           (row) =>
-            sql`(${row.line.id}::uuid, ${row.verdict}::text, ${row.notes.join(" ") || null}::text, ${row.order?.id ?? null}::uuid)`,
+            sql`(${row.line.id}::uuid, ${row.verdict}::text, ${row.notes.join(" ") || null}::text, ${row.order?.id ?? null}::uuid, ${row.issue}::text, ${row.claim.toFixed(2)}::numeric)`,
         ),
         sql`, `,
-      )}) as v(id, outcome, note, order_id)
+      )}) as v(id, outcome, note, order_id, issue, claim)
       where l.id = v.id`);
   }
   // One line in the record for every order that was changed, so each
@@ -245,40 +235,7 @@ export async function acceptReceipt(receiptId: string): Promise<ActionState> {
         .orderBy(deliveryReceiptLines.sr);
 
       // The orders are held still while they are compared and changed.
-      const found = await ordersByRef(
-        tx,
-        lines.map((line) => line.linkedRef ?? line.ref),
-        true,
-      );
-      const orderIds = [...found.values()].map((order) => order.id);
-      // Lines of statements accepted earlier, for the same orders.
-      const before = orderIds.length
-        ? await tx
-            .select({
-              orderId: deliveryReceiptLines.orderId,
-              status: deliveryReceiptLines.status,
-              invoiceNo: deliveryReceipts.invoiceNo,
-            })
-            .from(deliveryReceiptLines)
-            .innerJoin(deliveryReceipts, eq(deliveryReceipts.id, deliveryReceiptLines.receiptId))
-            .where(
-              and(
-                inArray(deliveryReceiptLines.orderId, orderIds),
-                isNotNull(deliveryReceipts.acceptedAt),
-                ne(deliveryReceipts.id, receiptId),
-              ),
-            )
-        : [];
-
-      const judged = lines.map((line) => {
-        const order = orderFor(found, line.linkedRef ?? line.ref);
-        const earlier =
-          order &&
-          before.find(
-            (old) => old.orderId === order.id && kindOf(old.status) === kindOf(line.status),
-          );
-        return { line, order, ...judge(line, order, earlier?.invoiceNo ?? null) };
-      });
+      const judged = await judgeLines(tx, receipt, lines, { lock: true });
 
       const applied = await applyJudged(tx, receipt, judged, timezone, user);
       await tx
@@ -379,25 +336,17 @@ export async function linkReceiptLine(lineId: string, refTyped: string): Promise
       }
 
       if (line.outcome !== "missing") throw new Refused("This line already has its order.");
-      // Is the order already settled by another line of an accepted statement?
-      const [earlier] = await tx
-        .select({ invoiceNo: deliveryReceipts.invoiceNo, status: deliveryReceiptLines.status })
-        .from(deliveryReceiptLines)
-        .innerJoin(deliveryReceipts, eq(deliveryReceipts.id, deliveryReceiptLines.receiptId))
-        .where(
-          and(
-            eq(deliveryReceiptLines.orderId, order.id),
-            isNotNull(deliveryReceipts.acceptedAt),
-            ne(deliveryReceiptLines.id, lineId),
-          ),
-        );
-      const sameKind = earlier && kindOf(earlier.status) === kindOf(line.status);
-      const judged = judge(line, order, sameKind ? earlier.invoiceNo : null);
       await tx
         .update(deliveryReceiptLines)
         .set({ linkedRef: nameOf(order) })
         .where(eq(deliveryReceiptLines.id, lineId));
-      await applyJudged(tx, receipt, [{ line, order, ...judged }], timezone, user);
+      // Judged like any other line, with its order now known.
+      const all = await tx
+        .select()
+        .from(deliveryReceiptLines)
+        .where(eq(deliveryReceiptLines.receiptId, receipt.id));
+      const judged = await judgeLines(tx, receipt, all, { lock: true, only: new Set([lineId]) });
+      await applyJudged(tx, receipt, judged, timezone, user);
       linked = {
         invoiceNo: receipt.invoiceNo,
         what: `Linked ${label} to Order ${nameOf(order)} and settled it`,
@@ -440,55 +389,18 @@ export async function recheckReceipt(receiptId: string): Promise<ActionState> {
         .for("update");
       if (!receipt) throw new Refused("That statement no longer exists.");
       if (!receipt.acceptedAt) return;
-      const open = await tx
+      const all = await tx
         .select()
         .from(deliveryReceiptLines)
-        .where(
-          and(
-            eq(deliveryReceiptLines.receiptId, receiptId),
-            inArray(deliveryReceiptLines.outcome, ["check", "missing"]),
-          ),
-        );
+        .where(eq(deliveryReceiptLines.receiptId, receiptId));
+      const open = all.filter((line) => line.outcome === "check" || line.outcome === "missing");
       if (open.length === 0) {
         said = "Checked again: every line is already settled.";
         return;
       }
-      const found = await ordersByRef(
-        tx,
-        open.map((line) => line.linkedRef ?? line.ref),
-        true,
-      );
-      const orderIds = [...found.values()].map((order) => order.id);
-      const openIds = open.map((line) => line.id);
-      // Other settled lines for the same orders, on this statement or another.
-      const before = orderIds.length
-        ? await tx
-            .select({
-              orderId: deliveryReceiptLines.orderId,
-              status: deliveryReceiptLines.status,
-              invoiceNo: deliveryReceipts.invoiceNo,
-            })
-            .from(deliveryReceiptLines)
-            .innerJoin(deliveryReceipts, eq(deliveryReceipts.id, deliveryReceiptLines.receiptId))
-            .where(
-              and(
-                inArray(deliveryReceiptLines.orderId, orderIds),
-                isNotNull(deliveryReceipts.acceptedAt),
-                sql`${deliveryReceiptLines.id} not in (${sql.join(
-                  openIds.map((one) => sql`${one}::uuid`),
-                  sql`, `,
-                )})`,
-              ),
-            )
-        : [];
-      const judged = open.map((line) => {
-        const order = orderFor(found, line.linkedRef ?? line.ref);
-        const earlier =
-          order &&
-          before.find(
-            (old) => old.orderId === order.id && kindOf(old.status) === kindOf(line.status),
-          );
-        return { line, order, ...judge(line, order, earlier?.invoiceNo ?? null) };
+      const judged = await judgeLines(tx, receipt, all, {
+        lock: true,
+        only: new Set(open.map((line) => line.id)),
       });
       await applyJudged(tx, receipt, judged, timezone, user);
       const still = judged.filter((row) => row.verdict === "check" || row.verdict === "missing").length;
@@ -505,6 +417,123 @@ export async function recheckReceipt(receiptId: string): Promise<ActionState> {
   return { ok: said };
 }
 
+// "Their figure is right" on a line that waits because the company reports
+// less COD, or charges more, than was agreed. The line is then taken as it
+// stands: on a statement still to be accepted that happens when it is
+// accepted; on an accepted one the order is corrected there and then.
+// `right: false` takes the word back (only before the statement is accepted).
+export async function okayReceiptLine(lineId: string, right: boolean): Promise<ActionState> {
+  const user = await requireUser();
+  if (user.role === "staff") return NOT_FOR_STAFF;
+  if (!isUuid(String(lineId))) return { error: "That line no longer exists." };
+  const { timezone } = await getPrefs();
+  let done: { invoiceNo: string; what: string } | null = null;
+  try {
+    await db.transaction(async (tx) => {
+      const [line] = await tx
+        .select()
+        .from(deliveryReceiptLines)
+        .where(eq(deliveryReceiptLines.id, lineId))
+        .for("update");
+      if (!line) throw new Refused("That line no longer exists.");
+      const [receipt] = await tx
+        .select()
+        .from(deliveryReceipts)
+        .where(eq(deliveryReceipts.id, line.receiptId));
+      if (!receipt) throw new Refused("That statement no longer exists.");
+      const accepted = receipt.acceptedAt !== null;
+      const all = await tx
+        .select()
+        .from(deliveryReceiptLines)
+        .where(eq(deliveryReceiptLines.receiptId, receipt.id));
+      const only = new Set([lineId]);
+
+      if (!right) {
+        if (accepted) throw new Refused("This statement was accepted: their figure is already on the order.");
+        await tx
+          .update(deliveryReceiptLines)
+          .set({ okayedAt: null, okayedByName: null })
+          .where(eq(deliveryReceiptLines.id, lineId));
+        done = { invoiceNo: receipt.invoiceNo, what: `Took back “their figure is right” on line ${line.sr}` };
+        return;
+      }
+      // Only a line that waits for this very reason can be okayed.
+      const [now] = await judgeLines(tx, receipt, all, { lock: true, only });
+      if (line.okayedAt) return;
+      if (!now || (now.issue !== "short" && now.issue !== "over")) {
+        throw new Refused("This line is not waiting for that any more. Check the statement again.");
+      }
+      const was = now.notes.filter((note) => !note.startsWith("If they are right")).join(" ");
+      await tx
+        .update(deliveryReceiptLines)
+        .set({ okayedAt: sql`now()`, okayedByName: user.name })
+        .where(eq(deliveryReceiptLines.id, lineId));
+      if (accepted) {
+        const fresh = all.map((one) => (one.id === lineId ? { ...one, okayedAt: new Date() } : one));
+        await applyJudged(tx, receipt, await judgeLines(tx, receipt, fresh, { lock: true, only }), timezone, user);
+      }
+      done = {
+        invoiceNo: receipt.invoiceNo,
+        what: `Took their figure for ${now.order ? `Order ${nameOf(now.order)}` : `line ${line.sr}`}. ${was}`,
+      };
+    });
+  } catch (err) {
+    if (err instanceof Refused) return { error: err.message };
+    throw err;
+  }
+  const result = done as { invoiceNo: string; what: string } | null;
+  if (result) {
+    await audit(user, {
+      area: "money",
+      action: "money.receipt_line_okayed",
+      subject: `Delivery receipt ${result.invoiceNo}`,
+      summary: result.what.slice(0, 900),
+    });
+  }
+  pagesChanged();
+  return { ok: "Saved." };
+}
+
+// "They paid it back" on a line of an accepted statement that there was
+// something to ask the company for: the amount counts as settled, and the
+// line drops off the list of things to claim. `paid: false` undoes it.
+export async function sortReceiptLine(lineId: string, paid: boolean): Promise<ActionState> {
+  const user = await requireUser();
+  if (user.role === "staff") return NOT_FOR_STAFF;
+  if (!isUuid(String(lineId))) return { error: "That line no longer exists." };
+  const [line] = await db
+    .select({
+      sr: deliveryReceiptLines.sr,
+      ref: sql<string>`coalesce(${deliveryReceiptLines.linkedRef}, ${deliveryReceiptLines.ref})`,
+      claim: deliveryReceiptLines.claim,
+      outcome: deliveryReceiptLines.outcome,
+      invoiceNo: deliveryReceipts.invoiceNo,
+      accepted: deliveryReceipts.acceptedAt,
+    })
+    .from(deliveryReceiptLines)
+    .innerJoin(deliveryReceipts, eq(deliveryReceipts.id, deliveryReceiptLines.receiptId))
+    .where(eq(deliveryReceiptLines.id, lineId));
+  if (!line) return { error: "That line no longer exists." };
+  if (!line.accepted) return { error: "Accept the statement first." };
+  if (!(Number(line.claim) > 0) || (line.outcome !== "check" && line.outcome !== "missing")) {
+    return { error: "There is nothing to claim on this line." };
+  }
+  await db
+    .update(deliveryReceiptLines)
+    .set(paid ? { sortedAt: sql`now()`, sortedByName: user.name } : { sortedAt: null, sortedByName: null })
+    .where(eq(deliveryReceiptLines.id, lineId));
+  await audit(user, {
+    area: "money",
+    action: "money.receipt_claim",
+    subject: `Delivery receipt ${line.invoiceNo}`,
+    summary: paid
+      ? `Marked ${formatMoney(line.claim)} as paid back by the delivery company (line ${line.sr}, ${line.ref})`
+      : `Marked ${formatMoney(line.claim)} as not paid back after all (line ${line.sr}, ${line.ref})`,
+  });
+  pagesChanged();
+  return { ok: "Saved." };
+}
+
 class Refused extends Error {}
 type SQL = ReturnType<typeof sql>;
 
@@ -515,7 +544,7 @@ type SQL = ReturnType<typeof sql>;
 export async function setReceiptPaid(
   receiptId: string,
   paid: boolean,
-  details?: { day?: string; method?: string; proofUrl?: string | null },
+  details?: { day?: string; method?: string; proofUrl?: string | null; amount?: string },
 ): Promise<ActionState> {
   const user = await requireUser();
   if (user.role === "staff") return NOT_FOR_STAFF;
@@ -533,6 +562,12 @@ export async function setReceiptPaid(
   }
   if (day > today) return { error: "The day the money was received can't be in the future." };
   const method = details?.method === "cash" ? "cash" : "bank";
+  // How much came in. Left out, it is taken to be the statement's total.
+  const typed = String(details?.amount ?? "").replace(/,/g, "").trim();
+  const amount = typed === "" ? null : Number(typed);
+  if (amount !== null && (!Number.isFinite(amount) || amount < 0 || amount > 99_999_999)) {
+    return { error: "The amount received must be a number." };
+  }
   // A proof is a file in our own storage, or none; left out, the one that
   // is there stays.
   const proof = details?.proofUrl;
@@ -550,13 +585,19 @@ export async function setReceiptPaid(
             receivedAt: sql`coalesce(${deliveryReceipts.receivedAt}, now())`,
             receivedOn: day,
             paymentMethod: method,
+            receivedAmount: amount === null ? deliveryReceipts.statedTotal : amount.toFixed(2),
             ...(proof !== undefined && { proofUrl: proof }),
           }
-        : { receivedAt: null, receivedOn: null, paymentMethod: null, proofUrl: null },
+        : { receivedAt: null, receivedOn: null, paymentMethod: null, proofUrl: null, receivedAmount: null },
     )
     .where(and(eq(deliveryReceipts.id, receiptId), isNotNull(deliveryReceipts.acceptedAt)))
-    .returning({ invoiceNo: deliveryReceipts.invoiceNo, total: deliveryReceipts.statedTotal });
+    .returning({
+      invoiceNo: deliveryReceipts.invoiceNo,
+      total: deliveryReceipts.statedTotal,
+      got: deliveryReceipts.receivedAmount,
+    });
   if (!receipt) return { error: "Accept the statement first." };
+  const gap = Number(receipt.total) - Number(receipt.got ?? receipt.total);
   // A proof that was replaced or taken away is not kept in storage.
   const gone = paid === true ? (proof !== undefined && before?.proofUrl !== proof ? before?.proofUrl : null) : before?.proofUrl;
   if (gone) await removeFile(gone);
@@ -566,7 +607,12 @@ export async function setReceiptPaid(
     subject: `Delivery receipt ${receipt.invoiceNo}`,
     summary:
       paid === true
-        ? `Marked ${formatMoney(receipt.total)} as received from the delivery company on ${day}, by ${method === "cash" ? "cash" : "bank transfer"}` +
+        ? `Marked ${formatMoney(receipt.got ?? receipt.total)} as received from the delivery company on ${day}, by ${method === "cash" ? "cash" : "bank transfer"}` +
+          (gap > 0.005
+            ? ` (${formatMoney(gap)} less than the statement's ${formatMoney(receipt.total)})`
+            : gap < -0.005
+              ? ` (${formatMoney(-gap)} more than the statement's ${formatMoney(receipt.total)})`
+              : "") +
           (proof ? ", with a receipt proof" : "")
         : "Marked the money as not received yet",
   });

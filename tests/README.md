@@ -15,6 +15,12 @@ database. Run them before every change goes live.
   like a real one. Every name, phone number and bank detail in it is
   invented (`make-sample-statement.py` shows how it was built). Never put a
   real statement here: it holds customers' names and numbers.
+- `sample-statement-2.pdf` — a second made-up statement with the lines the
+  money checks look for: an order billed again, a tracking number billed
+  again, the same order twice, a charge above the agreed one. It is built
+  from `sample-statement-2.json` by `make-statement.py`
+  (`python3 tests/make-statement.py tests/sample-statement-2.json tests/sample-statement-2.pdf`),
+  which makes any such statement from a short description.
 
 Each suite ends with how many checks passed; only failures are listed.
 

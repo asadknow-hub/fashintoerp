@@ -25,7 +25,9 @@ import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { acceptReceipt, deleteReceipt, recheckReceipt, setReceiptPaid } from "./actions";
 
 // What is recorded about a statement's money once it has arrived.
-export type Payment = { day: string | null; method: "bank" | "cash" | null; proofUrl: string | null };
+export type Payment = { day: string | null; method: "bank" | "cash" | null; proofUrl: string | null   // How much came in, when it was recorded.
+  amount?: string | null;
+};
 
 // The box that takes the PDF a delivery company sent. The file is read by
 // the system and opens as a statement "to check": nothing changes until it
@@ -184,6 +186,11 @@ export function MoneyReceived({
 }) {
   const [day, setDay] = useState(payment?.day ?? today);
   const [method, setMethod] = useState<"bank" | "cash">(payment?.method ?? "bank");
+  // What the statement says they pay, as a plain number; the amount that
+  // came in starts as that.
+  const stated = total.replace(/[^\d.]/g, "");
+  const [amount, setAmount] = useState(payment?.amount ?? stated);
+  const gap = Number(stated) - Number(amount.replace(/,/g, ""));
   const [proof, setProof] = useState<File | null>(null);
   // The proof saved before is kept unless it is taken away or replaced.
   const [keep, setKeep] = useState(!!payment?.proofUrl);
@@ -239,7 +246,7 @@ export function MoneyReceived({
                 if (proof.size > MAX_IMAGE_BYTES) return setError("That picture is too big (10 MB at most).");
                 proofUrl = await storeFile(mode, "receipts", proof, setSent);
               }
-              const result = await setReceiptPaid(id, true, { day, method, proofUrl });
+              const result = await setReceiptPaid(id, true, { day, method, proofUrl, amount });
               if (result?.error) setError(result.error);
               else onClose();
             } catch (problem) {
@@ -260,6 +267,32 @@ export function MoneyReceived({
               onChange={(event) => setDay(event.target.value)}
               className="input"
             />
+          </label>
+          <label className="block">
+            <span className="label">Amount received (AED)</span>
+            <input
+              name="amount"
+              aria-label="Amount received"
+              inputMode="decimal"
+              required
+              value={amount}
+              onChange={(event) => setAmount(event.target.value)}
+              className="input tabular-nums"
+            />
+            {Number.isFinite(gap) && Math.abs(gap) > 0.005 ? (
+              <span
+                data-amount-gap
+                className={"mt-1 block text-xs font-semibold " + (gap > 0 ? "text-rose-700" : "text-stone-600")}
+              >
+                {gap > 0
+                  ? `That is AED ${gap.toFixed(2)} less than the statement's ${total}. It will be shown as short.`
+                  : `That is AED ${(-gap).toFixed(2)} more than the statement's ${total}.`}
+              </span>
+            ) : (
+              <span className="mt-1 block text-xs text-stone-500">
+                The statement says {total}. Change it if a different amount came in.
+              </span>
+            )}
           </label>
           <div>
             <span className="label">Payment method</span>

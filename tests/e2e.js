@@ -3263,7 +3263,26 @@ const waMessage = (id, text) => ({
     check("receipts: a line that matches the order is green", (await lineOf("FO015").getAttribute("data-tone")) === "green" && verdicts.FO015.includes("FO015 Matches Nov 24"), verdicts.FO015);
     check("receipts: an order they delivered that is still Dispatched here will be marked", (await lineOf("FO006").getAttribute("data-tone")) === "blue" && verdicts.FO006.includes("Will be marked You have it as Dispatched. It is marked Delivered, delivery charge AED 18.00."), verdicts.FO006);
     check("receipts: their 'Open and Cancel' will mark the order cancelled with the opened-parcel charge", (await lineOf("FO039").getAttribute("data-tone")) === "blue" && verdicts.FO039.includes("It is marked Cancelled, AED 10.00 charged for the opened parcel. Its pieces are awaited back."), verdicts.FO039);
-    check("receipts: a different COD or charge has its own colour, says so beside the order, and theirs is used", (await lineOf("FO016").getAttribute("data-tone")) === "amber" && (await lineOf("FO018").getAttribute("data-tone")) === "amber" && verdicts.FO016.includes("FO016 Figure differs COD: you have AED 99.00") && verdicts.FO016.includes("COD: you have AED 99.00, they collected AED 89.00. Theirs is used.") && verdicts.FO018.includes("Delivery charge: you have AED 20.00, they charge AED 18.00. Theirs is used."), verdicts.FO016 + " | " + verdicts.FO018);
+    check("receipts: a lower charge than yours is taken (amber); less COD than the order says waits for a person (red), with what there is to claim", (await lineOf("FO018").getAttribute("data-tone")) === "amber" && verdicts.FO018.includes("Delivery charge: you have AED 20.00, they charge AED 18.00. Theirs is used.") && (await lineOf("FO016").getAttribute("data-tone")) === "red" && verdicts.FO016.includes("FO016 Needs a look COD: the order says AED 99.00, they report AED 89.00: AED 10.00 less.") && verdicts.FO016.includes("To claim: AED 10.00") && (await lineOf("FO016").locator("[data-okay-line]").count()) === 1 && (await lineOf("FO018").locator("[data-okay-line]").count()) === 0, verdicts.FO016 + " | " + verdicts.FO018);
+    {
+      // what there is to ask them about is added up, with a list to copy and send
+      const claims = sheet.locator("[data-receipt-claims]");
+      const claimsText = await flatText(claims);
+      await books.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+      await claims.locator("[data-copy]").click();
+      const toSend = await books.evaluate(() => navigator.clipboard.readText());
+      check("receipts: what there is to claim is added up, with a list to copy and send them", (await flatText(claims.locator("[data-claim-total]"))) === "AED 28.00" && claimsText.includes("FO016") && claimsText.includes("less COD reported than the order says") && claimsText.includes("not one of our orders") && toSend.startsWith("Statement CP200021741: please check these lines.") && toSend.includes("- FO016 (TD00094800): less COD reported than the order says, AED 10.00") && toSend.endsWith("Total: AED 28.00"), claimsText + " | " + toSend);
+      // "Their figure is right" takes their figure for that line; it can be taken back before accepting
+      onceAsk(books, (d) => d.accept());
+      await lineOf("FO016").locator("[data-okay-line]").click();
+      await answerAsk(books);
+      await lineOf("FO016").locator("[data-okay-undo]").waitFor();
+      const okayed = await flatText(lineOf("FO016"));
+      const totalThen = await flatText(claims.locator("[data-claim-total]"));
+      await lineOf("FO016").locator("[data-okay-undo]").click();
+      await lineOf("FO016").locator("[data-okay-line]").waitFor();
+      check("receipts: 'Their figure is right' turns the line amber and drops its claim; Undo puts it back", okayed.includes("Figure differs COD: you have AED 99.00, they collected AED 89.00. Theirs is used.") && okayed.includes("said their figure is right") && totalThen === "AED 18.00" && (await lineOf("FO016").getAttribute("data-tone")) === "red" && (await flatText(claims.locator("[data-claim-total]"))) === "AED 28.00" && stateOf("FO016") === "delivered|99.00|18.00|-|t|t", okayed + " | " + totalThen);
+    }
     check("receipts: when the two sides disagree about what happened, it is left for a person", (await lineOf("FO019").getAttribute("data-tone")) === "red" && verdicts.FO019.includes("You have this order as Cancelled, they say it was delivered."), verdicts.FO019);
     check("receipts: a line with no such order, or no FO number, is pointed out", verdicts.FO020.includes("FO020 is not an order in the system.") && verdicts.na.includes("This line has no FO number"), verdicts.FO020 + " | " + verdicts.na);
     // a line the statement printed without an FO number is given its order by hand
@@ -3283,7 +3302,7 @@ const waMessage = (id, text) => ({
     await lineOf("n/a").waitFor();
     check("receipts: a hand-given order can be taken off again before accepting", (await lineOf("n/a").getAttribute("data-tone")) === "red" && (await lineOf("FO555").count()) === 0);
     const kinds = await flatText(sheet.locator("[data-settle-kinds]"));
-    check("receipts: the lines are counted by kind", kinds === "All (16) Needs a look (11) Figure differs (2) Will be marked (2) Matches (1)" && (await flatText(sheet.locator("[data-receipt-plan]"))).includes("Accepting marks 2 orders for you and takes 2 of their figures where yours differ. 11 lines need you to look"), kinds + " | " + (await flatText(sheet.locator("[data-receipt-plan]"))));
+    check("receipts: the lines are counted by kind", kinds === "All (16) Needs a look (12) Figure differs (1) Will be marked (2) Matches (1)" && (await flatText(sheet.locator("[data-receipt-plan]"))).includes("Accepting marks 2 orders for you and takes 1 of their figures where yours differ. 12 lines need you to look"), kinds + " | " + (await flatText(sheet.locator("[data-receipt-plan]"))));
     await sheet.locator('[data-settle-kinds] [data-kind="blue"]').click();
     check("receipts: the list can be narrowed to one kind, and the totals follow", (await sheet.locator("tbody tr").count()) === 2 && (await netOf(sheet)) === 61);
     await sheet.locator('[data-settle-kinds] [data-kind="all"]').click();
@@ -3308,9 +3327,9 @@ const waMessage = (id, text) => ({
     await sheet.locator('button:has-text("Money received")').waitFor();
     const after = { FO006: stateOf("FO006"), FO015: stateOf("FO015"), FO016: stateOf("FO016"), FO018: stateOf("FO018"), FO019: stateOf("FO019"), FO039: stateOf("FO039") };
     check("receipts: accepting marks the orders the delivery company finished", after.FO006 === "delivered|89.00|18.00|-|t|t" && after.FO039 === "cancelled|0.00|-|10.00|f|t", JSON.stringify(after));
-    check("receipts: accepting takes their figure where it differed, and leaves the rest alone", after.FO016 === "delivered|89.00|18.00|-|t|t" && after.FO018 === "delivered|69.00|18.00|-|t|t" && after.FO015 === "delivered|89.00|18.00|-|t|t" && after.FO019.startsWith("cancelled|89.00|-|-"), JSON.stringify(after));
-    check("receipts: each line keeps what it turned out to be", one("select string_agg(outcome || ':' || n, ',' order by outcome) from (select outcome, count(*) as n from delivery_receipt_lines group by outcome) x") === "check:1,differs:2,mark:2,match:1,missing:10" && (await flatText(sheet.locator("[data-settle-kinds]"))).includes("Was marked (2)") && (await flatText(sheet)).includes("Accepted · money not in yet"));
-    check("receipts: each changed order's history says it came from the statement", one("select count(*) from audit_log where summary like '%from delivery statement CP200021741%'") === "4" && one("select summary from audit_log where action = 'order.delivered' and subject = 'Order FO006'") === "Marked as delivered from delivery statement CP200021741, delivery charge AED 18.00");
+    check("receipts: accepting takes their figure where it differed, leaves a line that waits as it is, and the rest alone", after.FO016 === "delivered|99.00|18.00|-|t|t" && after.FO018 === "delivered|69.00|18.00|-|t|t" && after.FO015 === "delivered|89.00|18.00|-|t|t" && after.FO019.startsWith("cancelled|89.00|-|-"), JSON.stringify(after));
+    check("receipts: each line keeps what it turned out to be", one("select string_agg(outcome || ':' || n, ',' order by outcome) from (select outcome, count(*) as n from delivery_receipt_lines group by outcome) x") === "check:2,differs:1,mark:2,match:1,missing:10" && one("select issue || ':' || claim from delivery_receipt_lines where ref = 'FO016'") === "short:10.00" && (await flatText(sheet.locator("[data-settle-kinds]"))).includes("Was marked (2)") && (await flatText(sheet)).includes("Accepted · money not in yet"));
+    check("receipts: each changed order's history says it came from the statement", one("select count(*) from audit_log where summary like '%from delivery statement CP200021741%'") === "3" && one("select summary from audit_log where action = 'order.delivered' and subject = 'Order FO006'") === "Marked as delivered from delivery statement CP200021741, delivery charge AED 18.00");
     // after accepting, a line that found no order can still be given one: it is settled there and then
     await lineOf("n/a").locator("[data-link-order]").click();
     await sheet.locator("[data-link-form] input").fill("FO555");
@@ -3321,9 +3340,27 @@ const waMessage = (id, text) => ({
     // an order that is put right afterwards: Check again settles its line
     one("update orders set status = 'delivered', cancelled_at = null, delivered_at = now(), delivery_charge = 18 where tracking_number = 'FO019'");
     await sheet.locator("[data-recheck]").click();
-    await sheet.locator('[data-recheck-said]:has-text("Checked again: 1 line settled now, 9 lines still need you.")').waitFor();
-    await sheet.locator('[data-settle-kinds]:has-text("Needs a look (9)")').waitFor();
-    check("receipts: after accepting, 'Check again' settles a line whose order was put right since", (await lineOf("FO019").getAttribute("data-tone")) === "green" && one("select outcome from delivery_receipt_lines where ref = 'FO019'") === "match" && (await flatText(sheet.locator("[data-settle-kinds]"))).includes("Needs a look (9)"), await flatText(sheet.locator("[data-settle-kinds]")));
+    await sheet.locator('[data-recheck-said]:has-text("Checked again: 1 line settled now, 10 lines still need you.")').waitFor();
+    await sheet.locator('[data-settle-kinds]:has-text("Needs a look (10)")').waitFor();
+    check("receipts: after accepting, 'Check again' settles a line whose order was put right since", (await lineOf("FO019").getAttribute("data-tone")) === "green" && one("select outcome from delivery_receipt_lines where ref = 'FO019'") === "match" && (await flatText(sheet.locator("[data-settle-kinds]"))).includes("Needs a look (10)"), await flatText(sheet.locator("[data-settle-kinds]")));
+    {
+      // the line that waits for its COD: still owed, until they pay it back or their figure is taken
+      const claims = sheet.locator("[data-receipt-claims]");
+      const owedIs = () => one("select coalesce(sum(l.to_settle + case when l.sorted_at is not null then coalesce(l.claim, 0) else 0 end), 0) from delivery_receipt_lines l join orders o on o.id = l.order_id where o.tracking_number = 'FO016'");
+      const open = (await flatText(claims.locator("[data-claim-total]"))) + "|" + owedIs();
+      await lineOf("FO016").locator("[data-sort-line]").click();
+      await lineOf("FO016").locator("[data-paid-back]").waitFor();
+      const paidBack = (await flatText(lineOf("FO016"))) + "|" + (await claims.count()) + "|" + owedIs();
+      await lineOf("FO016").locator("[data-sort-line]").click();
+      await lineOf("FO016").locator("[data-claim]").waitFor();
+      check("receipts: 'They paid it back' closes a claim and counts it as settled; it can be undone", open === "AED 10.00|71.00" && paidBack.includes("Paid back: AED 10.00") && paidBack.includes("Not paid back after all") && paidBack.endsWith("|0|81.00") && owedIs() === "71.00" && one("select count(*) from audit_log where action = 'money.receipt_claim'") === "2", open + " / " + paidBack);
+      onceAsk(books, (d) => d.accept());
+      await lineOf("FO016").locator("[data-okay-line]").click();
+      await answerAsk(books);
+      await sheet.locator('[data-settle-kinds]:has-text("Needs a look (9)")').waitFor();
+      const taken = await flatText(lineOf("FO016"));
+      check("receipts: after accepting, 'Their figure is right' corrects the order there and then", stateOf("FO016") === "delivered|89.00|18.00|-|t|t" && (await lineOf("FO016").getAttribute("data-tone")) === "amber" && taken.includes("Theirs is used.") && taken.includes("said their figure is right") && (await claims.count()) === 0 && one("select outcome || ':' || coalesce(issue, '-') || ':' || claim from delivery_receipt_lines where ref = 'FO016'") === "differs:-:0.00" && one("select count(*) from audit_log where action = 'money.receipt_line_okayed'") === "3", taken + " | " + stateOf("FO016"));
+    }
     await books.goto(BASE + "/orders/" + one("select id from orders where tracking_number = 'FO006'"));
     await books.locator('[data-order-page]:visible h1:has-text("Order FO006")').waitFor();
     check("receipts: the order itself now reads Delivered, by whoever accepted the statement", (await flatText(books.locator("[data-order-page]:visible h1"))).includes("Delivered") && (await flatText(books.locator("[data-order-page]:visible [data-order-timeline]"))).includes("Delivered"));
@@ -3395,6 +3432,94 @@ const waMessage = (id, text) => ({
     await books.waitForURL(BASE + "/accounts/receipts");
     await owedBox.locator("[data-settle]").waitFor();
     check("receipts: deleting an accepted statement makes its orders owed again, and keeps what it marked", (await owedRow("FO015").count()) === 1 && (await owedRow("FO006").count()) === 1 && one("select count(*) from delivery_receipts") === "0" && stateOf("FO006").startsWith("delivered|"));
+    // ---------- money that could slip: double charges, higher charges, short payments, late money, parcels ----------
+    {
+      const rate = Number(one(`select rate from delivery_companies where id = '${company}'`));
+      const putUp = async (file) => {
+        await books.goto(BASE + "/accounts/receipts");
+        await upload.locator("input[type=file]").setInputFiles(__dirname + "/" + file);
+        await upload.locator('button:has-text("Upload Statement")').click();
+        await books.waitForURL(/\/accounts\/receipts\/[0-9a-f-]{36}$/);
+        await sheet.locator("[data-settle]").waitFor();
+      };
+      const acceptIt = async () => {
+        onceAsk(books, (d) => d.accept());
+        await sheet.locator('button:has-text("Accept")').click();
+        await answerAsk(books);
+        await sheet.locator('button:has-text("Money received")').waitFor();
+      };
+      // the first statement again, accepted: the next one is set against it
+      await putUp("sample-statement.pdf");
+      await acceptIt();
+      order("FO701", "shipped", 100, { columns: "", values: "" });
+      order("FO702", "shipped", 50, { columns: "", values: "" });
+      // two orders that look like one entered twice: the same customer, the same pieces
+      order("FO703", "shipped", 60, { columns: "", values: "" });
+      order("FO704", "shipped", 60, { columns: "", values: "" });
+      const piece = one("select id from variants order by created_at limit 1");
+      one(`insert into order_items (order_id, variant_id, quantity, unit_price) select id, '${piece}', 2, 30 from orders where tracking_number in ('FO703', 'FO704')`);
+      await putUp("sample-statement-2.pdf");
+      const second = books.url();
+      const row = (ref, nth = 0) => sheet.locator(`tr[data-row="${ref}"]`).nth(nth);
+      const said = { again: await flatText(row("FO006")), shipment: await flatText(row("n/a")), first: await flatText(row("FO701", 0)), twice: await flatText(row("FO701", 1)), over: await flatText(row("FO702")), alike: await flatText(row("FO703")) };
+      check("double charge: an order already on an accepted statement is stopped, with what it takes", (await row("FO006").getAttribute("data-tone")) === "red" && said.again.includes("This order is already on statement CP200021741. Check it is not being settled twice.") && said.again.includes("To claim: AED 18.00"), said.again);
+      check("double charge: the same tracking number billed again is stopped, whatever FO number it carries", (await row("n/a").getAttribute("data-tone")) === "red" && said.shipment.includes("Their tracking number TD00094781 is already on statement CP200021741: the same shipment, billed again.") && said.shipment.includes("To claim: AED 18.00"), said.shipment);
+      check("double charge: the same order twice on one statement: the first line is taken, the second stopped", (await row("FO701", 0).getAttribute("data-tone")) === "blue" && said.first.includes("It is marked Delivered, delivery charge AED 18.00.") && (await row("FO701", 1).getAttribute("data-tone")) === "red" && said.twice.includes("This order is on this statement twice: line 3 is for it too.") && said.twice.includes("To claim: AED 18.00"), said.first + " | " + said.twice);
+      check("higher charge: more than the agreed charge is stopped, and says by how much", (await row("FO702").getAttribute("data-tone")) === "red" && said.over.includes(`Delivery charge: AED ${rate.toFixed(2)} was agreed, they charge AED 25.00: AED ${(25 - rate).toFixed(2)} more.`) && said.over.includes("It is marked Delivered, with your own figures until this is sorted.") && said.over.includes(`To claim: AED ${(25 - rate).toFixed(2)}`) && (await row("FO702").locator("[data-okay-line]").count()) === 1, said.over);
+      check("look-alike: an order that looks like another one entered twice is pointed out", (await row("FO703").getAttribute("data-tone")) === "blue" && said.alike.includes("Looks like the same order as FO704: same customer, same items."), said.alike);
+      const sum = 54 + (25 - rate);
+      check("claims: everything they should not take is added up", (await flatText(sheet.locator("[data-claim-total]"))) === `AED ${sum.toFixed(2)}`, await flatText(sheet.locator("[data-receipt-claims]")));
+      await acceptIt();
+      const then = { FO701: stateOf("FO701"), FO702: stateOf("FO702"), FO703: stateOf("FO703"), FO006: stateOf("FO006") };
+      check("accepting: the delivery is marked, with your own figures where a line waits", then.FO701 === "delivered|100.00|18.00|-|t|t" && then.FO702 === `delivered|50.00|${rate.toFixed(2)}|-|t|t` && then.FO703 === "delivered|60.00|18.00|-|t|t" && one("select string_agg(issue || ':' || claim, ',' order by sr) from delivery_receipt_lines l join delivery_receipts r on r.id = l.receipt_id where r.invoice_no = 'CP200021999' and issue is not null") === `double:18.00,double:18.00,double:18.00,over:${(25 - rate).toFixed(2)}`, JSON.stringify(then));
+      // their higher charge turns out to be right: the order takes it
+      onceAsk(books, (d) => d.accept());
+      await row("FO702").locator("[data-okay-line]").click();
+      await answerAsk(books);
+      await sheet.locator('[data-claim-total]:has-text("AED 54.00")').waitFor();
+      check("higher charge: 'Their figure is right' puts their charge on the order", stateOf("FO702") === "delivered|50.00|25.00|-|t|t" && (await row("FO702").getAttribute("data-tone")) === "amber");
+      // the list of statements says what is still to claim
+      await books.goto(BASE + "/accounts/receipts");
+      const listed2 = books.locator('main:visible [data-receipt-list] tr[data-statement="CP200021999"]');
+      await listed2.waitFor();
+      await owedBox.locator("[data-settle]").waitFor();
+      check("claims: the list of statements shows what is still to claim, and the orders stay owed", (await flatText(listed2.locator("[data-statement-claim]"))) === "To claim AED 54.00" && (await flatText(owedRow("FO701"))).includes("AED 18.00") && (await flatText(owedRow("FO006"))).includes("AED 18.00") && (await owedRow("FO702").count()) === 0, await flatText(listed2));
+
+      // late money: a statement accepted long ago with no money in, and an order delivered long ago and still unpaid
+      one("update delivery_receipts set accepted_at = now() - interval '11 days' where invoice_no = 'CP200021999'");
+      one("update orders set delivered_at = now() - interval '12 days' where tracking_number = 'FO006'");
+      // a parcel sent back long ago that never arrived
+      one(`insert into order_items (order_id, variant_id, quantity, unit_price) select id, '${piece}', 1, 10 from orders where tracking_number = 'FO039'`);
+      one("update orders set cancelled_at = now() - interval '20 days' where tracking_number = 'FO039'");
+      await books.reload();
+      await listed2.locator("[data-statement-late]").waitFor();
+      const lateNote = await flatText(books.locator("main:visible [data-owed-late]"));
+      const parcel = await flatText(books.locator('main:visible [data-not-back] tr[data-parcel="FO039"]'));
+      check("late money: a statement unpaid for over 10 days, and an order unpaid for over 10 days, are pointed out", (await flatText(listed2.locator("[data-statement-late]"))) === "Money late: 11 days" && lateNote.includes("1 order has waited over 10 days for its money: AED 18.00") && (await flatText(owedRow("FO006").locator("[data-late]"))) === "waiting 12 days" && (await owedRow("FO701").locator("[data-late]").count()) === 0, lateNote);
+      check("parcels: one sent back over 14 days ago and not received is listed", parcel.includes("Receipt Buyer") && parcel.includes("Cancelled after it left") && parcel.endsWith("1 20 days"), parcel);
+      await books.goto(BASE + "/");
+      const alerts = await flatText(books.locator("main:visible [data-money-alerts]"));
+      check("dashboard: an Owner is told about late money, claims and parcels", alerts.includes("1 order was delivered over 10 days ago and the delivery company has still not paid for it.") && alerts.includes("1 statement was accepted over 10 days ago and the money is still not in.") && alerts.includes("AED 72.00 is still to be claimed back from the delivery company.") && alerts.includes("1 parcel sent back over 14 days ago has not arrived.") && alerts.includes("Open Delivery Receipts"), alerts);
+      await page.goto(BASE + "/");
+      await page.waitForSelector("text=Hello");
+      check("dashboard: staff are not shown the money alerts", (await page.locator("[data-money-alerts]").count()) === 0);
+
+      // the money comes in short of the statement
+      await books.goto(second);
+      await sheet.locator("[data-settle]").waitFor();
+      await sheet.locator("[data-money-button]").click();
+      const pay2 = books.locator("[data-money-received]:visible");
+      await pay2.waitFor();
+      const starts = await pay2.locator("input[name=amount]").inputValue();
+      await pay2.locator("input[name=amount]").fill("80");
+      const gapSaid = await flatText(pay2.locator("[data-amount-gap]"));
+      await pay2.locator('button[type=submit]').click();
+      await pay2.waitFor({ state: "detached" });
+      await books.goto(BASE + "/accounts/receipts");
+      await listed2.locator("[data-statement-short]").waitFor();
+      check("money received: the amount is asked for, and a short payment is flagged", starts === "95.00" && gapSaid.includes("AED 15.00 less than the statement") && one("select received_amount from delivery_receipts where invoice_no = 'CP200021999'") === "80.00" && (await flatText(listed2.locator("[data-statement-short]"))) === "Short by AED 15.00" && (await listed2.locator("[data-statement-late]").count()) === 0 && one("select summary from audit_log where action = 'money.receipt_paid' order by at desc limit 1").includes("AED 15.00 less than the statement"), starts + " | " + gapSaid);
+      one("delete from delivery_receipts");
+    }
     one(`delete from audit_log where order_id in (select id from orders where customer_id = '${buyer}')`);
     one(`delete from orders where customer_id = '${buyer}'`);
     one(`delete from customers where id = '${buyer}'`);
