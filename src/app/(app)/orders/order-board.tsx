@@ -1,7 +1,19 @@
 "use client";
 
-import { ArrowDown10, ArrowUp01, CircleCheck, Inbox, Package, SquarePlus, Truck } from "lucide-react";
+import {
+  ArrowDown10,
+  ArrowRight,
+  ArrowUp01,
+  CircleCheck,
+  Inbox,
+  LoaderCircle,
+  Package,
+  SquarePlus,
+  Truck,
+} from "lucide-react";
 import { useState } from "react";
+import { confirmBox } from "@/components/ask";
+import { setOrderProgress } from "./actions";
 import { type Company, type OrderCard, type Stage, StepsModal } from "./order-actions";
 
 const columns = [
@@ -54,7 +66,9 @@ const numberOf = (card: OrderCard) => {
 // the order's pop-up: its details (each with a copy button) beside what has
 // been done. A row can also be dragged to another column, which opens the
 // same pop-up with that step ticked: the company or the delivery charge is
-// still asked before anything is saved.
+// still asked before anything is saved. An order that is with the delivery
+// company has an arrow that marks it Dispatched in one click, for handing a
+// pile of parcels over quickly.
 export function OrderBoard({
   cards,
   companies,
@@ -74,6 +88,43 @@ export function OrderBoard({
   // is pressed: then the lowest comes first.
   const [lowestFirst, setLowestFirst] = useState<Partial<Record<Stage, boolean>>>({});
   const open = opened ? cards.find((card) => card.id === opened.id) : undefined;
+  // Orders being moved to Dispatched by their arrow, until the board shows it.
+  const [sending, setSending] = useState<Set<string>>(new Set());
+  // The arrow on an order that is with the delivery company: handed over, so
+  // it is marked Dispatched there and then, with no pop-up. (An order with
+  // no company yet gets the pop-up, to choose one.)
+  const handOver = async (card: OrderCard) => {
+    if (sending.has(card.id)) return;
+    if (!card.companyId) return setOpened({ id: card.id, preset: "dispatched" });
+    setSending((now) => new Set(now).add(card.id));
+    try {
+      const form = new FormData();
+      form.set("was", card.status);
+      form.set("portal", "on");
+      form.set("dispatched", "on");
+      form.set("companyId", card.companyId);
+      const result = await setOrderProgress(card.id, null, form);
+      if (result?.error) {
+        await confirmBox(`Order ${card.name} was not moved. ${result.error}`, {
+          title: "Not dispatched",
+          yes: "OK",
+          no: "Close",
+        });
+      }
+    } catch {
+      await confirmBox(`Order ${card.name} was not moved. Check the connection and try again.`, {
+        title: "Not dispatched",
+        yes: "OK",
+        no: "Close",
+      });
+    } finally {
+      setSending((now) => {
+        const next = new Set(now);
+        next.delete(card.id);
+        return next;
+      });
+    }
+  };
 
   return (
     <>
@@ -154,7 +205,7 @@ export function OrderBoard({
                 // As tall as the screen leaves room for, down to its bottom edge
                 // (above the tab bar on a phone): what is over that scrolls
                 // inside the column.
-                <ul className="max-h-[calc(100dvh-11.5rem)] min-h-24 divide-y divide-stone-100 overflow-y-auto max-md:max-h-[calc(100dvh-17.5rem)]">
+                <ul className="max-h-[calc(100dvh-11.5rem)] min-h-24 divide-y divide-stone-100 overflow-y-auto max-md:max-h-[calc(100dvh-18rem)]">
                   {mine.map((card) => (
                     <li
                       key={card.id}
@@ -169,14 +220,17 @@ export function OrderBoard({
                         setDragging(null);
                         setOver(null);
                       }}
-                      className={dragging === card.id ? "opacity-50" : ""}
+                      className={
+                        "flex items-center " +
+                        (dragging === card.id || sending.has(card.id) ? "opacity-50" : "")
+                      }
                     >
                       <button
                         type="button"
                         onClick={() => setOpened({ id: card.id })}
                         aria-label={`Open order ${card.name}`}
                         title="See its details and update it"
-                        className="flex w-full cursor-pointer items-center gap-2.5 px-3 py-2 text-left hover:bg-stone-50"
+                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 px-3 py-2 text-left hover:bg-stone-50"
                       >
                         <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand">
                           <Package className="size-4" />
@@ -214,6 +268,23 @@ export function OrderBoard({
                           {column.pill}
                         </span>
                       </button>
+                      {column.stage === "portal" && (
+                        <button
+                          type="button"
+                          data-dispatch={card.number}
+                          disabled={sending.has(card.id)}
+                          onClick={() => handOver(card)}
+                          aria-label={`Mark order ${card.name} as dispatched`}
+                          title="Given to the delivery company: mark it Dispatched"
+                          className="mr-2 flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-sky-300 bg-sky-50 text-sky-700 transition hover:border-sky-600 hover:bg-sky-600 hover:text-white disabled:cursor-default"
+                        >
+                          {sending.has(card.id) ? (
+                            <LoaderCircle className="size-4 animate-spin" />
+                          ) : (
+                            <ArrowRight className="size-4" strokeWidth={2.4} />
+                          )}
+                        </button>
+                      )}
                     </li>
                   ))}
                 </ul>

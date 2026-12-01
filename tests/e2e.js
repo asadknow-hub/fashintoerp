@@ -2375,7 +2375,7 @@ const waMessage = (id, text) => ({
   }
   // a row opens the order's pop-up: its details, each with a copy button, beside the actions
   {
-    await bundleCard.locator("button").click();
+    await bundleCard.locator('button[aria-label^="Open order"]').click();
     const peek = page.locator("[role=dialog]:visible");
     await peek.waitFor();
     const facts = (await peek.locator("[data-order-facts]").innerText()).replace(/\s+/g, " ");
@@ -2400,12 +2400,20 @@ const waMessage = (id, text) => ({
   await boardSteps.waitFor({ state: "detached" });
   await column("portal").locator(`[data-card="${bundleNo}"]`).waitFor();
   check("board: the card moves to its new column once saved", (await countIn("new")) === "1" && (await countIn("portal")) === "1");
-  await column("portal").locator(`[data-card="${bundleNo}"] button`).click();
+  // the arrow on an order that is with the delivery company: Dispatched in one click, no pop-up
+  {
+    const arrows = { new: await column("new").locator("[data-dispatch]").count(), portal: await column("portal").locator("[data-dispatch]").count() };
+    await column("portal").locator(`[data-dispatch="${bundleNo}"]`).click();
+    await column("dispatched").locator(`[data-card="${bundleNo}"]`).waitFor();
+    const moved = sqlOne(`select status || '|' || (dispatched_at is not null) || '|' || (delivery_company_id is not null) from orders where number = ${bundleNo}`);
+    check("board: the arrow marks an order Dispatched in one click, with no pop-up", arrows.new === 0 && arrows.portal === 1 && moved === "shipped|true|true" && (await page.locator("[role=dialog]:visible").count()) === 0 && (await countIn("portal")) === "0" && (await column("dispatched").locator("[data-dispatch]").count()) === 0 && sqlOne(`select count(*) from audit_log where action = 'order.dispatched' and order_id = (select id from orders where number = ${bundleNo})`) === "1", JSON.stringify(arrows) + " " + moved);
+  }
+  await column("dispatched").locator(`[data-card="${bundleNo}"] button[aria-label^="Open order"]`).click();
   await boardSteps.locator("label:has-text('Delivered')").click();
   await boardSteps.locator('button:has-text("Save")').click();
   await boardSteps.waitFor({ state: "detached" });
   await column("delivered").locator(`[data-card="${bundleNo}"]`).waitFor();
-  await column("delivered").locator(`[data-card="${bundleNo}"] button`).click();
+  await column("delivered").locator(`[data-card="${bundleNo}"] button[aria-label^="Open order"]`).click();
   await boardSteps.waitFor();
   check("board: a row's pop-up moves the order on, and then shows the company and charge", (await boardSteps.locator("[data-order-facts]").innerText()).replace(/\s+/g, " ").includes("Delivery by Aramex") && Number(await boardSteps.locator("input[name=deliveryCharge]").inputValue()) === 18 && (await column("delivered").locator(`[data-card="${bundleNo}"]`).innerText()).replace(/\s+/g, " ").endsWith("Delivered"));
   await boardSteps.locator('button:has-text("Close")').click();

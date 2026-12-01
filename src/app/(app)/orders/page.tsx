@@ -583,9 +583,12 @@ export default async function OrdersPage({
           data-order-controls
         >
           <p className="min-w-0 flex-1 text-xs text-stone-500" data-order-hint>
-            <span className="md:hidden">Tap an order to see its details and update it.</span>
+            <span className="md:hidden">
+Tap an order to update it. The arrow marks it Dispatched.
+            </span>
             <span className="max-md:hidden">
-              Click an order to see its details and update it, or drag it to its next step.
+              Click an order to see its details and update it, or drag it to its next step. The
+              arrow marks an order Dispatched in one click.
             </span>
           </p>
           <div className="flex shrink-0 items-center gap-2">
