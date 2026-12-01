@@ -563,6 +563,25 @@ export default async function OrdersPage({
         </p>
       )}
 
+      {board ? (
+        // The board is one screen: only its search, beside a line on how
+        // it is used. (Create Order and the list are in the menu.)
+        <div
+          className="mb-2 flex items-center gap-3 max-md:flex-col-reverse max-md:items-stretch max-md:gap-2"
+          data-order-controls
+        >
+          <p className="min-w-0 flex-1 text-xs text-stone-500" data-order-hint>
+            <span className="md:hidden">Tap an order to see its details and update it.</span>
+            <span className="max-md:hidden">
+              Click an order to see its details and update it, or drag it to its next step.
+            </span>
+          </p>
+          <div className="shrink-0">
+            <OrderSearch q={q} />
+          </div>
+        </div>
+      ) : (
+        <>
       {/* The search and Create Order keep the top right corner; the filters
           take the rest of the line and wrap under themselves when they
           don't fit. */}
@@ -630,6 +649,8 @@ export default async function OrdersPage({
           </Link>
         </div>
       </div>
+        </>
+      )}
 
       {/* When the orders were taken. */}
       {!board && (
@@ -670,18 +691,9 @@ export default async function OrdersPage({
           <CustomPeriod from={from} to={to} today={today} active={period === "custom"} />
         </div>
       )}
-      {(board || filter.key === "returned") && (
+      {!board && filter.key === "returned" && (
         <p className="mb-2 text-xs text-stone-500" data-order-hint>
-          {board
-            ? (
-              <>
-                <span className="md:hidden">Tap an order to see its details and update it.</span>
-                <span className="max-md:hidden">
-                  Click an order to see its details and update it, or drag it to its next step.
-                </span>
-              </>
-            )
-            : "Orders that came back. Their items go back into stock when they are marked as received."}
+          Orders that came back. Their items go back into stock when they are marked as received.
         </p>
       )}
 
