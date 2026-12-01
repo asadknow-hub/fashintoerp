@@ -1,6 +1,6 @@
 "use client";
 
-import { CircleCheck, Inbox, Package, SquarePlus, Truck } from "lucide-react";
+import { ArrowDown10, ArrowUp01, CircleCheck, Inbox, Package, SquarePlus, Truck } from "lucide-react";
 import { useState } from "react";
 import { type Company, type OrderCard, type Stage, StepsModal } from "./order-actions";
 
@@ -43,6 +43,12 @@ const columns = [
   },
 ] as const satisfies readonly { stage: Stage; [key: string]: unknown }[];
 
+// The number in an order's name ("FO046" is 46), to put the rows in order.
+const numberOf = (card: OrderCard) => {
+  const digits = /\d+/.exec(card.name)?.[0];
+  return digits ? Number(digits) : card.number;
+};
+
 // The orders as short rows in columns, one column per step, each column
 // scrolling by itself so the whole board stays on the screen. A row opens
 // the order's pop-up: its details (each with a copy button) beside what has
@@ -64,6 +70,9 @@ export function OrderBoard({
   const [dragging, setDragging] = useState<string | null>(null);
   const [over, setOver] = useState<Stage | null>(null);
   const [opened, setOpened] = useState<{ id: string; preset?: Stage } | null>(null);
+  // Each column lists the highest FO number first, until its sort button
+  // is pressed: then the lowest comes first.
+  const [lowestFirst, setLowestFirst] = useState<Partial<Record<Stage, boolean>>>({});
   const open = opened ? cards.find((card) => card.id === opened.id) : undefined;
 
   return (
@@ -82,7 +91,10 @@ export function OrderBoard({
         className="grid grid-flow-col auto-cols-[minmax(15.5rem,1fr)] items-start gap-3 overflow-x-auto pb-2"
       >
         {columns.map((column) => {
-          const mine = cards.filter((card) => card.stage === column.stage);
+          const up = lowestFirst[column.stage] === true;
+          const mine = cards
+            .filter((card) => card.stage === column.stage)
+            .sort((a, b) => (numberOf(a) - numberOf(b) || a.number - b.number) * (up ? 1 : -1));
           return (
             <section
               key={column.stage}
@@ -115,6 +127,20 @@ export function OrderBoard({
               >
                 <column.icon className="size-[18px] shrink-0" strokeWidth={2} />
                 <h2 className="min-w-0 flex-1 truncate text-sm font-bold">{column.label}</h2>
+                <button
+                  type="button"
+                  data-column-sort={up ? "asc" : "desc"}
+                  onClick={() => setLowestFirst((now) => ({ ...now, [column.stage]: !up }))}
+                  aria-label={
+                    up
+                      ? `${column.label}: lowest FO number first. Show the highest first`
+                      : `${column.label}: highest FO number first. Show the lowest first`
+                  }
+                  title={up ? "Lowest FO number first. Click for the highest first." : "Highest FO number first. Click for the lowest first."}
+                  className="-my-1 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md bg-white/70 text-stone-700 shadow-sm hover:bg-white hover:text-stone-900"
+                >
+                  {up ? <ArrowUp01 className="size-4" /> : <ArrowDown10 className="size-4" />}
+                </button>
                 <span
                   data-column-count
                   className="rounded-full bg-white px-2 py-0.5 text-xs font-bold text-stone-800 tabular-nums shadow-sm"

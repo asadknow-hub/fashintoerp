@@ -2361,6 +2361,18 @@ const waMessage = (id, text) => ({
   const bundleCard = boardBox.locator(`[data-card="${bundleNo}"]`);
   const boardCardText = (await bundleCard.innerText()).replace(/\s+/g, " ");
   check("board: one column per step, with the open orders as cards", (await boardBox.locator("h2").allInnerTexts()).join("|") === "New|Created in delivery system|Dispatched|Delivered" && (await countIn("new")) === "2" && (await countIn("portal")) === "0" && /^FO\d+ Bundle Buyer • COD: AED 8,500\.00 New$/.test(boardCardText), boardCardText);
+  // each column has a sort button: highest FO number first, until it is pressed
+  {
+    const namesIn = async (stage) => (await column(stage).locator("[data-card] b").allInnerTexts()).map((name) => Number(name.replace(/\D/g, "")));
+    const sortNew = column("new").locator("[data-column-sort]");
+    const first = await namesIn("new");
+    const was = await sortNew.getAttribute("data-column-sort");
+    await sortNew.click();
+    const turned = await namesIn("new");
+    const others = await boardBox.locator('[data-column-sort="desc"]').count();
+    await sortNew.click();
+    check("board: every column has a sort button, highest FO number first by default", (await boardBox.locator("[data-column-sort]").count()) === 4 && was === "desc" && first.length === 2 && first[0] > first[1] && turned[0] < turned[1] && turned.join() === [...first].reverse().join() && others === 3 && (await namesIn("new")).join() === first.join(), first.join() + " -> " + turned.join());
+  }
   // a row opens the order's pop-up: its details, each with a copy button, beside the actions
   {
     await bundleCard.locator("button").click();
