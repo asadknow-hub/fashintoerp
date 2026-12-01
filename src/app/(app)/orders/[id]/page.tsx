@@ -168,31 +168,29 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
         .from(orderNotes)
         .where(eq(orderNotes.orderId, id))
         .orderBy(asc(orderNotes.createdAt)),
-      // Everything that can be put on an order, for the item editor (an
-      // admin's tool): products on sale, plus what this order already holds.
-      user.role !== "staff"
-        ? db
-            .select({
-              id: variants.id,
-              productId: products.id,
-              name: products.name,
-              price2: products.price2,
-              price3: products.price3,
-              price4: products.price4,
-              size: variants.size,
-              color: variants.color,
-              price: variants.price,
-              stock: variants.stock,
-            })
-            .from(variants)
-            .innerJoin(products, eq(products.id, variants.productId))
-            .where(
-              sql`${products.archived} = false or ${variants.id} in (
-                select variant_id from order_items where order_id = ${id}
-              )`,
-            )
-            .orderBy(asc(products.name), asc(variants.createdAt))
-        : Promise.resolve([]),
+      // Everything that can be put on an order, for the item editor:
+      // products on sale, plus what this order already holds.
+      db
+        .select({
+          id: variants.id,
+          productId: products.id,
+          name: products.name,
+          price2: products.price2,
+          price3: products.price3,
+          price4: products.price4,
+          size: variants.size,
+          color: variants.color,
+          price: variants.price,
+          stock: variants.stock,
+        })
+        .from(variants)
+        .innerJoin(products, eq(products.id, variants.productId))
+        .where(
+          sql`${products.archived} = false or ${variants.id} in (
+            select variant_id from order_items where order_id = ${id}
+          )`,
+        )
+        .orderBy(asc(products.name), asc(variants.createdAt)),
     ]);
   const catalog: EditorProduct[] = [];
   for (const row of sellable) {
@@ -415,14 +413,13 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
     ...extras.map((line) => ({ label: line.summary, at: line.at, by: line.userName })),
   ].sort((a, b) => a.at.getTime() - b.at.getTime());
 
-  const admin = user.role !== "staff";
-  // The edit pop-up, opened by the pencil beside the date and (for an
-  // admin) by the one on the customer card.
+  // The edit pop-up, opened by the pencil beside the date and by the one on
+  // the customer card. Deleting the order from it is not for staff.
   const editing = {
     orderId: order.id,
     name,
     date: dayIn(order.createdAt, timezone),
-    admin,
+    canDelete: user.role !== "staff",
     details: {
       name: customer.name,
       phone: customer.phone ?? "",
@@ -449,7 +446,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
   // Items can be changed until the order is closed (cancelled or returned).
   // That includes an order that was exchanged: its pieces are the ones that
   // come back, and each keeps how it was settled.
-  const itemsEditable = admin && stage !== "closed";
+  const itemsEditable = stage !== "closed";
 
   const cardHead = "flex items-center gap-2.5 px-4 pt-4 pb-3";
   const detail = "grid grid-cols-[7.5rem_minmax(0,1fr)] gap-x-3 py-1.5 text-sm";
@@ -869,11 +866,9 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
             <header className={cardHead}>
               <UserRound className="size-5 text-brand" />
               <h2 className="text-base font-bold">Customer &amp; Shipping Details</h2>
-              {admin && (
-                <span className="ml-auto">
-                  <EditOrder {...editing} label="Edit customer and shipping details" />
-                </span>
-              )}
+              <span className="ml-auto">
+                <EditOrder {...editing} label="Edit customer and shipping details" />
+              </span>
             </header>
             <dl className="px-4 pb-4">
               <div className={detail}>

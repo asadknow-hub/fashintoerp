@@ -557,10 +557,9 @@ export async function addOrderNote(
   return { ok: "Note added." };
 }
 
-// The pencil on the order page. Anyone can correct the date and the FO
-// number. A System Admin can also correct everything else that was typed
-// when the order was taken: the receiver, the mobiles, the address, the COD,
-// the delivery fee and the instruction.
+// The pencil on the order page. Anyone can correct what was typed when the
+// order was taken: the date and the FO number, the receiver, the mobiles,
+// the address, the COD, the delivery fee and the instruction.
 export async function editOrder(
   orderId: string,
   _state: ActionState,
@@ -575,9 +574,8 @@ export async function editOrder(
   const picked = readOrderDate(form, timezone);
   if ("error" in picked) return { error: picked.error };
 
-  // The rest of the details: only sent by, and only taken from, an admin.
+  // The rest of the details, when the form sends them.
   const full = form.has("name");
-  if (full && user.role === "staff") return { error: "Only an Owner or the System Admin can change these details." };
   const name = upTo(120, text(form, "name"));
   const phone = localPhone(text(form, "phone")) || null;
   const phone2 = cleanPhone(text(form, "phone2")) || null;
@@ -1954,8 +1952,7 @@ export async function correctJourney(
   return { ok: "Journey corrected." };
 }
 
-// "Edit items" on the order page, for a System Admin: change what is in an
-// order. Lines can be added, removed, and have their quantity and price
+// "Edit items" on the order page: change what is in an order. Lines can be added, removed, and have their quantity and price
 // changed. Stock follows: pieces added are taken out of stock, pieces removed
 // go back. Not allowed once the order is closed, was exchanged, or has pieces
 // that already came back, since its stock and money are settled then.
@@ -1965,7 +1962,6 @@ export async function editOrderItems(
   form: FormData,
 ): Promise<ActionState> {
   const user = await requireUser();
-  if (user.role === "staff") return { error: "Only an Owner or the System Admin can change an order's items." };
   if (!isUuid(orderId)) return { error: "Order not found." };
   const lines = readLines(form);
   if (!lines) return { error: "Something is wrong with the items. Please check them." };

@@ -367,6 +367,30 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     const afterEdit = order(kept, "total || '|' || cod_amount") + "|" + lines(kept);
     check("edit items: an order keeps the prices of its own day when its items are opened and saved later", beforeEdit === afterEdit && beforeEdit.startsWith("6000.00|6000.00|") && shown.includes("6000.00"), beforeEdit + " -> " + afterEdit + " / " + shown);
     sql(`update products set price_2 = ${pricesWere.split("|")[0]}, price_4 = ${pricesWere.split("|")[1]} where name = 'Linen Shirt'; update variants set price = 3500 where product_id = (select id from products where name = 'Linen Shirt')`);
+    // staff can do the same: every detail of the order, and its items. Only deleting stays with the Owner.
+    await staff.goto(BASE + "/orders/" + kept);
+    await main(staff).locator('button[aria-label="Edit this order"]').click();
+    const sForm = staff.locator("[data-edit-order]:visible");
+    await sForm.waitFor();
+    const sFields = (await sForm.locator("input").evaluateAll((els) => els.map((el) => el.name))).join(",");
+    const sDelete = await sForm.locator('button:has-text("Delete Order")').count();
+    await sForm.locator("[name=phone]").fill("55 123 0012");
+    await sForm.locator("[name=instruction]").fill("Call before coming");
+    await sForm.locator('button:has-text("Save")').click();
+    await sForm.waitFor({ state: "detached" });
+    const sSaved = sql(`select c.phone || '|' || o.instruction from orders o join customers c on c.id = o.customer_id where o.id = '${kept}'`);
+    check("staff: can correct every detail of an order, but not delete it", sFields === "ref,orderDate,cod,shippingFee,name,phone,phone2,country,city,area,street,instruction" && sDelete === 0 && sSaved === "0551230012|Call before coming" && (await main(staff).locator('button[aria-label="Edit customer and shipping details"]').count()) === 1, sFields + " / " + sDelete + " / " + sSaved);
+    const stockWas = Number(sql("select stock from variants where sku = 'LS-BLA-S'"));
+    await main(staff).locator('[data-order-items] button:has-text("Edit items")').click();
+    const sBox = staff.locator("[data-items-editor]:visible");
+    await sBox.waitFor();
+    await sBox.locator("[data-edit-line]").first().locator('input[aria-label="Quantity"]').fill("1");
+    await sBox.locator('input[aria-label="COD"]').fill("3500");
+    await sBox.locator('button:has-text("Save items")').click();
+    await sBox.waitFor({ state: "detached" });
+    await main(staff).locator("text=Order Items (1)").waitFor();
+    const sItems = sql(`select (select sum(quantity) from order_items where order_id = '${kept}') || '|' || cod_amount from orders where id = '${kept}'`) + "|" + (Number(sql("select stock from variants where sku = 'LS-BLA-S'")) - stockWas);
+    check("staff: can change an order's items; the stock and the timeline follow", sItems === "1|3500.00|1" && (await flat(main(staff).locator("[data-order-timeline]"))).includes("Changed the items"), sItems);
   }
 
   /* ---------- Create Order: the same customer, typed a little differently ---------- */

@@ -2743,16 +2743,16 @@ const waMessage = (id, text) => ({
   }
   check("FO number: the database itself refuses a repeat", sqlOne("select count(*) from pg_indexes where indexname = 'orders_ref_unique'") === "1");
 
-  // staff can correct an order's date and FO number, nothing more
+  // staff can correct every detail of an order; only deleting it is not theirs
   await page.goto(bundleUrl);
-  await page.locator('[data-order-page]:visible button[aria-label="Edit the date or FO number"]').waitFor();
-  const staffTitle = await page.locator('[data-order-page]:visible button[aria-label="Edit the date or FO number"]').count();
-  await page.locator('[data-order-page]:visible button[aria-label="Edit the date or FO number"]').click();
+  await page.locator('[data-order-page]:visible button[aria-label="Edit this order"]').waitFor();
+  const staffTitle = await page.locator('[data-order-page]:visible button[aria-label="Edit this order"]').count();
+  await page.locator('[data-order-page]:visible button[aria-label="Edit this order"]').click();
   const staffEdit = page.locator("[data-edit-order]:visible");
   await staffEdit.waitFor();
   const staffFields = (await staffEdit.locator("input").evaluateAll((els) => els.map((el) => el.name))).join(",");
   const staffView = { pencil: staffTitle, fields: staffFields, del: await staffEdit.locator('button:has-text("Delete Order")').count(), role: (await page.locator("[data-role]").innerText()).trim(), nav: await page.locator('[data-sidebar] nav a:text-is("Staff")').count() };
-  check("staff: can change an order's date and FO number, but not its details, and can't delete it", staffView.pencil === 1 && staffView.fields === "ref,orderDate" && staffView.del === 0 && staffView.role === "Staff" && staffView.nav === 0, JSON.stringify(staffView));
+  check("staff: can open every detail of an order to correct it, but can't delete it", staffView.pencil === 1 && staffView.fields === "ref,orderDate,cod,shippingFee,name,phone,phone2,country,city,area,street,instruction" && staffView.del === 0 && staffView.role === "Staff" && staffView.nav === 0, JSON.stringify(staffView));
   await staffEdit.locator('button:has-text("Close")').click();
 
   // a System Admin can edit every detail of an order, and delete it
@@ -3473,7 +3473,7 @@ const waMessage = (id, text) => ({
   await mobile.goto(BASE + "/orders");
   await mobile.locator("main [data-orders]:visible tbody tr").first().waitFor();
   await mobile.locator("main [data-orders]:visible tbody a").first().click();
-  await mobile.locator('[data-order-page]:visible button[aria-label="Edit the date or FO number"]').click();
+  await mobile.locator('[data-order-page]:visible button[aria-label="Edit this order"]').click();
   const sheet = mobile.locator('[role="dialog"]:visible').first();
   await sheet.waitFor();
   await mobile.waitForTimeout(250);

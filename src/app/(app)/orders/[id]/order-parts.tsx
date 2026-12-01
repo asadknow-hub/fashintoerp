@@ -291,14 +291,13 @@ export type OrderDetails = {
   instruction: string;
 };
 
-// The pencil beside the order's date. Anyone can correct the date and the FO
-// number; a System Admin can correct every detail of the order, and delete
-// the order altogether.
+// The pencil beside the order's date. Anyone can correct every detail of the
+// order; an Owner or the System Admin can also delete the order altogether.
 export function EditOrder({
   orderId,
   name,
   date,
-  admin,
+  canDelete,
   details,
   piecesOut,
   restockByDefault,
@@ -313,7 +312,7 @@ export function EditOrder({
   name: string;
   // As 2026-11-27.
   date: string;
-  admin: boolean;
+  canDelete: boolean;
   details: OrderDetails;
   // How many pieces a delete could put back into stock, and whether doing so
   // is the sensible default (it is not when the customer has them).
@@ -376,8 +375,8 @@ export function EditOrder({
           setAtOpen(result);
           setOpen(true);
         }}
-        aria-label={label ?? (admin ? "Edit this order" : "Edit the date or FO number")}
-        title={label ?? (admin ? "Edit this order" : "Edit the date or FO number")}
+        aria-label={label ?? "Edit this order"}
+        title={label ?? "Edit this order"}
         className="ml-1.5 inline-flex size-6 cursor-pointer items-center justify-center rounded text-stone-400 hover:bg-brand-100 hover:text-brand"
       >
         <Pencil className="size-3.5" />
@@ -434,9 +433,9 @@ export function EditOrder({
         </Modal>
       )}
       {open && !deleting && (
-        <Modal title={`Edit Order ${name}`} onClose={close} wide={admin}>
+        <Modal title={`Edit Order ${name}`} onClose={close} wide>
           <form onSubmit={send(save, saving)} data-edit-order>
-            <div className={"grid gap-3 p-4 " + (admin ? "sm:grid-cols-4" : "sm:grid-cols-2")}>
+            <div className={"grid gap-3 p-4 sm:grid-cols-4"}>
               {field(
                 "FO number",
                 <input
@@ -452,60 +451,56 @@ export function EditOrder({
                 "Order date",
                 <input type="date" name="orderDate" defaultValue={date} className="input" />,
               )}
-              {admin && (
-                <>
-                  {field(
-                    "COD (AED)",
-                    <input name="cod" inputMode="decimal" defaultValue={details.cod} className="input tabular-nums" />,
-                  )}
-                  {field(
-                    "Delivery fee (AED)",
-                    <input
-                      name="shippingFee"
-                      inputMode="decimal"
-                      defaultValue={details.shippingFee}
-                      className="input tabular-nums"
-                    />,
-                  )}
-                  {field(
-                    "Receiver name",
-                    <input name="name" defaultValue={details.name} className="input" />,
-                    true,
-                  )}
-                  {field(
-                    "Mobile 1",
-                    <input name="phone" inputMode="tel" defaultValue={details.phone} className="input" />,
-                  )}
-                  {field(
-                    "Mobile 2",
-                    <input name="phone2" inputMode="tel" defaultValue={details.phone2} className="input" />,
-                  )}
-                  {field("Country", <input name="country" defaultValue={details.country} className="input" />)}
-                  {field("City", <input name="city" defaultValue={details.city} className="input" />)}
-                  {field("Area", <input name="area" defaultValue={details.area} className="input" />, true)}
-                  {field(
-                    "Street address",
-                    <input name="street" defaultValue={details.street} className="input" />,
-                    true,
-                  )}
-                  {field(
-                    "Instruction",
-                    <input name="instruction" defaultValue={details.instruction} className="input" />,
-                    true,
-                  )}
-                </>
+              {field(
+                "COD (AED)",
+                <input name="cod" inputMode="decimal" defaultValue={details.cod} className="input tabular-nums" />,
+              )}
+              {field(
+                "Delivery fee (AED)",
+                <input
+                  name="shippingFee"
+                  inputMode="decimal"
+                  defaultValue={details.shippingFee}
+                  className="input tabular-nums"
+                />,
+              )}
+              {field(
+                "Receiver name",
+                <input name="name" defaultValue={details.name} className="input" />,
+                true,
+              )}
+              {field(
+                "Mobile 1",
+                <input name="phone" inputMode="tel" defaultValue={details.phone} className="input" />,
+              )}
+              {field(
+                "Mobile 2",
+                <input name="phone2" inputMode="tel" defaultValue={details.phone2} className="input" />,
+              )}
+              {field("Country", <input name="country" defaultValue={details.country} className="input" />)}
+              {field("City", <input name="city" defaultValue={details.city} className="input" />)}
+              {field("Area", <input name="area" defaultValue={details.area} className="input" />, true)}
+              {field(
+                "Street address",
+                <input name="street" defaultValue={details.street} className="input" />,
+                true,
+              )}
+              {field(
+                "Instruction",
+                <input name="instruction" defaultValue={details.instruction} className="input" />,
+                true,
               )}
               {result !== atOpen && result?.error && (
                 <p
                   role="alert"
-                  className={"text-sm font-semibold text-rose-700 " + (admin ? "sm:col-span-4" : "sm:col-span-2")}
+                  className={"text-sm font-semibold text-rose-700 sm:col-span-4"}
                 >
                   {result.error}
                 </p>
               )}
             </div>
             <footer className="flex flex-wrap items-center gap-2 border-t border-stone-200 bg-stone-50 px-4 py-3">
-              {admin && (
+              {canDelete && (
                 <button
                   type="button"
                   onClick={() => setDeleting(true)}
