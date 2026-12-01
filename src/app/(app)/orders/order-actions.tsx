@@ -3,6 +3,7 @@
 import { ArrowLeft, Ban, ListChecks, Repeat, Undo2 } from "lucide-react";
 import { IntentLink as Link } from "@/components/intent-link";
 import { startTransition, useActionState, useEffect, useState } from "react";
+import { CopyButton } from "@/components/copy-button";
 import { Modal } from "@/components/modal";
 import {
   type HeldPiece,
@@ -53,6 +54,29 @@ export type OrderCard = {
   dispatchedAt: string | null;
   deliveredAt: string | null;
   deliveryCharge: number | null;
+  // The rest of what was typed on the order, shown in the pop-up beside
+  // the steps with a copy button each (the board sends it; the list has
+  // all of this in its own columns).
+  facts?: OrderFacts;
+};
+
+export type OrderFacts = {
+  // The FO number as saved, when it has one.
+  ref: string | null;
+  date: string;
+  phone2: string | null;
+  city: string | null;
+  area: string | null;
+  street: string | null;
+  // The address as one line, for an old order saved without its parts.
+  address: string | null;
+  instruction: string | null;
+  // What is in it, product by product: ["Linen Shirt", ["1 M Black", "2 S White"]].
+  products: [string, string[]][];
+  // The COD as a plain number ("159.00"), nothing when it was paid beforehand.
+  codPlain: string | null;
+  // The latest note on the order.
+  note: string | null;
 };
 
 // Which part of the pop-up to open on.
@@ -483,11 +507,13 @@ export function StepsModal({
     );
   }
 
+  const facts = order.facts;
   return (
     <Modal
       title={`Order ${order.name}`}
       subtitle={`${order.customer} — tick what has been done`}
       onClose={onClose}
+      wide={!!facts}
     >
       <form
         data-order-steps
@@ -499,7 +525,12 @@ export function StepsModal({
         }}
       >
         <input type="hidden" name="was" value={order.status} />
+        <div className={facts ? "md:grid md:grid-cols-2 md:divide-x md:divide-stone-200" : ""}>
+        {facts && <Facts order={order} facts={facts} />}
         <div className="space-y-2.5 p-4 text-sm">
+          {facts && (
+            <h3 className="text-xs font-bold tracking-wide text-stone-500 uppercase">Actions</h3>
+          )}
           {order.missing > 0 && order.dispatchedAt === null && (
             <p
               data-steps-no-stock
@@ -675,6 +706,7 @@ export function StepsModal({
             </div>
           )}
         </div>
+        </div>
 
         <footer className="flex flex-wrap items-center gap-2 border-t border-stone-200 bg-stone-50 px-4 py-3">
           <Link
@@ -774,5 +806,60 @@ export function PiecePicker({
         );
       })}
     </ul>
+  );
+}
+
+// Everything that was typed on the order, each piece with a copy button, to
+// paste into the delivery company's system without leaving the board.
+function Facts({ order, facts }: { order: OrderCard; facts: OrderFacts }) {
+  const line = (label: string, value: string | null, copy?: { text?: string; label: string }) =>
+    value ? (
+      <div className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-2 py-1.5">
+        <dt className="text-xs leading-5 text-stone-500">{label}</dt>
+        <dd className="min-w-0 font-semibold break-words">
+          {value}
+          {copy && <CopyButton text={copy.text ?? value} label={copy.label} />}
+        </dd>
+      </div>
+    ) : null;
+  const parts = facts.city || facts.area || facts.street;
+  return (
+    <div data-order-facts className="p-4 text-sm max-md:border-b max-md:border-stone-200">
+      <h3 className="text-xs font-bold tracking-wide text-stone-500 uppercase">Details</h3>
+      <dl className="mt-1 divide-y divide-stone-100">
+        {line("Order number", order.name, facts.ref ? { text: facts.ref, label: "order number" } : undefined)}
+        {line("Order date", facts.date)}
+        {line("Name", order.customer, { label: "name" })}
+        {line("Mobile 1", order.phone, { label: "mobile" })}
+        {line("Mobile 2", facts.phone2, { label: "second mobile" })}
+        {line("City", facts.city, { label: "city" })}
+        {line("Area", facts.area, { label: "area" })}
+        {line("Street address", facts.street, { label: "street address" })}
+        {!parts && line("Address", facts.address, { label: "address" })}
+        {facts.products.length > 0 && (
+          <div className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-2 py-1.5">
+            <dt className="text-xs leading-5 text-stone-500">Items</dt>
+            <dd className="min-w-0" data-facts-items>
+              {facts.products.map(([product, what], index, all) => (
+                <span key={product} className="block">
+                  <span className="block text-[11px] text-stone-500">{product}</span>
+                  <span className="font-semibold">{what.join(", ")}</span>
+                  {index === all.length - 1 && (
+                    <CopyButton
+                      label="description"
+                      text={all.map(([name, items]) => `${name} - ${items.join(", ")}`).join("; ")}
+                    />
+                  )}
+                </span>
+              ))}
+            </dd>
+          </div>
+        )}
+        {line("COD", order.cod, facts.codPlain ? { text: facts.codPlain, label: "COD" } : undefined)}
+        {line("Instruction", facts.instruction, { label: "instruction" })}
+        {line("Note", facts.note)}
+        {line("Delivery by", order.company)}
+      </dl>
+    </div>
   );
 }

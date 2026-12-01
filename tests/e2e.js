@@ -2360,7 +2360,25 @@ const waMessage = (id, text) => ({
   const countIn = async (stage) => (await column(stage).locator("[data-column-count]").innerText()).trim();
   const bundleCard = boardBox.locator(`[data-card="${bundleNo}"]`);
   const boardCardText = (await bundleCard.innerText()).replace(/\s+/g, " ");
-  check("board: one column per step, with the open orders as cards", (await boardBox.locator("h2").allInnerTexts()).join("|") === "New|In portal|Dispatched|Delivered" && (await countIn("new")) === "2" && (await countIn("portal")) === "0" && boardCardText.includes("Bundle Buyer") && boardCardText.includes("Dubai · Business Bay") && boardCardText.includes("Linen Shirt: 2 M Black, 1 M White") && boardCardText.includes("AED 8,500.00"), boardCardText);
+  check("board: one column per step, with the open orders as cards", (await boardBox.locator("h2").allInnerTexts()).join("|") === "New|Created in delivery system|Dispatched|Delivered" && (await countIn("new")) === "2" && (await countIn("portal")) === "0" && /^FO\d+ Bundle Buyer • COD: AED 8,500\.00 New$/.test(boardCardText), boardCardText);
+  // a row opens the order's pop-up: its details, each with a copy button, beside the actions
+  {
+    await bundleCard.locator("button").click();
+    const peek = page.locator("[role=dialog]:visible");
+    await peek.waitFor();
+    const facts = (await peek.locator("[data-order-facts]").innerText()).replace(/\s+/g, " ");
+    const copies = (await peek.locator("[data-order-facts] [data-copy]").evaluateAll((els) => els.map((el) => el.dataset.copy))).join(",");
+    const sides = await peek.evaluate((el) => { const a = el.querySelector("[data-order-facts]").getBoundingClientRect(); const b = el.querySelector("input[name=portal]").getBoundingClientRect(); return a.right <= b.left && Math.abs(a.top - b.top) < 120; });
+    check("board: a row opens the order's details, each with a copy button, with the actions on the right", facts.includes("Name Bundle Buyer") && facts.includes("Mobile 1 0550001111") && facts.includes("City Dubai") && facts.includes("Area Business Bay") && facts.includes("Linen Shirt 2 M Black, 1 M White") && facts.includes("COD AED 8,500.00") && copies.startsWith("order number,name,mobile,") && ["city", "area", "description", "COD"].every((one) => copies.split(",").includes(one)) && sides && (await peek.locator('button:has-text("Cancel Order")').count()) === 1, facts + " | " + copies + " | " + sides);
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await peek.locator('[data-copy="description"]').click();
+    const copiedItems = await page.evaluate(() => navigator.clipboard.readText());
+    await peek.locator('[data-copy="COD"]').click();
+    const copiedCod = await page.evaluate(() => navigator.clipboard.readText());
+    check("board: the copy buttons give what is pasted into the delivery system", copiedItems === "Linen Shirt - 2 M Black, 1 M White" && copiedCod === "8500.00", copiedItems + " | " + copiedCod);
+    await peek.locator('button:has-text("Close")').click();
+    await peek.waitFor({ state: "detached" });
+  }
   // dragging a card to a column opens its Actions with that step ticked
   await bundleCard.dragTo(column("portal"));
   const boardSteps = page.locator("[role=dialog]:visible");
@@ -2370,12 +2388,16 @@ const waMessage = (id, text) => ({
   await boardSteps.waitFor({ state: "detached" });
   await column("portal").locator(`[data-card="${bundleNo}"]`).waitFor();
   check("board: the card moves to its new column once saved", (await countIn("new")) === "1" && (await countIn("portal")) === "1");
-  await column("portal").locator(`[data-card="${bundleNo}"] button:has-text("Actions")`).click();
+  await column("portal").locator(`[data-card="${bundleNo}"] button`).click();
   await boardSteps.locator("label:has-text('Delivered')").click();
   await boardSteps.locator('button:has-text("Save")').click();
   await boardSteps.waitFor({ state: "detached" });
   await column("delivered").locator(`[data-card="${bundleNo}"]`).waitFor();
-  check("board: a card's Actions button works too, and shows the company and charge", (await column("delivered").locator(`[data-card="${bundleNo}"]`).innerText()).replace(/\s+/g, " ").includes("Aramex · AED 18.00"));
+  await column("delivered").locator(`[data-card="${bundleNo}"] button`).click();
+  await boardSteps.waitFor();
+  check("board: a row's pop-up moves the order on, and then shows the company and charge", (await boardSteps.locator("[data-order-facts]").innerText()).replace(/\s+/g, " ").includes("Delivery by Aramex") && Number(await boardSteps.locator("input[name=deliveryCharge]").inputValue()) === 18 && (await column("delivered").locator(`[data-card="${bundleNo}"]`).innerText()).replace(/\s+/g, " ").endsWith("Delivered"));
+  await boardSteps.locator('button:has-text("Close")').click();
+  await boardSteps.waitFor({ state: "detached" });
 
   // (Reports are for Owners and the System Admin: looked at in their own tab.)
   const money = await browser.newPage({ viewport: { width: 1280, height: 850 } });

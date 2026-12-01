@@ -1,21 +1,54 @@
 "use client";
 
-import { GripVertical, ListChecks } from "lucide-react";
-import { IntentLink as Link } from "@/components/intent-link";
+import { CircleCheck, Inbox, Package, SquarePlus, Truck } from "lucide-react";
 import { useState } from "react";
-import { ExchangeInfo } from "@/components/ui";
 import { type Company, type OrderCard, type Stage, StepsModal } from "./order-actions";
 
-const columns: { stage: Stage; label: string; hint: string; tone: string }[] = [
-  { stage: "new", label: "New", hint: "Not in a delivery portal yet", tone: "bg-sky-500" },
-  { stage: "portal", label: "In portal", hint: "With the delivery company", tone: "bg-brand" },
-  { stage: "dispatched", label: "Dispatched", hint: "On the way to the customer", tone: "bg-amber-500" },
-  { stage: "delivered", label: "Delivered", hint: "Last 7 days", tone: "bg-emerald-500" },
-];
+const columns = [
+  {
+    stage: "new",
+    label: "New",
+    pill: "New",
+    hint: "Not in a delivery system yet",
+    icon: Inbox,
+    head: "bg-amber-50 text-amber-900",
+    chip: "bg-amber-100 text-amber-900",
+  },
+  {
+    stage: "portal",
+    label: "Created in delivery system",
+    pill: "Created",
+    hint: "With the delivery company",
+    icon: SquarePlus,
+    head: "bg-brand-50 text-brand-700",
+    chip: "bg-brand-100 text-brand-700",
+  },
+  {
+    stage: "dispatched",
+    label: "Dispatched",
+    pill: "Dispatched",
+    hint: "On the way to the customer",
+    icon: Truck,
+    head: "bg-sky-50 text-sky-800",
+    chip: "bg-sky-100 text-sky-800",
+  },
+  {
+    stage: "delivered",
+    label: "Delivered",
+    pill: "Delivered",
+    hint: "Delivered in the last 7 days",
+    icon: CircleCheck,
+    head: "bg-emerald-50 text-emerald-800",
+    chip: "bg-emerald-100 text-emerald-800",
+  },
+] as const satisfies readonly { stage: Stage; [key: string]: unknown }[];
 
-// The orders as cards in columns, one column per step. A card can be dragged
-// to another column, which opens its Actions with that step ticked: the
-// company or the delivery charge is still asked before anything is saved.
+// The orders as short rows in columns, one column per step, each column
+// scrolling by itself so the whole board stays on the screen. A row opens
+// the order's pop-up: its details (each with a copy button) beside what has
+// been done. A row can also be dragged to another column, which opens the
+// same pop-up with that step ticked: the company or the delivery charge is
+// still asked before anything is saved.
 export function OrderBoard({
   cards,
   companies,
@@ -46,7 +79,7 @@ export function OrderBoard({
       )}
       <div
         data-board
-        className="grid grid-flow-col auto-cols-[minmax(15.5rem,1fr)] gap-3 overflow-x-auto pb-2"
+        className="grid grid-flow-col auto-cols-[minmax(15.5rem,1fr)] items-start gap-3 overflow-x-auto pb-2"
       >
         {columns.map((column) => {
           const mine = cards.filter((card) => card.stage === column.stage);
@@ -72,89 +105,90 @@ export function OrderBoard({
                 }
               }}
               className={
-                "flex min-h-40 flex-col rounded-xl border bg-stone-100/70 transition " +
+                "min-w-0 overflow-hidden rounded-xl border bg-white transition " +
                 (over === column.stage ? "border-brand ring-2 ring-brand-200" : "border-stone-200")
               }
             >
-              <header className="flex items-center gap-2 px-3 pt-3 pb-2">
-                <span className={"size-2.5 rounded-full " + column.tone} />
-                <h2 className="text-sm font-bold whitespace-nowrap">{column.label}</h2>
+              <header
+                title={column.hint}
+                className={"flex items-center gap-2 px-3 py-2.5 " + column.head}
+              >
+                <column.icon className="size-[18px] shrink-0" strokeWidth={2} />
+                <h2 className="min-w-0 flex-1 truncate text-sm font-bold">{column.label}</h2>
                 <span
                   data-column-count
-                  className="rounded-full bg-white px-2 py-0.5 text-xs font-bold tabular-nums text-stone-600"
+                  className="rounded-full bg-white px-2 py-0.5 text-xs font-bold text-stone-800 tabular-nums shadow-sm"
                 >
                   {mine.length}
                 </span>
-                <span className="ml-auto truncate text-[11px] text-stone-500">{column.hint}</span>
               </header>
-              <ul className="flex flex-1 flex-col gap-2 px-2 pb-2">
-                {mine.length === 0 && (
-                  <li className="rounded-lg border border-dashed border-stone-300 px-3 py-5 text-center text-xs text-stone-500">
-                    Nothing here
-                  </li>
-                )}
-                {mine.map((card) => (
-                  <li
-                    key={card.id}
-                    data-card={card.number}
-                    draggable
-                    onDragStart={(event) => {
-                      event.dataTransfer.effectAllowed = "move";
-                      event.dataTransfer.setData("text/plain", String(card.number));
-                      setDragging(card.id);
-                    }}
-                    onDragEnd={() => {
-                      setDragging(null);
-                      setOver(null);
-                    }}
-                    className={
-                      "card cursor-grab p-2.5 text-[13px] leading-snug active:cursor-grabbing " +
-                      (dragging === card.id ? "opacity-50" : "")
-                    }
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <GripVertical className="size-3.5 shrink-0 text-stone-400" />
-                      <Link
-                        href={`/orders/${card.id}`}
-                        className="font-bold tabular-nums hover:text-brand hover:underline"
-                      >
-                        {card.name}
-                      </Link>
-                      {card.exchangeOf && <ExchangeInfo of={card.exchangeOf} />}
-                      <span className="ml-auto font-bold whitespace-nowrap tabular-nums">
-                        {card.cod}
-                      </span>
-                    </div>
-                    <p className="mt-1 font-semibold">{card.customer}</p>
-                    {card.phone && <p className="text-xs text-stone-500">{card.phone}</p>}
-                    {card.place && <p className="mt-0.5 text-xs text-stone-600">{card.place}</p>}
-                    {card.contents && <p className="mt-1 text-xs">{card.contents}</p>}
-                    {card.missing > 0 && card.dispatchedAt === null && (
-                      <p
-                        data-waiting-stock
-                        className="mt-1 inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-900"
-                      >
-                        Waiting for stock
-                      </p>
-                    )}
-                    <div className="mt-2 flex items-center gap-2">
-                      <span className="min-w-0 flex-1 truncate text-xs text-stone-500">
-                        {card.company ?? ""}
-                        {card.deliveryCharge !== null &&
-                          ` · ${currency} ${card.deliveryCharge.toFixed(2)}`}
-                      </span>
+              {mine.length === 0 ? (
+                <p className="px-3 py-8 text-center text-xs text-stone-500">Nothing here</p>
+              ) : (
+                <ul className="max-h-[calc(100dvh-17rem)] min-h-24 divide-y divide-stone-100 overflow-y-auto">
+                  {mine.map((card) => (
+                    <li
+                      key={card.id}
+                      data-card={card.number}
+                      draggable
+                      onDragStart={(event) => {
+                        event.dataTransfer.effectAllowed = "move";
+                        event.dataTransfer.setData("text/plain", String(card.number));
+                        setDragging(card.id);
+                      }}
+                      onDragEnd={() => {
+                        setDragging(null);
+                        setOver(null);
+                      }}
+                      className={dragging === card.id ? "opacity-50" : ""}
+                    >
                       <button
                         type="button"
                         onClick={() => setOpened({ id: card.id })}
-                        aria-label={`Actions for order ${card.name}`}
-                        className="btn-secondary btn-sm whitespace-nowrap"
+                        aria-label={`Open order ${card.name}`}
+                        title="See its details and update it"
+                        className="flex w-full cursor-pointer items-center gap-2.5 px-3 py-2 text-left hover:bg-stone-50"
                       >
-                        <ListChecks className="size-3.5" /> Actions
+                        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand">
+                          <Package className="size-4" />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-baseline gap-1.5">
+                            <b className="text-sm leading-tight tabular-nums">{card.name}</b>
+                            {card.exchangeOf && (
+                              <span
+                                data-exchange-of={card.exchangeOf}
+                                title={`Exchange of ${card.exchangeOf}`}
+                                className="truncate text-[11px] font-semibold text-violet-700"
+                              >
+                                Exchange of {card.exchangeOf}
+                              </span>
+                            )}
+                          </span>
+                          <span className="block truncate text-xs text-stone-600">
+                            {card.customer} • {card.cod === "Paid" ? "Paid" : `COD: ${card.cod}`}
+                          </span>
+                          {card.missing > 0 && card.dispatchedAt === null && (
+                            <span
+                              data-waiting-stock
+                              className="mt-0.5 inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-900"
+                            >
+                              Waiting for stock
+                            </span>
+                          )}
+                        </span>
+                        <span
+                          className={
+                            "shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold " + column.chip
+                          }
+                        >
+                          {column.pill}
+                        </span>
                       </button>
-                    </div>
-                  </li>
-                ))}
-              </ul>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </section>
           );
         })}

@@ -418,6 +418,23 @@ export default async function OrdersPage({
     dispatchedAt: when(row.dispatchedAt),
     deliveredAt: when(row.deliveredAt),
     deliveryCharge: row.deliveryCharge === null ? null : Number(row.deliveryCharge),
+    // The board's pop-up shows the rest of the order too.
+    ...(board && {
+      facts: {
+        ref: row.ref,
+        date: formatDateTime(row.createdAt, timezone),
+        phone2: row.phone2,
+        city: row.city,
+        area: row.area,
+        street: row.street,
+        address: row.shippingAddress,
+        instruction: row.instruction,
+        products: [...(contents.get(row.id)?.products ?? [])],
+        codPlain:
+          row.payment === "cod" || row.exchangeOfId ? Number(row.codAmount).toFixed(2) : null,
+        note: row.notes,
+      },
+    }),
   });
   // The company an order went with stays choosable for it even after it
   // was taken off the list in Settings.
@@ -656,7 +673,14 @@ export default async function OrdersPage({
       {(board || filter.key === "returned") && (
         <p className="mb-2 text-xs text-stone-500" data-order-hint>
           {board
-            ? "Drag an order to its next step, or use its Actions button."
+            ? (
+              <>
+                <span className="md:hidden">Tap an order to see its details and update it.</span>
+                <span className="max-md:hidden">
+                  Click an order to see its details and update it, or drag it to its next step.
+                </span>
+              </>
+            )
             : "Orders that came back. Their items go back into stock when they are marked as received."}
         </p>
       )}
