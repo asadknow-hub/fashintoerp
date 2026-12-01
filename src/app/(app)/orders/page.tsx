@@ -39,6 +39,7 @@ import { OrderActions, type OrderCard } from "./order-actions";
 import { OrderBoard } from "./order-board";
 import { EditInstruction } from "./instruction-edit";
 import { FindDuplicates } from "./find-duplicates";
+import { ProductFilter } from "./product-filter";
 import { CustomPeriod } from "./order-period";
 import { OrderSearch } from "./order-search";
 import { Fresh } from "@/components/fresh";
@@ -128,6 +129,15 @@ export default async function OrdersPage({
   const [only] = productId
     ? await db.select({ name: products.name }).from(products).where(eq(products.id, productId))
     : [];
+  // The products the list can be narrowed to: those on sale, and the one
+  // picked now even if it was taken off sale since.
+  const pickable = board
+    ? []
+    : await db
+        .select({ id: products.id, name: products.name })
+        .from(products)
+        .where(productId ? or(eq(products.archived, false), eq(products.id, productId)) : eq(products.archived, false))
+        .orderBy(asc(products.name));
 
   const page = pageNumber(params.page);
   const sort: SortKey =
@@ -693,6 +703,8 @@ export default async function OrdersPage({
             </span>
           )}
           <CustomPeriod from={from} to={to} today={today} active={period === "custom"} />
+          {/* Only the orders that contain one product. */}
+          <ProductFilter products={pickable} picked={only ? productId : null} />
         </div>
       )}
       {!board && filter.key === "returned" && (
@@ -718,7 +730,7 @@ export default async function OrdersPage({
               ? "No returns"
               : filter.key === "nostock" && !q
                 ? "No order is waiting for stock"
-                : q || filter.key
+                : q || filter.key || only
                 ? "Nothing found"
                 : "No orders yet"
           }
@@ -726,7 +738,8 @@ export default async function OrdersPage({
           {filter.key === "returned" &&
             !q &&
             "To record a return, open a delivered order's Actions and choose Create Return."}
-          {!q && !filter.key && "Orders you create will show up here."}
+          {!q && !filter.key && !only && "Orders you create will show up here."}
+          {only && !q && `No order here contains ${only.name}.`}
         </Empty>
       ) : (
         <div className="card overflow-x-auto" data-orders>

@@ -734,6 +734,24 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       check("find duplicates: the board has the button too", (await staff.locator("main:visible [data-find-duplicates]").count()) === 1);
     }
 
+    // the product filter above the list: only the orders with that product
+    {
+      await staff.goto(BASE + "/orders");
+      const pick = staff.locator("main:visible [data-product-pick] select");
+      await pick.waitFor();
+      const options = (await pick.locator("option").allInnerTexts()).join("|");
+      await pick.selectOption({ label: "Linen Shirt" });
+      await staff.waitForURL(/product=[0-9a-f-]{36}/);
+      await staff.locator("main:visible [data-product-filter]").waitFor();
+      const shown = await staff.locator("main:visible [data-orders] tbody tr [data-order-contents]").allInnerTexts();
+      const banner = await flat(staff.locator("main:visible [data-product-filter]"));
+      const kept = (await pick.inputValue()) === new URL(staff.url()).searchParams.get("product");
+      await pick.selectOption("");
+      await staff.waitForURL((url) => !url.search.includes("product="));
+      await staff.locator("main:visible [data-product-filter]").waitFor({ state: "detached" });
+      check("orders list: a product can be picked, and only orders with it are shown; 'All products' takes it off", options.startsWith("All products|") && options.includes("Linen Shirt") && shown.length > 0 && shown.every((text) => text.includes("Linen Shirt")) && banner.includes("Showing only orders that contain Linen Shirt") && kept, options + " / " + shown.length + " / " + banner);
+    }
+
     // the instruction: anyone can change it from the list, or empty it
     const name = order(first, "tracking_number");
     await staff.goto(BASE + "/orders?q=" + name);
