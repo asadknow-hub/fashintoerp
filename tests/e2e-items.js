@@ -706,6 +706,34 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await staff.waitForURL(/\/orders\/[0-9a-f-]{36}$/);
     check("same order twice: said to be a new order, it is created", sql("select count(*) from orders where customer_id = (select customer_id from orders where id = '" + first + "')") === "3");
 
+    // "Find Duplicates": the two identical orders are listed together, and the three of one day too
+    {
+      const third = sql(`select id from orders where customer_id = (select customer_id from orders where id = '${first}') order by created_at desc limit 1`);
+      const names = [first, other, third].map((id) => order(id, "tracking_number"));
+      await staff.goto(BASE + "/orders");
+      await staff.locator("main:visible [data-find-duplicates]").click();
+      const found = staff.locator("[data-duplicates]");
+      await found.locator("[data-duplicates-count]").waitFor();
+      const same = found.locator('[data-duplicate-group="same"]:has-text("Twice Typed")');
+      const day = found.locator('[data-duplicate-group="day"]:has-text("Twice Typed")');
+      const sameSaid = await flat(same);
+      const inSame = (await same.locator("[data-duplicate-order]").evaluateAll((els) => els.map((el) => el.dataset.duplicateOrder))).join();
+      const inDay = (await day.locator("[data-duplicate-order]").evaluateAll((els) => els.map((el) => el.dataset.duplicateOrder))).join();
+      check("find duplicates: the same customer's identical orders are listed together, and the day's orders too", (await same.count()) === 1 && inSame === [names[0], names[2]].join() && sameSaid.includes("Same customer, same items") && sameSaid.includes("1 × Linen Shirt") && sameSaid.includes("0551239901") && (await day.count()) === 1 && inDay === names.join(), inSame + " / " + inDay + " / " + sameSaid);
+      await same.locator("[data-not-duplicates]").click();
+      await same.waitFor({ state: "detached" });
+      await staff.locator('[role=dialog]:visible button:has-text("Look again")').click();
+      await found.locator("[data-duplicates-looking]").waitFor({ state: "detached" });
+      await found.locator("[data-duplicates-count]").waitFor();
+      check("find duplicates: a group called different orders is not shown again; the rest stays", (await same.count()) === 0 && (await day.count()) === 1 && sql(`select count(*) from orders where not_duplicate_at is not null and id in ('${first}', '${third}')`) === "2" && sql("select count(*) from audit_log where action = 'order.not_duplicates'") === "1");
+      await same.page().locator('[role=dialog]:visible a:has-text("' + names[1] + '")').first().click();
+      await staff.waitForURL(new RegExp("/orders/" + other + "$"));
+      check("find duplicates: an order in the list opens, to cancel the extra one", (await flat(main(staff).locator("h1"))).includes(names[1]));
+      await staff.goto(BASE + "/orders?view=board");
+      await staff.locator("[data-board]:visible").waitFor();
+      check("find duplicates: the board has the button too", (await staff.locator("main:visible [data-find-duplicates]").count()) === 1);
+    }
+
     // the instruction: anyone can change it from the list, or empty it
     const name = order(first, "tracking_number");
     await staff.goto(BASE + "/orders?q=" + name);

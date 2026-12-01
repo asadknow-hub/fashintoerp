@@ -388,6 +388,10 @@ export const orders = pgTable(
     // Set on an order that replaces another one: the order it is an
     // exchange for.
     exchangeOfId: uuid("exchange_of_id"),
+    // Set when someone looked at this order next to one like it ("Find
+    // Duplicates") and said they are different orders: it is not shown as a
+    // possible duplicate of those again.
+    notDuplicateAt: timestamp("not_duplicate_at", { withTimezone: true }),
     // On an exchange: what the customer paid for the goods on the order it
     // replaces. A return of the exchange gives that back (its own COD is only
     // the delivery charge).

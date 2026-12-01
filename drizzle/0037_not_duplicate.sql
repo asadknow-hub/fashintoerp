@@ -1,0 +1,1 @@
+ALTER TABLE "orders" ADD COLUMN "not_duplicate_at" timestamp with time zone;

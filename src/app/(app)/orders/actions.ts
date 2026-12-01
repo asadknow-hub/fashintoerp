@@ -843,6 +843,189 @@ async function customerWithPhone(tx: Tx | typeof db, phone: string) {
   return others.find((other) => samePhone(other.phone ?? "", phone));
 }
 
+// "Find Duplicates" on the orders list and the board: orders that look like
+// the same order entered twice. Looked at: orders of the last 90 days that
+// are not cancelled, returned or an exchange. A customer is known by their
+// mobile number (however it was written), so two customer records with the
+// same number count as one person.
+//   - "same": the same person and exactly the same pieces, taken within 7
+//     days of each other. Almost certainly one order typed twice.
+//   - "day": the same person, within a day of each other, with different
+//     pieces. Possibly the same order typed with a slip, possibly a second
+//     order: worth a look.
+// A group someone looked at and called different orders is not shown again.
+export type DuplicateGroup = {
+  kind: "same" | "day";
+  customer: string;
+  phone: string | null;
+  orders: {
+    id: string;
+    name: string;
+    when: string;
+    status: string;
+    items: string;
+    cod: string;
+    by: string | null;
+    place: string;
+  }[];
+};
+
+export async function findDuplicates(): Promise<DuplicateGroup[]> {
+  await requireUser();
+  const { timezone, currency } = await getPrefs();
+  const rows = await db
+    .select({
+      id: orders.id,
+      number: orders.number,
+      ref: orders.trackingNumber,
+      status: orders.status,
+      createdAt: orders.createdAt,
+      payment: orders.payment,
+      codAmount: orders.codAmount,
+      city: orders.city,
+      area: orders.area,
+      okAt: orders.notDuplicateAt,
+      customerId: orders.customerId,
+      customer: customers.name,
+      phone: customers.phone,
+      by: users.name,
+    })
+    .from(orders)
+    .innerJoin(customers, eq(customers.id, orders.customerId))
+    .leftJoin(users, eq(users.id, orders.createdBy))
+    .where(
+      and(
+        inArray(orders.status, ["new", "confirmed", "packed", "shipped", "delivered"]),
+        sql`${orders.exchangeOfId} is null`,
+        sql`${orders.createdAt} > now() - interval '90 days'`,
+      ),
+    )
+    .orderBy(orders.createdAt, orders.number);
+  if (rows.length < 2) return [];
+  const lines = await db
+    .select({
+      orderId: orderItems.orderId,
+      variantId: orderItems.variantId,
+      quantity: orderItems.quantity,
+      product: products.name,
+      size: variants.size,
+      color: variants.color,
+    })
+    .from(orderItems)
+    .innerJoin(orders, eq(orders.id, orderItems.orderId))
+    .innerJoin(variants, eq(variants.id, orderItems.variantId))
+    .innerJoin(products, eq(products.id, variants.productId))
+    .where(
+      and(
+        inArray(orders.status, ["new", "confirmed", "packed", "shipped", "delivered"]),
+        sql`${orders.exchangeOfId} is null`,
+        sql`${orders.createdAt} > now() - interval '90 days'`,
+      ),
+    )
+    .orderBy(products.name, variants.createdAt);
+  // What is in each order: its pieces to compare, and to read.
+  const inside = new Map<string, { pieces: Map<string, number>; said: Map<string, number> }>();
+  for (const line of lines) {
+    const entry = inside.get(line.orderId) ?? { pieces: new Map(), said: new Map() };
+    entry.pieces.set(line.variantId, (entry.pieces.get(line.variantId) ?? 0) + line.quantity);
+    const label = `${line.product} ${variantLabel(line)}`.trim();
+    entry.said.set(label, (entry.said.get(label) ?? 0) + line.quantity);
+    inside.set(line.orderId, entry);
+  }
+  const signature = (id: string) =>
+    [...(inside.get(id)?.pieces ?? [])]
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([variant, n]) => `${variant}:${n}`)
+      .join(",");
+
+  type Row = (typeof rows)[number];
+  const people = new Map<string, Row[]>();
+  for (const row of rows) {
+    const core = phoneCore(row.phone ?? "");
+    const person = core.length >= 7 ? `p:${core}` : `c:${row.customerId}`;
+    people.set(person, [...(people.get(person) ?? []), row]);
+  }
+  // Orders in a row with no more than `gap` between one and the next.
+  const runs = (list: Row[], gap: number) => {
+    const found: Row[][] = [];
+    let run: Row[] = [];
+    for (const row of list) {
+      const last = run[run.length - 1];
+      if (last && row.createdAt.getTime() - last.createdAt.getTime() > gap) {
+        if (run.length > 1) found.push(run);
+        run = [];
+      }
+      run.push(row);
+    }
+    if (run.length > 1) found.push(run);
+    return found;
+  };
+  const DAY = 86_400_000;
+  const groups: { kind: "same" | "day"; rows: Row[] }[] = [];
+  for (const list of people.values()) {
+    if (list.length < 2) continue;
+    const same: Row[][] = [];
+    const bySignature = new Map<string, Row[]>();
+    for (const row of list) {
+      const key = signature(row.id);
+      if (!key) continue;
+      bySignature.set(key, [...(bySignature.get(key) ?? []), row]);
+    }
+    for (const alike of bySignature.values()) same.push(...runs(alike, 7 * DAY));
+    for (const run of same) groups.push({ kind: "same", rows: run });
+    // The same day, different pieces (a run that is not already listed whole).
+    for (const run of runs(list, DAY)) {
+      const listed = same.some((group) => run.every((row) => group.includes(row)));
+      if (!listed) groups.push({ kind: "day", rows: run });
+    }
+  }
+  return groups
+    .filter((group) => group.rows.some((row) => row.okAt === null))
+    .sort(
+      (a, b) =>
+        (a.kind === b.kind ? 0 : a.kind === "same" ? -1 : 1) ||
+        b.rows[b.rows.length - 1].createdAt.getTime() - a.rows[a.rows.length - 1].createdAt.getTime(),
+    )
+    .slice(0, 200)
+    .map((group) => ({
+      kind: group.kind,
+      customer: group.rows[0].customer,
+      phone: group.rows[0].phone,
+      orders: group.rows.map((row) => ({
+        id: row.id,
+        name: orderName(row.ref, row.number),
+        when: formatDateTime(row.createdAt, timezone),
+        status: statusName[row.status],
+        items: [...(inside.get(row.id)?.said ?? [])].map(([label, n]) => `${n} × ${label}`).join(", ") || "—",
+        cod: row.payment === "cod" ? formatMoney(row.codAmount, currency) : "Paid",
+        by: row.by,
+        place: [row.area, row.city].filter(Boolean).join(", "),
+      })),
+    }));
+}
+
+// "These are different orders" on a group of possible duplicates: they are
+// not shown together again.
+export async function notDuplicates(orderIds: string[]): Promise<ActionState> {
+  const user = await requireUser();
+  const ids = Array.isArray(orderIds) ? orderIds.map(String).filter(isUuid).slice(0, 50) : [];
+  if (ids.length < 2) return { error: "Nothing to mark." };
+  const marked = await db
+    .update(orders)
+    .set({ notDuplicateAt: sql`now()` })
+    .where(inArray(orders.id, ids))
+    .returning({ number: orders.number, ref: orders.trackingNumber });
+  if (marked.length > 0) {
+    await audit(user, {
+      area: "orders",
+      action: "order.not_duplicates",
+      subject: `Order ${orderName(marked[0].ref, marked[0].number)}`,
+      summary: `Looked at ${marked.map((order) => orderName(order.ref, order.number)).join(", ")} and said they are different orders, not one entered twice`,
+    });
+  }
+  return { ok: "Saved." };
+}
+
 // The pencil beside an order's instruction, on the orders list and in the
 // board's pop-up: anyone can change what the delivery company is told
 // ("Open to Check Allowed", "Call before coming"…), or empty it.

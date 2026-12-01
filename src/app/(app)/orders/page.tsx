@@ -38,6 +38,7 @@ import { RememberList } from "./list-place";
 import { OrderActions, type OrderCard } from "./order-actions";
 import { OrderBoard } from "./order-board";
 import { EditInstruction } from "./instruction-edit";
+import { FindDuplicates } from "./find-duplicates";
 import { CustomPeriod } from "./order-period";
 import { OrderSearch } from "./order-search";
 import { Fresh } from "@/components/fresh";
@@ -577,8 +578,9 @@ export default async function OrdersPage({
               Click an order to see its details and update it, or drag it to its next step.
             </span>
           </p>
-          <div className="shrink-0">
+          <div className="flex shrink-0 items-center gap-2">
             <OrderSearch q={q} />
+            <FindDuplicates />
           </div>
         </div>
       ) : (
@@ -644,6 +646,7 @@ export default async function OrdersPage({
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-2 max-md:ml-0">
           <OrderSearch q={q} />
+          <FindDuplicates />
           {/* On a phone Create Order is the round button in the bottom bar. */}
           <Link href="/orders/new" className="btn max-md:hidden">
             Create Order
