@@ -27,25 +27,28 @@ export const AWB_COLUMNS = [
   "Weight",
 ] as const;
 
-// Their code for each city.
+// Their code for each city, as the delivery company gave them. (They write
+// "Ras Al Kaimah"; both spellings are known.) "Remote Area" is their own
+// name for places outside the cities.
 const CITY_CODES: Record<string, string> = {
-  dubai: "DXB",
   "abu dhabi": "AUH",
+  dubai: "DXB",
   sharjah: "SHJ",
   ajman: "AJM",
   "al ain": "ALN",
   fujairah: "FUJ",
   "umm al quwain": "UMQ",
   "ras al khaimah": "RAK",
-  "western region": "WES",
-  "al dhafra": "WES",
+  "ras al kaimah": "RAK",
+  "remote area": "REA",
 };
 export function awbCity(city: string | null | undefined) {
   const name = (city ?? "").trim().toLowerCase().replace(/\s+/g, " ");
   if (!name) return null;
   if (CITY_CODES[name]) return CITY_CODES[name];
+  // A city already written as its code.
   const code = name.toUpperCase();
-  return Object.values(CITY_CODES).includes(code) || code === "QOU" ? code : null;
+  return Object.values(CITY_CODES).includes(code) ? code : null;
 }
 
 export type AwbOrder = {
