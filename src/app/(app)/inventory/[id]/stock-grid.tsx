@@ -18,6 +18,7 @@ import {
   renameOption,
   saveCount,
 } from "../actions";
+import { RemoveOption } from "./option-remove";
 
 // The small pencil beside a color or a size: puts its name right on every
 // piece of the product ("Bleu" → "Blue").
@@ -286,7 +287,10 @@ export function StockGrid({
                   <th key={size ?? "-"} className="th group/name min-w-14 text-center">
                     {size ?? "One size"}
                     {canEdit && size !== null && (
-                      <RenameOption productId={productId} part="size" name={size} onError={setRenameError} />
+                      <>
+                        <RenameOption productId={productId} part="size" name={size} onError={setRenameError} />
+                        <RemoveOption productId={productId} part="size" name={size} onError={setRenameError} />
+                      </>
                     )}
                   </th>
                 ))}
@@ -304,7 +308,10 @@ export function StockGrid({
                       />
                       {color ?? "—"}
                       {canEdit && color !== null && (
-                        <RenameOption productId={productId} part="color" name={color} onError={setRenameError} />
+                        <>
+                          <RenameOption productId={productId} part="color" name={color} onError={setRenameError} />
+                          <RemoveOption productId={productId} part="color" name={color} onError={setRenameError} />
+                        </>
                       )}
                     </span>
                   </th>

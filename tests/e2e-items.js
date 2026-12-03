@@ -491,6 +491,40 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await staff.locator("main:visible [data-stock-formula]").waitFor();
     check("rename: staff are not offered it", (await staff.locator('main:visible [data-rename]').count()) === 0);
 
+    // a size or color that holds nothing can be removed; one that has stock or was ordered cannot
+    {
+      const withColors = (size) => sql(`insert into variants (product_id, sku, size, color, price) select '${shirt}', 'LS-' || upper('${size}') || '-' || c, '${size}', c, 10 from (select distinct color c from variants where product_id = '${shirt}') t`);
+      const piecesOf = (size) => sql(`select count(*) from variants where product_id = '${shirt}' and size = '${size}'`);
+      withColors("Tiny");
+      await boss.reload();
+      await boss.locator('main:visible button[aria-label="Remove the size Tiny"]').waitFor({ state: "attached" });
+      const used = sql(`select v.color from order_items i join variants v on v.id = i.variant_id where v.product_id = '${shirt}' limit 1`);
+      await boss.locator(`main:visible button[aria-label="Remove the color ${used}"]`).click({ force: true });
+      const sure = boss.locator("[role=alertdialog]");
+      const question = await flat(sure);
+      await sure.locator("[data-ask-yes]").click();
+      await boss.locator("main:visible [data-rename-error]").waitFor();
+      const refused = await flat(boss.locator("main:visible [data-rename-error]"));
+      check("remove: a color that has stock, or is on orders, is refused and says why", question.includes(`Remove the color "${used}" from this product, in every size?`) && refused.includes(`"${used}"`) && (refused.includes("still has stock") || refused.includes("is on orders")) && Number(sql(`select count(*) from variants where product_id = '${shirt}' and color = '${used}'`)) > 0, refused);
+      await boss.locator('main:visible button[aria-label="Remove the size Tiny"]').click({ force: true });
+      await sure.locator("[data-ask-yes]").click();
+      await boss.locator('main:visible button[aria-label="Remove the size Tiny"]').waitFor({ state: "detached" });
+      check("remove: a size that holds nothing is taken off the product, in every color", piecesOf("Tiny") === "0" && options() === startOptions && sql("select summary from audit_log where action = 'product.option_removed' order by at desc limit 1").includes('Removed the size "Tiny"'), options());
+      check("remove: staff are not offered it", (await staff.locator("main:visible [data-remove-option]").count()) === 0);
+      // the same cross sits in the batch pop-up
+      withColors("Mini");
+      await boss.reload();
+      await boss.locator('main:visible button:has-text("Add batch")').click();
+      const early = boss.locator("[data-batch-form]:visible");
+      await early.waitFor();
+      await early.locator('button[aria-label="Remove the size Mini"]').click();
+      await sure.locator("[data-ask-yes]").click();
+      await early.locator('button[aria-label="Remove the size Mini"]').waitFor({ state: "detached" });
+      check("remove: a size can be taken off from the batch pop-up too", piecesOf("Mini") === "0" && (await early.locator("[data-remove-option]").count()) > 0 && options() === startOptions);
+      await boss.keyboard.press("Escape");
+      await early.waitFor({ state: "detached" });
+    }
+
     // a batch that brings a new size and a new color
     await boss.locator('main:visible button:has-text("Add batch")').click();
     const form = boss.locator("[data-batch-form]:visible");

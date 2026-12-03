@@ -3,6 +3,7 @@
 import { askText, confirmBox } from "@/components/ask";
 import { Boxes, Pencil, Plus, Trash2 } from "lucide-react";
 import { startTransition, useActionState, useEffect, useState } from "react";
+import { RemoveOption } from "./option-remove";
 import type { ActionState } from "@/components/action-form";
 import { Modal } from "@/components/modal";
 import { Block } from "@/components/ui";
@@ -180,6 +181,7 @@ export function PurchaseBatches({
       {open !== null && (open === "new" || editing) && (
         <BatchModal
           key={open}
+          productId={productId}
           batch={editing}
           variants={variants}
           sizes={sizes}
@@ -206,6 +208,7 @@ const number = (text: string) => {
 // The pop-up for one batch: who it came from, what one piece cost, and how
 // many pieces of each size and color.
 function BatchModal({
+  productId,
   batch,
   variants,
   sizes,
@@ -217,6 +220,7 @@ function BatchModal({
   onSave,
   onDelete,
 }: {
+  productId: string;
   batch: Batch | null;
   variants: BatchVariant[];
   sizes: (string | null)[];
@@ -431,6 +435,10 @@ function BatchModal({
                           {size !== null && moreSizes.includes(size) && (
                             <NewMark onRemove={() => dropOption("size", size)} what={`size ${size}`} />
                           )}
+                          {/* A size the product already has: the cross takes it off the product. */}
+                          {size !== null && !moreSizes.includes(size) && (
+                            <RemoveOption productId={productId} part="size" name={size} onError={setAddError} always />
+                          )}
                         </th>
                       ))}
                       <th className="th w-10 px-1 text-center">
@@ -460,6 +468,9 @@ function BatchModal({
                             {color ?? "—"}
                             {color !== null && moreColors.includes(color) && (
                               <NewMark onRemove={() => dropOption("color", color)} what={`color ${color}`} />
+                            )}
+                            {color !== null && !moreColors.includes(color) && (
+                              <RemoveOption productId={productId} part="color" name={color} onError={setAddError} always />
                             )}
                           </span>
                         </th>
@@ -566,7 +577,8 @@ function BatchModal({
                   ? "Changing a number here changes the stock by the difference."
                   : "Saving adds these pieces to your stock."}{" "}
                 A size or color that is new can be added with the + buttons: it is saved with the
-                batch.
+                batch. The small cross beside a size or color removes it from the product, when it
+                has no stock and was never ordered.
               </p>
               {addError && (
                 <p role="alert" className="mt-1 text-sm font-semibold text-rose-700">

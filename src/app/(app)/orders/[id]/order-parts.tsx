@@ -303,7 +303,11 @@ export function EditOrder({
   restockByDefault,
   status,
   label,
+  only,
 }: {
+  // "delete": this is the Delete button of the page, not the pencil. It
+  // opens the same "delete this order?" pop-up straight away.
+  only?: "delete";
   // The order's status when the page was drawn, to notice a change meanwhile.
   status: string;
   // What the pencil is called where it sits (it opens the same pop-up).
@@ -369,18 +373,32 @@ export function EditOrder({
 
   return (
     <>
-      <button
-        type="button"
-        onClick={() => {
-          setAtOpen(result);
-          setOpen(true);
-        }}
-        aria-label={label ?? "Edit this order"}
-        title={label ?? "Edit this order"}
-        className="ml-1.5 inline-flex size-6 cursor-pointer items-center justify-center rounded text-stone-400 hover:bg-brand-100 hover:text-brand"
-      >
-        <Pencil className="size-3.5" />
-      </button>
+      {only === "delete" ? (
+        <button
+          type="button"
+          data-delete-order-button
+          onClick={() => {
+            setOpen(true);
+            setDeleting(true);
+          }}
+          className="btn-secondary btn-sm whitespace-nowrap text-rose-700"
+        >
+          <Trash2 className="size-3.5" /> Delete order
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={() => {
+            setAtOpen(result);
+            setOpen(true);
+          }}
+          aria-label={label ?? "Edit this order"}
+          title={label ?? "Edit this order"}
+          className="ml-1.5 inline-flex size-6 cursor-pointer items-center justify-center rounded text-stone-400 hover:bg-brand-100 hover:text-brand"
+        >
+          <Pencil className="size-3.5" />
+        </button>
+      )}
       {open && deleting && (
         <Modal title={`Delete Order ${name}?`} onClose={close}>
           <form onSubmit={send(remove, removing || !!gone?.go)} data-delete-order>
@@ -418,8 +436,12 @@ export function EditOrder({
               )}
             </div>
             <footer className="flex justify-end gap-2 border-t border-stone-200 bg-stone-50 px-4 py-3">
-              <button type="button" onClick={() => setDeleting(false)} className="btn-secondary">
-                Back
+              <button
+                type="button"
+                onClick={() => (only === "delete" ? close() : setDeleting(false))}
+                className="btn-secondary"
+              >
+                {only === "delete" ? "Keep the order" : "Back"}
               </button>
               <button
                 type="submit"

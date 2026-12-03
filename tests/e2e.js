@@ -3032,8 +3032,11 @@ const waMessage = (id, text) => ({
   check("admin: the deleted order is gone and its pieces are back in stock", Number(sqlOne("select count(*) from orders")) === ordersBefore - 1 && stockOf() === beforeMistake && !(await admin.locator("[data-orders]:visible").innerText()).includes(`FO${mistakeRef}`) && sqlOne(`select count(*) from order_items i left join orders o on o.id = i.order_id where o.id is null`) === "0", `${beforeMistake} -> ${stockOf()}`);
   // deleting an order whose pieces were settled changes no stock, and frees its exchange
   await admin.goto(bundleUrl);
-  await adminPage.locator('button[aria-label="Edit this order"]').click();
-  await adminEdit.locator('button:has-text("Delete Order")').click();
+  // (this time by the Delete order button on the page itself)
+  const pageDelete = adminPage.locator("[data-delete-order-button]");
+  await pageDelete.waitFor();
+  check("admin: the order page has a Delete order button of its own; staff have none", (await pageDelete.innerText()).trim() === "Delete order" && (await page.locator("[data-order-page]:visible [data-delete-order-button]").count()) === 0);
+  await pageDelete.click();
   await deleteBox.waitFor();
   const settledDelete = (await deleteBox.innerText()).replace(/\s+/g, " ");
   await deleteBox.locator('button:has-text("Delete Order")').click();

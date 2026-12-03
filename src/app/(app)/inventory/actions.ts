@@ -563,6 +563,80 @@ export async function renameOption(
   return { ok: "Renamed." };
 }
 
+// The cross beside a size or a color: takes it off the product, with every
+// piece that carries it ("XS" in all colors, or "Grey" in all sizes). Only
+// one that holds nothing can go: no piece of it in stock, none recorded in a
+// purchase batch, and none ever on an order (an order needs its pieces to
+// stay readable). Anything else has to be emptied first, or simply left.
+export async function removeOption(
+  productId: string,
+  part: "color" | "size",
+  nameTyped: string,
+): Promise<ActionState> {
+  const user = await requireUser();
+  if (user.role === "staff") return NOT_FOR_STAFF;
+  if (!isUuid(String(productId)) || (part !== "color" && part !== "size")) {
+    return { error: "Product not found." };
+  }
+  const name = String(nameTyped ?? "");
+  const what = part === "color" ? "color" : "size";
+  let removed = 0;
+  try {
+    await db.transaction(async (tx) => {
+      const all = await tx
+        .select({ id: variants.id, size: variants.size, color: variants.color, stock: variants.stock })
+        .from(variants)
+        .where(eq(variants.productId, productId))
+        .orderBy(variants.id)
+        .for("update");
+      const mine = all.filter((piece) => (part === "color" ? piece.color : piece.size) === name);
+      if (mine.length === 0) throw new StockError(`That ${what} is no longer on this product.`);
+      if (mine.length === all.length) {
+        throw new StockError(`"${name}" is the only ${what} this product has. A product needs at least one.`);
+      }
+      const ids = mine.map((piece) => piece.id);
+      const inStock = mine.reduce((sum, piece) => sum + Math.abs(piece.stock), 0);
+      if (inStock > 0) {
+        throw new StockError(
+          `"${name}" still has stock (${mine.reduce((sum, piece) => sum + piece.stock, 0)} pieces). Bring it to 0 first, then remove it.`,
+        );
+      }
+      const [onOrders] = await tx
+        .select({ lines: sql<number>`count(*)::int` })
+        .from(orderItems)
+        .where(inArray(orderItems.variantId, ids));
+      if (onOrders.lines > 0) {
+        throw new StockError(
+          `"${name}" is on orders (${onOrders.lines} order ${onOrders.lines === 1 ? "line" : "lines"}), so it can't be removed: those orders need it. It can stay with 0 stock.`,
+        );
+      }
+      const [inBatches] = await tx
+        .select({ units: sql<number>`coalesce(sum(${stockPurchaseLines.quantity}), 0)::int` })
+        .from(stockPurchaseLines)
+        .where(inArray(stockPurchaseLines.variantId, ids));
+      if (inBatches.units > 0) {
+        throw new StockError(
+          `"${name}" is in a purchase batch with ${inBatches.units} ${inBatches.units === 1 ? "unit" : "units"}. Set those to 0 in the batch and save, then remove it.`,
+        );
+      }
+      await tx.delete(variants).where(inArray(variants.id, ids));
+      removed = ids.length;
+    });
+  } catch (err) {
+    if (err instanceof StockError) return { error: err.message };
+    throw err;
+  }
+  await audit(user, {
+    area: "products",
+    action: "product.option_removed",
+    subject: await productSubject(productId),
+    summary: `Removed the ${what} "${name}" (${removed} ${removed === 1 ? "piece" : "pieces"} of the product, none in stock or on an order)`,
+    productId,
+  });
+  pagesChanged();
+  return { ok: "Removed." };
+}
+
 export async function updateVariants(
   productId: string,
   _state: ActionState,

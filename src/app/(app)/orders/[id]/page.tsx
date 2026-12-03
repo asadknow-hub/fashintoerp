@@ -485,9 +485,12 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
             <EditOrder {...editing} />
           </p>
         </div>
-        {/* Only the System Admin can set an order's journey straight. */}
-        {user.role === "admin" && (
-          <div className="mt-1.5 ml-auto">
+        {/* An Owner or the System Admin can delete the order; only the
+            System Admin can set its journey straight. */}
+        {editing.canDelete && (
+          <div className="mt-1.5 ml-auto flex flex-wrap items-center justify-end gap-2">
+            <EditOrder {...editing} only="delete" />
+            {user.role === "admin" && (
             <CorrectJourney
               orderId={order.id}
               name={name}
@@ -520,6 +523,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                 today: dayIn(new Date(), timezone),
               }}
             />
+            )}
           </div>
         )}
       </div>
