@@ -205,7 +205,7 @@ export function OrderBoard({
                 // As tall as the screen leaves room for, down to its bottom edge
                 // (above the tab bar on a phone): what is over that scrolls
                 // inside the column.
-                <ul className="max-h-[calc(100dvh-11.5rem)] min-h-24 divide-y divide-stone-100 overflow-y-auto max-md:max-h-[calc(100dvh-21rem)]">
+                <ul className="max-h-[calc(100dvh-11.5rem)] min-h-24 divide-y divide-stone-100 overflow-y-auto max-md:max-h-[calc(100dvh-22rem)]">
                   {mine.map((card) => (
                     <li
                       key={card.id}
@@ -251,6 +251,15 @@ export function OrderBoard({
                           <span className="block truncate text-xs text-stone-600">
                             {card.customer} • {card.cod === "Paid" ? "Paid" : `COD: ${card.cod}`}
                           </span>
+                          {card.exported && (
+                            <span
+                              data-exported
+                              title="In the file for the delivery company's system. Confirm the upload to move it on."
+                              className="mt-0.5 mr-1 inline-block rounded bg-sky-100 px-1.5 py-0.5 text-[11px] font-semibold text-sky-800"
+                            >
+                              Exported, to confirm
+                            </span>
+                          )}
                           {card.missing > 0 && card.dispatchedAt === null && (
                             <span
                               data-waiting-stock

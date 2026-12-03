@@ -55,6 +55,9 @@ export type OrderCard = {
   dispatchedAt: string | null;
   deliveredAt: string | null;
   deliveryCharge: number | null;
+  // It was put into the Excel file for the delivery company's system, and
+  // waits to be confirmed as created there.
+  exported?: boolean;
   // The rest of what was typed on the order, shown in the pop-up beside
   // the steps with a copy button each (the board sends it; the list has
   // all of this in its own columns).

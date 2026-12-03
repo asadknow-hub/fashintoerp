@@ -901,6 +901,102 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     sql(`delete from customers where id = '${buyer}'`);
   }
 
+  /* ---------- Export for AWB: New orders into the delivery company's sheet, then confirm ---------- */
+  {
+    const zlib = require("zlib");
+    const fs = require("fs");
+    // Reads the first sheet of an .xlsx (a zip of XML files) into rows of text.
+    const readXlsx = (bytes) => {
+      const files = {};
+      for (let at = 0; bytes.readUInt32LE(at) === 0x04034b50; ) {
+        const packed = bytes.readUInt32LE(at + 18);
+        const nameLength = bytes.readUInt16LE(at + 26);
+        const start = at + 30 + nameLength + bytes.readUInt16LE(at + 28);
+        files[bytes.toString("utf8", at + 30, at + 30 + nameLength)] = zlib.inflateRawSync(bytes.subarray(start, start + packed)).toString("utf8");
+        at = start + packed;
+      }
+      const plain = (text) => text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+      const shared = [...files["xl/sharedStrings.xml"].matchAll(/<si><t[^>]*>([\s\S]*?)<\/t><\/si>/g)].map((m) => plain(m[1]));
+      return { names: Object.keys(files), sheet: /<sheet name="([^"]+)"/.exec(files["xl/workbook.xml"])[1], rows: [...files["xl/worksheets/sheet1.xml"].matchAll(/<row[^>]*>([\s\S]*?)<\/row>/g)].map((row) => {
+        const cells = [];
+        for (const cell of row[1].matchAll(/<c r="([A-Z]+)\d+"([^>]*)><v>([^<]*)<\/v><\/c>/g)) cells[cell[1].charCodeAt(0) - 65] = cell[2].includes('t="s"') ? shared[Number(cell[3])] : Number(cell[3]);
+        return Array.from({ length: 12 }, (_, index) => cells[index] ?? null);
+      }) };
+    };
+    const company = sql("select id from delivery_companies where active order by name limit 1");
+    const buyer = sql("insert into customers (name, phone) values ('Awb One', '0559995101') returning id").split("\n")[0];
+    const other = sql("insert into customers (name, phone) values ('Awb & Two', '0559995102') returning id").split("\n")[0];
+    const put = (ref, customer, city, area, extra = { columns: "", values: "" }) => sql(`insert into orders (customer_id, status, payment, total, cod_amount, tracking_number, country, city, area, street, instruction ${extra.columns}) values ('${customer}', 'new', 'cod', 99, 99, '${ref}', 'United Arab Emirates', '${city}', ${area === null ? "null" : `'${area}'`}, 'Flat 5, Tower A', 'Open to Check Allowed' ${extra.values})`);
+    put("FO951", buyer, "Dubai", "Al Quoz 4");
+    put("FO952", other, "Abu Dhabi", "Musaffah", { columns: ", phone2", values: ", '0559995199'" });
+    put("FO953", buyer, "Dubai", null);
+    put("FO954", buyer, "Dubai", "Deira", { columns: ", exchange_of_id", values: `, (select id from orders where tracking_number = 'FO951')` });
+    const piece = sql("select id from variants where sku = 'LS-BLA-S'");
+    sql(`insert into order_items (order_id, variant_id, quantity, unit_price) select id, '${piece}', 2, 49.5 from orders where tracking_number = 'FO951'`);
+    const state = (ref) => sql(`select status || '|' || (awb_exported_at is not null) || '|' || (delivery_company_id is not null) || '|' || (portal_at is not null) from orders where tracking_number = '${ref}'`);
+
+    await boss.goto(BASE + "/orders?view=board");
+    await boss.locator("[data-board]:visible").waitFor();
+    const button = boss.locator("main:visible [data-export-awb]");
+    const startsAs = await flat(button);
+    await button.click();
+    const box = boss.locator('[data-awb][data-awb-step="1"]');
+    await box.waitFor();
+    const lineOf = (ref) => boss.locator(`[data-awb] [data-awb-order="${ref}"]`);
+    check("awb: step 1 lists the New orders; one with no area, and an exchange, are kept out of the file and say why", startsAs === "Export for AWB" && (await lineOf("FO951").locator("input").isChecked()) && (await flat(lineOf("FO953"))).includes("Not in the file: It has no area.") && (await lineOf("FO953").locator("input").isDisabled()) && (await flat(lineOf("FO954"))).includes("An exchange: create this one in their system by hand") && (await lineOf("FO954").locator("input").isDisabled()), await flat(lineOf("FO953")));
+    // only these two go into the file
+    await boss.locator('[role=dialog]:visible button:has-text("Untick all")').click();
+    await lineOf("FO951").locator("input").check();
+    await lineOf("FO952").locator("input").check();
+    const counted = await flat(boss.locator("[data-awb-count]"));
+    const [download] = await Promise.all([boss.waitForEvent("download"), boss.locator("[data-awb-download]").click()]);
+    const file = readXlsx(fs.readFileSync(await download.path()));
+    const head = "ReceiverName,COD,MobileNumber,MobileNumber2,ShipperRef,CityCode,Area,Address,Instructions,Description,IsExchange,Weight";
+    check("awb: the file is the delivery company's sheet: its name, its columns, one line for each order", /^AWB-\d{4}-\d{2}-\d{2}-2-orders\.xlsx$/.test(download.suggestedFilename()) && counted.startsWith("2 of ") && file.sheet === "Orders" && file.rows.length === 3 && file.rows[0].join() === head && JSON.stringify(file.rows[1]) === JSON.stringify(["Awb One", 99, "0559995101", null, "FO951", "DXB", "Al Quoz 4", "Flat 5, Tower A", "Open to Check Allowed", "Linen Shirt - 2 S Black", null, 1]) && JSON.stringify(file.rows[2]) === JSON.stringify(["Awb & Two", 99, "0559995102", "0559995199", "FO952", "AUH", "Musaffah", "Flat 5, Tower A", "Open to Check Allowed", null, null, 1]), JSON.stringify(file.rows));
+    // step 2: waiting to be confirmed
+    const second = boss.locator('[data-awb][data-awb-step="2"]');
+    await second.waitFor();
+    check("awb: after the download the orders wait to be confirmed, still New", (await flat(second.locator("[data-awb-waiting]"))).includes("Waiting for you to confirm that everything uploaded in the delivery system.") && (await second.locator("[data-awb-order]").count()) === 2 && state("FO951") === "new|true|false|false" && state("FO952") === "new|true|false|false" && state("FO953") === "new|false|false|false" && (await flat(second.locator("[data-awb-later]"))).includes("not in this export"), state("FO951"));
+    const [again] = await Promise.all([boss.waitForEvent("download"), boss.locator("[data-awb-again]").click()]);
+    check("awb: the same file can be downloaded again", readXlsx(fs.readFileSync(await again.path())).rows.map((row) => row[4]).join() === "ShipperRef,FO951,FO952");
+    await boss.keyboard.press("Escape");
+    await boss.locator("[role=dialog]:visible").waitFor({ state: "detached" });
+    // the board says so, and opens the step again
+    const banner = boss.locator("main:visible [data-awb-banner]");
+    await banner.waitFor();
+    check("awb: the board says an export is waiting, and marks its orders", (await flat(banner)).includes("Waiting for you to confirm that everything uploaded in the delivery system (2 orders exported)") && (await flat(button)) === "Confirm AWB upload (2)" && (await boss.locator('[data-board]:visible [data-column="new"] [data-card]:has-text("FO951") [data-exported]').count()) === 1 && (await boss.locator('[data-board]:visible [data-column="new"] [data-card]:has-text("FO953") [data-exported]').count()) === 0);
+    await banner.click();
+    await second.waitFor();
+    // one was left out: untick it, confirm the other
+    await lineOf("FO952").locator("input").uncheck();
+    await boss.locator("[data-awb-confirm]").click();
+    const asked = boss.locator("[role=alertdialog]");
+    await asked.waitFor();
+    const question = await flat(asked);
+    await asked.locator("[data-ask-yes]").click();
+    await boss.locator("[data-awb-said]").waitFor();
+    const said = await flat(boss.locator("[data-awb-said]"));
+    check("awb: confirming marks the ticked orders 'Created in delivery system'; one left out goes back to New", question.includes("Mark 1 order as Created in delivery system? 1 unticked order goes back to New.") && said.includes("1 order is now Created in delivery system. 1 left out is back in New, for the next export.") && state("FO951") === "confirmed|false|true|true" && state("FO952") === "new|false|false|false" && sql("select summary from audit_log where action = 'order.portal' and order_id = (select id from orders where tracking_number = 'FO951')").includes("confirmed after the AWB upload") && sql("select summary from audit_log where action = 'orders.awb_confirmed'").includes("left out, back to New: FO952"), said + " | " + state("FO951") + " | " + state("FO952"));
+    // the next export: the one left out is there again; called off, it stays New
+    await box.waitFor();
+    await boss.locator('[role=dialog]:visible button:has-text("Untick all")').click();
+    await lineOf("FO952").locator("input").check();
+    await Promise.all([boss.waitForEvent("download"), boss.locator("[data-awb-download]").click()]);
+    await second.waitFor();
+    await boss.locator("[data-awb-cancel]").click();
+    await asked.waitFor();
+    await asked.locator("[data-ask-yes]").click();
+    await box.waitFor();
+    check("awb: 'Nothing was uploaded' calls the export off, and its orders are plain New again", state("FO952") === "new|false|false|false" && (await flat(boss.locator("[data-awb-said]"))).includes("called off") && sql("select count(*) from audit_log where action = 'orders.awb_exported'") === "2" && sql("select count(*) from audit_log where action = 'orders.awb_cancelled'") === "1");
+    await boss.keyboard.press("Escape");
+    await boss.locator(`[data-board]:visible [data-column="portal"] [data-card]:has-text("FO951")`).waitFor();
+    check("awb: the board shows the confirmed order under 'Created in delivery system', and nothing waits", (await boss.locator("main:visible [data-awb-banner]").count()) === 0 && (await flat(button)) === "Export for AWB");
+    sql(`delete from audit_log where order_id in (select id from orders where customer_id in ('${buyer}', '${other}'))`);
+    sql(`delete from orders where customer_id in ('${buyer}', '${other}') and exchange_of_id is not null`);
+    sql(`delete from orders where customer_id in ('${buyer}', '${other}')`);
+    sql(`delete from customers where id in ('${buyer}', '${other}')`);
+  }
+
   check("no problems recorded on the server", sql("select count(*) from error_log where at > now() - interval '10 minutes'") === "0", sql("select message from error_log order by at desc limit 1"));
   check("no browser errors", errors.length === 0, errors.slice(0, 4).join(" | "));
   await browser.close();

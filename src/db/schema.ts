@@ -392,6 +392,13 @@ export const orders = pgTable(
     // Duplicates") and said they are different orders: it is not shown as a
     // possible duplicate of those again.
     notDuplicateAt: timestamp("not_duplicate_at", { withTimezone: true }),
+    // "Export for AWB": when this order was put into the Excel file that is
+    // uploaded to the delivery company's system, by whom, and for which
+    // company. An order that is still New and carries these is waiting to be
+    // confirmed as created there.
+    awbExportedAt: timestamp("awb_exported_at", { withTimezone: true }),
+    awbExportedByName: text("awb_exported_by_name"),
+    awbCompanyId: uuid("awb_company_id").references(() => deliveryCompanies.id, { onDelete: "set null" }),
     // On an exchange: what the customer paid for the goods on the order it
     // replaces. A return of the exchange gives that back (its own COD is only
     // the delivery charge).

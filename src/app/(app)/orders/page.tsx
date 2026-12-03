@@ -41,6 +41,7 @@ import { EditInstruction } from "./instruction-edit";
 import { FindDuplicates } from "./find-duplicates";
 import { ProductFilter } from "./product-filter";
 import { CompareSnapshot } from "./compare-snapshot";
+import { AwbWaiting, ExportAwb } from "./export-awb";
 import { CustomPeriod } from "./order-period";
 import { OrderSearch } from "./order-search";
 import { Fresh } from "@/components/fresh";
@@ -241,6 +242,7 @@ export default async function OrdersPage({
         total: orders.total,
         refundSentAt: orders.refundSentAt,
         deliveredOn: orders.deliveredAt,
+        awbExportedAt: orders.awbExportedAt,
         ref: orders.trackingNumber,
         instruction: orders.instruction,
         // The latest note on the order.
@@ -438,6 +440,8 @@ export default async function OrdersPage({
     dispatchedAt: when(row.dispatchedAt),
     deliveredAt: when(row.deliveredAt),
     deliveryCharge: row.deliveryCharge === null ? null : Number(row.deliveryCharge),
+    // In the file for the delivery company's system, and not confirmed yet.
+    exported: row.status === "new" && row.awbExportedAt !== null,
     // The board's pop-up shows the rest of the order too.
     ...(board && {
       facts: {
@@ -501,6 +505,11 @@ export default async function OrdersPage({
     return text ? `/orders?${text}` : "/orders";
   };
   const pageHref = (target: number) => listHref({ page: target });
+  // New orders that were exported for the delivery company's system and
+  // still wait to be confirmed as created there (the board holds every New order).
+  const awbWaiting = board
+    ? rows.filter((row) => row.status === "new" && row.awbExportedAt !== null).length
+    : 0;
 
   // Tight cells: this list is worked from all day.
   // Light lines between the columns, like a spreadsheet.
@@ -587,22 +596,28 @@ export default async function OrdersPage({
         // The board is one screen: only its search, beside a line on how
         // it is used. (Create Order and the list are in the menu.)
         <div
-          className="mb-2 flex items-center gap-3 max-md:flex-col-reverse max-md:items-stretch max-md:gap-2"
+          className="mb-2 flex items-center gap-2 max-md:flex-col-reverse max-md:items-stretch"
           data-order-controls
         >
-          <p className="min-w-0 flex-1 text-xs text-stone-500" data-order-hint>
-            <span className="md:hidden">
-Tap an order to update it. The arrow marks it Dispatched.
-            </span>
-            <span className="max-md:hidden">
-              Click an order to see its details and update it, or drag it to its next step. The
-              arrow marks an order Dispatched in one click.
-            </span>
-          </p>
-          <div className="flex shrink-0 items-center gap-2 max-md:flex-wrap">
-            <OrderSearch q={q} />
+          {awbWaiting > 0 ? (
+            <AwbWaiting count={awbWaiting} />
+          ) : (
+            <p className="min-w-0 flex-1 truncate text-xs text-stone-500" data-order-hint>
+              <span className="md:hidden">Tap an order to update it. The arrow marks it Dispatched.</span>
+              <span className="max-md:hidden">
+                Click an order to see its details and update it, or drag it to its next step. The
+                arrow marks an order Dispatched in one click.
+              </span>
+            </p>
+          )}
+          {/* The board's tools: on a phone they slide sideways in one row. */}
+          <div className="m-slide flex shrink-0 items-center gap-2 md:order-3" data-board-tools>
             <FindDuplicates />
             <CompareSnapshot />
+            <ExportAwb waiting={awbWaiting} />
+          </div>
+          <div className="shrink-0 md:order-2">
+            <OrderSearch q={q} />
           </div>
         </div>
       ) : (

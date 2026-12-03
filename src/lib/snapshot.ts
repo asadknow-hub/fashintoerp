@@ -79,10 +79,13 @@ export function readSnapshot(bytes: Uint8Array): Shipment[] | { error: string } 
     const status = cell(row, at.status);
     const tracking = cell(row, at.tracking);
     let ref = cell(row, at.ref).toUpperCase().replace(/\s+/g, "");
-    // An exchange is exported without its FO number; when their own
-    // "shipper ref" names one ("TD… ( F0006)") nothing is guessed from it.
     if (!ref && !tracking && !status) continue;
-    if (!ref) ref = "";
+    // A shipment made by uploading a sheet may carry the FO number as their
+    // "shipper ref" instead: it is taken from there when it is plainly one.
+    // (An exchange made by hand has neither: its shipper ref reads
+    // "TD… ( F0006)", and nothing is guessed from that.)
+    const fromRef = cell(row, at.shipperRef).toUpperCase().replace(/\s+/g, "");
+    if (!ref && /^FO\d{1,12}$/.test(fromRef)) ref = fromRef;
     const digits = /^FO(\d{1,12})$/.exec(ref)?.[1];
     const amount = Number(cell(row, at.cod).replace(/,/g, ""));
     shipments.push({
