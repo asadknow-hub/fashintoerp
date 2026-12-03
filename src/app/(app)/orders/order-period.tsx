@@ -20,34 +20,47 @@ const said = (day: string) =>
 // What the calendar was doing, kept outside the component: the list is
 // fetched again after each pick, and the calendar must come back as it was
 // (open, with the first day of a range still waiting for its second).
-let kept: { open: boolean; anchor: string | null; month: string } | null = null;
+const kept = new Map<string, { open: boolean; anchor: string | null; month: string }>();
+
+// Where the calendar puts the days picked: the page, the names they go by
+// in its address, what else is taken out of the address when days are
+// picked (another time filter, the page number), and a place on the page to
+// stay at.
+export type PeriodTarget = { path: string; from: string; to: string; drop: string[]; hash?: string };
+const ORDERS: PeriodTarget = { path: "/orders", from: "from", to: "to", drop: ["when", "page"] };
 
 // The calendar beside the time filter: orders taken on a day, or between
 // two days, of one's own choosing. One click picks a day and the list shows
 // it at once; a click on a second day makes it a range. Everything else in
-// the address (the filter, the sorting, the search) stays.
+// the address (the filter, the sorting, the search) stays. It is the orders
+// list's calendar; another page can use it by saying where the days go.
 export function CustomPeriod({
   from,
   to,
   today,
   active,
+  target = ORDERS,
 }: {
   from: string;
   to: string;
   today: string;
   // A day or range of one's own is what the list shows now.
   active: boolean;
+  // The orders list, unless another page says otherwise.
+  target?: PeriodTarget;
 }) {
   const router = useRouter();
-  const [open, setOpen] = useState(kept?.open ?? false);
+  const was = kept.get(target.path);
+  const [open, setOpen] = useState(was?.open ?? false);
   // The first day picked, while a second one can still make it a range.
-  const [anchor, setAnchor] = useState<string | null>(kept?.anchor ?? null);
-  const [month, setMonth] = useState(kept?.month ?? monthOf(to || from || today));
+  const [anchor, setAnchor] = useState<string | null>(was?.anchor ?? null);
+  const [month, setMonth] = useState(was?.month ?? monthOf(to || from || today));
   const [moving, startMove] = useTransition();
   const box = useRef<HTMLSpanElement>(null);
   useEffect(() => {
-    kept = open ? { open, anchor, month } : null;
-  }, [open, anchor, month]);
+    if (open) kept.set(target.path, { open, anchor, month });
+    else kept.delete(target.path);
+  }, [open, anchor, month, target.path]);
 
   // A click anywhere else, or Escape, puts the calendar away.
   useEffect(() => {
@@ -70,14 +83,15 @@ export function CustomPeriod({
 
   const show = (first: string, last: string) => {
     const query = new URLSearchParams(window.location.search);
-    query.delete("when");
-    query.delete("page");
-    if (first) query.set("from", first);
-    else query.delete("from");
-    if (last) query.set("to", last);
-    else query.delete("to");
+    for (const name of target.drop) query.delete(name);
+    if (first) query.set(target.from, first);
+    else query.delete(target.from);
+    if (last) query.set(target.to, last);
+    else query.delete(target.to);
     const rest = query.toString();
-    startMove(() => router.push(rest ? `/orders?${rest}` : "/orders", { scroll: false }));
+    startMove(() =>
+      router.push(target.path + (rest ? `?${rest}` : "") + (target.hash ? `#${target.hash}` : ""), { scroll: false }),
+    );
   };
   const pick = (day: string) => {
     if (anchor && anchor !== day) {
@@ -200,7 +214,7 @@ export function CustomPeriod({
           <p className="mt-2 text-xs text-stone-600" data-period-hint>
             {anchor
               ? `${said(anchor)} is shown. Click another day to make it a range.`
-              : "Click a day to see its orders. Click a second day for a range."}
+              : "Click a day to see that day. Click a second day for a range."}
           </p>
           <div className="mt-2 flex items-center gap-2">
             {(active || anchor) && (

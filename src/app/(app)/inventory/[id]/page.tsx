@@ -34,7 +34,9 @@ import { shelfHeld } from "@/lib/shelf";
 import { addVariants, updateVariants } from "../actions";
 import { ProductTop } from "./product-top";
 import { PurchaseBatches } from "./purchase-batches";
-import { mixPeriods, SalesMix } from "./sales-mix";
+import { mixPeriods } from "@/lib/sales-mix";
+import { realDay } from "@/lib/salary";
+import { SalesMix } from "./sales-mix";
 import { StockGrid } from "./stock-grid";
 import { Fresh } from "@/components/fresh";
 import { builtAt, heldPage } from "@/lib/page-life";
@@ -63,9 +65,30 @@ export default async function ProductPage({
   const canEdit = user.role !== "staff";
   const { id } = await params;
   if (!isUuid(id)) notFound();
-  // "What sells" can look at all time, or only the last 30 or 90 days.
-  const asked = (await searchParams).sold;
-  const mixPeriod = mixPeriods.find((option) => option.key !== "" && option.key === asked) ?? mixPeriods[0];
+  // "What sells" can look at all time, the last 30 or 90 days, or a day or
+  // range of days picked on its calendar (which comes before the others).
+  const query = await searchParams;
+  const asked = query.sold;
+  const pickedDay = (key: string) =>
+    typeof query[key] === "string" && realDay(query[key] as string) ? (query[key] as string) : "";
+  const mixFrom = pickedDay("sfrom");
+  const mixTo = pickedDay("sto");
+  const mixPeriod =
+    mixFrom || mixTo
+      ? mixPeriods[0]
+      : (mixPeriods.find((option) => option.key !== "" && option.key === asked) ?? mixPeriods[0]);
+  const zone = (await getPrefs()).timezone;
+  // The stock changes that fall in that time, by the business's calendar.
+  const movedOn = sql`(${stockMovements.createdAt} at time zone ${zone})::date`;
+  const inMixTime =
+    mixFrom || mixTo
+      ? and(
+          mixFrom ? sql`${movedOn} >= ${mixFrom}::date` : undefined,
+          mixTo ? sql`${movedOn} <= ${mixTo}::date` : undefined,
+        )
+      : mixPeriod.days === null
+        ? undefined
+        : sql`${stockMovements.createdAt} >= now() - make_interval(days => ${mixPeriod.days})`;
 
   // Everything this page needs, fetched at the same time.
   const [
@@ -83,6 +106,7 @@ export default async function ProductPage({
     categoryRows,
     held,
     soldRows,
+    mixOrders,
   ] = await Promise.all([
     db.select().from(products).where(eq(products.id, id)),
     getPrefs(),
@@ -205,12 +229,26 @@ export default async function ProductPage({
         and(
           eq(variants.productId, id),
           inArray(stockMovements.reason, ["sale", "return", "cancelled"]),
-          mixPeriod.days === null
-            ? undefined
-            : sql`${stockMovements.createdAt} >= now() - make_interval(days => ${mixPeriod.days})`,
+          inMixTime,
         ),
       )
       .groupBy(stockMovements.variantId),
+    // In how many orders those pieces were sold: the orders that, in that
+    // time, sent out more pieces of this product than came back.
+    db
+      .select({ orderId: stockMovements.orderId })
+      .from(stockMovements)
+      .innerJoin(variants, eq(variants.id, stockMovements.variantId))
+      .where(
+        and(
+          eq(variants.productId, id),
+          inArray(stockMovements.reason, ["sale", "return", "cancelled"]),
+          isNotNull(stockMovements.orderId),
+          inMixTime,
+        ),
+      )
+      .groupBy(stockMovements.orderId)
+      .having(sql`sum(${stockMovements.change}) < 0`),
   ]);
   if (!product) notFound();
 
@@ -403,6 +441,15 @@ export default async function ProductPage({
           <SalesMix
             productId={product.id}
             period={mixPeriod.key}
+            from={mixFrom}
+            to={mixTo}
+            today={new Intl.DateTimeFormat("en-CA", {
+              timeZone: timezone,
+              year: "numeric",
+              month: "2-digit",
+              day: "2-digit",
+            }).format(new Date())}
+            orders={mixOrders.length}
             sizes={sizes}
             colors={colors}
             pieces={items.map((v) => ({

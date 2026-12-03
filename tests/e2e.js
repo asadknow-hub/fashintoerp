@@ -2321,14 +2321,53 @@ const waMessage = (id, text) => ({
     const colorsShown = await read("color");
     const asText = (rows) => rows.filter((row) => row.sold > 0).map((row) => `${row.name}:${row.sold}`).sort().join(",");
     const totalSold = sizesShown.reduce((sum, row) => sum + row.sold, 0);
+    // the orders that sent out more of this product than came back
+    const ordersSold = Number(sqlOne(`select count(*) from (select m.order_id from stock_movements m join variants v on v.id = m.variant_id where v.product_id = '${productId}' and m.reason in ('sale', 'return', 'cancelled') and m.order_id is not null group by 1 having sum(m.change) < 0) t`));
     check("what sells: the pieces sold per size and per color are the ones that really went out", totalSold > 0 && asText(sizesShown) === soldSql("size") && asText(colorsShown) === soldSql("color"), asText(sizesShown) + " vs " + soldSql("size") + " // " + asText(colorsShown) + " vs " + soldSql("color"));
     check("what sells: the shares of the sizes, and of the colors, each add up to 100%", sizesShown.reduce((sum, row) => sum + row.share, 0) === 100 && colorsShown.reduce((sum, row) => sum + row.share, 0) === 100 && sizesShown.every((row) => Math.abs(row.share - (row.sold * 100) / totalSold) < 1), JSON.stringify(sizesShown));
-    check("what sells: it says how many pieces it is out of, and shows size and color together", (await flatText(mix.locator("[data-mix-total]"))) === `Out of ${totalSold} ${totalSold === 1 ? "piece" : "pieces"} sold:` && (await flatText(mix.locator("[data-mix-grid] tfoot"))).endsWith("100%") && (await mix.locator("[data-mix-grid] [data-mix-cell]").count()) === Number(sqlOne(`select count(*) from variants where product_id = '${productId}'`)));
+    check("what sells: it says how many pieces it is out of, and shows size and color together", (await flatText(mix.locator("[data-mix-total]"))) === `Out of ${totalSold} ${totalSold === 1 ? "piece" : "pieces"} sold in ${ordersSold} ${ordersSold === 1 ? "order" : "orders"}:` && ordersSold > 0 && (await flatText(mix.locator("[data-mix-grid] tfoot"))).endsWith("100%") && (await mix.locator("[data-mix-grid] [data-mix-cell]").count()) === Number(sqlOne(`select count(*) from variants where product_id = '${productId}'`)));
     await page.screenshot({ path: SHOTS + "/210-what-sells.png", fullPage: true });
     await mix.locator('[data-mix-periods] a:has-text("Last 30 days")').click();
     await page.waitForURL("**/inventory/" + productId + "?sold=30**");
     await mix.locator('[data-mix-total]:has-text("in the last 30 days")').waitFor();
-    check("what sells: it can look at the last 30 days only", (await flatText(mix.locator("[data-mix-total]"))) === `Out of ${totalSold} ${totalSold === 1 ? "piece" : "pieces"} sold in the last 30 days:`);
+    check("what sells: it can look at the last 30 days only", (await flatText(mix.locator("[data-mix-total]"))) === `Out of ${totalSold} ${totalSold === 1 ? "piece" : "pieces"} sold in ${ordersSold} ${ordersSold === 1 ? "order" : "orders"} in the last 30 days:`);
+    {
+      // the switch between shares and the numbers themselves
+      await mix.locator('[data-mix-mode] button[aria-label="Show the numbers of pieces"]').click();
+      const asNumbers = await mix.locator('[data-mix="size"] [data-mix-row]').evaluateAll((items) => items.map((item) => item.innerText.replace(/\s+/g, " ").trim()));
+      const cells = (await mix.locator("[data-mix-grid] [data-mix-cell]").allInnerTexts()).map((text) => Number(text.trim()));
+      const foot = await flatText(mix.locator("[data-mix-grid] tfoot"));
+      await page.reload();
+      await mix.waitFor();
+      const kept = await mix.locator('[data-mix-mode] button[aria-label="Show the numbers of pieces"]').getAttribute("aria-pressed");
+      await mix.locator('[data-mix-mode] button[aria-label="Show shares (percent)"]').click();
+      const back = await mix.locator('[data-mix="size"] [data-mix-row]').first().innerText();
+      check("what sells: a switch shows the numbers of pieces instead of the shares, and is remembered", asNumbers.every((row) => /^.+ \d+ · \d+%$/.test(row)) && asNumbers.map((row) => Number(row.match(/ (\d+) · /)[1])).reduce((sum, n) => sum + n, 0) === totalSold && cells.every((n) => Number.isInteger(n)) && cells.reduce((sum, n) => sum + n, 0) === totalSold && foot.endsWith(" " + totalSold) && kept === "true" && /\d+% · \d+/.test(back.replace(/\s+/g, " ")), asNumbers.join(" | ") + " / " + foot);
+      // the calendar: one day, then a day with nothing, then cleared
+      const zoneIs = sqlOne("select timezone from settings limit 1");
+      const dayBack = (n) => sqlOne(`select ((now() at time zone '${zoneIs}')::date - ${n})::text`);
+      const cal = mix.locator("[data-period-form]");
+      const pickDay = async (wanted) => {
+        await mix.locator("[data-custom-period]").click();
+        await cal.waitFor();
+        for (let i = 0; i < 14 && (await cal.locator(`[data-day="${wanted}"]`).count()) === 0; i++) await cal.locator('button[aria-label="The month before"]').click();
+        await cal.locator(`[data-day="${wanted}"]`).click();
+        await page.waitForURL(`**/inventory/${productId}?*sfrom=${wanted}&sto=${wanted}*`);
+        await cal.locator('button:has-text("Done")').click();
+        await cal.waitFor({ state: "detached" });
+      };
+      await pickDay(dayBack(0));
+      await mix.locator("[data-mix-picked]").waitFor();
+      const todaySaid = await flatText(mix.locator("[data-mix-total]"));
+      const pill = await flatText(mix.locator("[data-mix-picked]"));
+      await pickDay(dayBack(5));
+      await mix.locator("[data-mix-none]").waitFor();
+      const quietDay = await flatText(mix.locator("[data-mix-none]"));
+      await mix.locator("[data-mix-clear]").click();
+      await page.waitForURL((url) => !url.search.includes("sfrom"));
+      await mix.locator("[data-mix-total]").waitFor();
+      check("what sells: the calendar shows one day's sales, a day with none says so, and the cross clears it", todaySaid === `Out of ${totalSold} ${totalSold === 1 ? "piece" : "pieces"} sold in ${ordersSold} ${ordersSold === 1 ? "order" : "orders"}, ${pill}:` && /^\d{1,2} \w{3} \d{4}$/.test(pill) && quietDay === "Nothing was sold in this time." && (await mix.locator("[data-mix-picked]").count()) === 0 && (await flatText(mix.locator("[data-mix-total]"))).endsWith("orders:") === (ordersSold !== 1), todaySaid + " / " + pill + " / " + quietDay);
+    }
     // a product nothing was sold of
     const quiet = sqlOne("select p.id from products p where not exists (select 1 from stock_movements m join variants v on v.id = m.variant_id where v.product_id = p.id and m.reason = 'sale') limit 1");
     if (quiet) {
