@@ -17,7 +17,8 @@ export function Modal({
   subtitle?: string;
   onClose: () => void;
   children: React.ReactNode;
-  wide?: boolean;
+  // Wider than usual, or ("xl") as wide as a two-sided table needs.
+  wide?: boolean | "xl";
 }) {
   const box = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
@@ -57,7 +58,7 @@ export function Modal({
         className={
           // On a phone it comes up from the bottom, as wide as the screen.
           "card my-auto w-full overflow-hidden shadow-2xl max-sm:mt-auto max-sm:mb-0 max-sm:max-h-[92dvh] max-sm:overflow-y-auto max-sm:rounded-b-none max-sm:pb-[env(safe-area-inset-bottom)] " +
-          (wide ? "max-w-3xl" : "max-w-lg")
+          (wide === "xl" ? "max-w-6xl" : wide ? "max-w-3xl" : "max-w-lg")
         }
       >
         <header className="flex items-start gap-3 border-b border-stone-200 bg-brand-50 px-4 py-3">

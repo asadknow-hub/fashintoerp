@@ -785,6 +785,122 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await peek.locator('button:has-text("Close")').click();
   }
 
+  /* ---------- Compare Snapshot: the delivery company's Excel next to the board ---------- */
+  {
+    // A made-up export, built here: an .xlsx is a zip of XML files.
+    const zlib = require("zlib");
+    const makeXlsx = (rows) => {
+      const strings = [];
+      const shared = (value) => {
+        let at = strings.indexOf(value);
+        if (at < 0) at = strings.push(value) - 1;
+        return at;
+      };
+      const safe = (value) => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      const letter = (index) => String.fromCharCode(65 + index);
+      const sheet = rows
+        .map((row, r) => `<row r="${r + 1}">` + row.map((value, c) => (value === null || value === "" ? "" : typeof value === "number" ? `<c r="${letter(c)}${r + 1}" s="0"><v>${value}</v></c>` : `<c r="${letter(c)}${r + 1}" s="0" t="s"><v>${shared(value)}</v></c>`)).join("") + "</row>")
+        .join("");
+      const files = {
+        "[Content_Types].xml": '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>',
+        "xl/workbook.xml": '<?xml version="1.0"?><workbook><sheets><sheet name="Shipments" sheetId="1"/></sheets></workbook>',
+        "xl/worksheets/sheet1.xml": `<?xml version="1.0"?><worksheet><sheetData>${sheet}</sheetData></worksheet>`,
+        "xl/sharedStrings.xml": `<?xml version="1.0"?><sst>${strings.map((text) => `<si><t>${safe(text)}</t></si>`).join("")}</sst>`,
+      };
+      const parts = [];
+      const central = [];
+      let offset = 0;
+      for (const [name, text] of Object.entries(files)) {
+        const data = zlib.deflateRawSync(Buffer.from(text, "utf8"));
+        const head = Buffer.alloc(30);
+        head.writeUInt32LE(0x04034b50, 0);
+        head.writeUInt16LE(20, 4);
+        head.writeUInt16LE(8, 8);
+        head.writeUInt32LE(zlib.crc32(Buffer.from(text, "utf8")), 14);
+        head.writeUInt32LE(data.length, 18);
+        head.writeUInt32LE(Buffer.byteLength(text), 22);
+        head.writeUInt16LE(Buffer.byteLength(name), 26);
+        const entry = Buffer.alloc(46);
+        entry.writeUInt32LE(0x02014b50, 0);
+        entry.writeUInt16LE(20, 4);
+        entry.writeUInt16LE(20, 6);
+        entry.writeUInt16LE(8, 10);
+        head.copy(entry, 16, 14, 26);
+        entry.writeUInt16LE(Buffer.byteLength(name), 28);
+        entry.writeUInt32LE(offset, 42);
+        parts.push(head, Buffer.from(name), data);
+        central.push(entry, Buffer.from(name));
+        offset += 30 + Buffer.byteLength(name) + data.length;
+      }
+      const list = Buffer.concat(central);
+      const end = Buffer.alloc(22);
+      end.writeUInt32LE(0x06054b50, 0);
+      end.writeUInt16LE(Object.keys(files).length, 8);
+      end.writeUInt16LE(Object.keys(files).length, 10);
+      end.writeUInt32LE(list.length, 12);
+      end.writeUInt32LE(offset, 16);
+      return Buffer.concat([...parts, list, end]);
+    };
+    const company = sql("select id from delivery_companies order by created_at limit 1");
+    const buyer = sql("insert into customers (name, phone) values ('Snapshot Buyer', '0559990001') returning id").split("\n")[0];
+    const put = (ref, status, cod) => sql(`insert into orders (customer_id, status, payment, total, cod_amount, tracking_number, delivery_company_id, portal_at ${status === "shipped" ? ", dispatched_at" : ""}) values ('${buyer}', '${status}', 'cod', ${cod}, ${cod}, '${ref}', '${company}', now() ${status === "shipped" ? ", now()" : ""})`);
+    put("FO901", "confirmed", 99); // they already have it
+    put("FO902", "confirmed", 99); // still to be picked up: agrees
+    put("FO903", "shipped", 99); // dispatched here, not picked up there
+    put("FO904", "shipped", 99); // not in their file
+    put("FO905", "shipped", 99); // another COD in their file
+    put("FO906", "shipped", 99); // they are sending it back
+    put("FO907", "confirmed", 59); // they already have it, and say delivered
+    const head = ["JobCode", "Barcode", "Tracking_No", "ShipperName", "Shipper_Ref", "Recipient_Name", "RecipientMobile1", "CostOfGoods", "ServiceCharges", "Shipment_Date", "TrackingStatus"];
+    const line = (ref, tracking, cod, status) => ["1", ref, tracking, "Fashinto", null, "Snapshot Buyer", "0559990001", cod, 18, 46359, status];
+    const file = makeXlsx([
+      head,
+      line("FO901", "TD9001", 99, "Assigned to Driver"),
+      line("FO901", "TD9011", 99, "In OPS"),
+      line("FO902", "TD9002", 99, "To be Picked Up"),
+      line("FO903", "TD9003", 99, "To be Picked Up"),
+      line("FO905", "TD9005", 89, "Shipment on hold"),
+      line("FO906", "TD9006", 99, "Return to Origin"),
+      line("FO907", "TD9007", 59, "Delivered"),
+      line("FO999", "TD9999", 50, "Collected"),
+      line(null, "TD9998", 0, "Exchange & Delivered"),
+    ]);
+    await boss.goto(BASE + "/orders?view=board");
+    await boss.locator("[data-board]:visible").waitFor();
+    await boss.locator("main:visible [data-compare-snapshot]").click();
+    const snap = boss.locator("[data-snapshot]");
+    await snap.waitFor();
+    // a file that is not their export is refused
+    await snap.locator("input[type=file]").setInputFiles({ name: "notes.xlsx", mimeType: "application/octet-stream", buffer: Buffer.from("not an excel file at all") });
+    await snap.locator('[role=alert]:has-text("could not be read as the delivery company")').waitFor();
+    await snap.locator("input[type=file]").setInputFiles({ name: "Export_Excel.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer: file });
+    await snap.locator("[data-snapshot-summary]").waitFor();
+    const group = (key) => snap.locator(`[data-snapshot-group="${key}"]`);
+    const rowOf = (key, ref) => group(key).locator(`[data-snapshot-row="${ref}"]`);
+    const have = await flat(rowOf("have", "FO901"));
+    check("snapshot: an order still to be picked up here that they already have is listed first, both sides shown", (await snap.locator("[data-snapshot-group]").first().getAttribute("data-snapshot-group")) === "have" && have.includes("FO901 Created in delivery system") && have.includes("Snapshot Buyer • COD: AED 99.00") && have.includes("Assigned to Driver") && have.includes("TD9001") && have.includes("2026-12-03") && have.includes("They already have it") && (await rowOf("have", "FO901").locator("[data-mark-dispatched]").count()) === 1 && (await flat(rowOf("have", "FO907"))).includes("their statement marks it delivered"), have);
+    check("snapshot: dispatched here but not picked up there, and an order missing from their file, are pointed out", (await flat(rowOf("notPicked", "FO903"))).includes("they have not picked it up yet") && (await flat(rowOf("notInFile", "FO904"))).includes("their file has no such shipment") && (await rowOf("notInFile", "FO902").count()) === 0 && (await snap.locator('[data-snapshot-row="FO902"]').count()) === 0);
+    check("snapshot: shipments that are not orders, an FO number that is there twice, and another COD are pointed out", (await flat(rowOf("notOurs", "FO999"))).includes("FO999 is not an order in the system.") && (await flat(group("notOurs"))).includes("gives this shipment no FO number") && (await flat(rowOf("twice", "FO901"))).includes("is in their file 2 times") && (await flat(rowOf("cod", "FO905"))).includes("COD: you have AED 99.00, they have AED 89.00.") && (await flat(rowOf("other", "FO906"))).includes("They are sending it back"));
+    // one click marks it Dispatched; "Mark all" does the rest
+    await rowOf("have", "FO901").locator("[data-mark-dispatched]").click();
+    await rowOf("have", "FO901").locator("[data-dispatched]").waitFor();
+    const one = sql("select status || '|' || (dispatched_at is not null) from orders where tracking_number = 'FO901'") + "/" + sql("select status from orders where tracking_number = 'FO907'");
+    check("snapshot: 'Mark Dispatched' moves that order on there and then, and only that one", one === "shipped|true/confirmed" && (await flat(rowOf("have", "FO901"))).includes("FO901 Dispatched") && sql("select status from orders where tracking_number = 'FO903'") === "shipped", one);
+    // nothing is kept of the file
+    check("snapshot: the file is not stored anywhere", sql("select count(*) from delivery_receipts") === "0" && sql("select count(*) from audit_log where summary ilike '%snapshot%'") === "0");
+    await boss.locator('[role=dialog]:visible button:has-text("Close")').click();
+    await boss.locator(`[data-board]:visible [data-column="dispatched"] [data-card]:has-text("FO901")`).waitFor();
+    check("snapshot: the board behind shows the order as Dispatched", (await boss.locator(`[data-board]:visible [data-column="portal"] [data-card]:has-text("FO901")`).count()) === 0);
+    // staff can compare too; someone signed out cannot
+    const asStaff = await staff.request.post(BASE + "/api/snapshot", { multipart: { file: { name: "e.xlsx", mimeType: "application/octet-stream", buffer: file } } });
+    const noOne = await fetch(BASE + "/api/snapshot", { method: "POST" });
+    const told = await asStaff.json();
+    check("snapshot: staff can compare; someone signed out cannot", asStaff.status() === 200 && told.shipments === 9 && told.groups.some((one) => one.key === "have" && one.rows.length === 1) && noOne.status === 401, JSON.stringify(told).slice(0, 300));
+    sql(`delete from audit_log where order_id in (select id from orders where customer_id = '${buyer}')`);
+    sql(`delete from orders where customer_id = '${buyer}'`);
+    sql(`delete from customers where id = '${buyer}'`);
+  }
+
   check("no problems recorded on the server", sql("select count(*) from error_log where at > now() - interval '10 minutes'") === "0", sql("select message from error_log order by at desc limit 1"));
   check("no browser errors", errors.length === 0, errors.slice(0, 4).join(" | "));
   await browser.close();

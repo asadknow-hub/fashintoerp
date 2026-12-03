@@ -205,7 +205,7 @@ export function OrderBoard({
                 // As tall as the screen leaves room for, down to its bottom edge
                 // (above the tab bar on a phone): what is over that scrolls
                 // inside the column.
-                <ul className="max-h-[calc(100dvh-11.5rem)] min-h-24 divide-y divide-stone-100 overflow-y-auto max-md:max-h-[calc(100dvh-18rem)]">
+                <ul className="max-h-[calc(100dvh-11.5rem)] min-h-24 divide-y divide-stone-100 overflow-y-auto max-md:max-h-[calc(100dvh-21rem)]">
                   {mine.map((card) => (
                     <li
                       key={card.id}

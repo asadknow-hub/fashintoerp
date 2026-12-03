@@ -1,0 +1,323 @@
+import "server-only";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
+import { db } from "@/db";
+import { customers, deliveryCompanies, orders } from "@/db/schema";
+import { formatMoney, orderName } from "@/lib/format";
+import { excelDay, readXlsx } from "@/lib/xlsx";
+
+// "Compare Snapshot" on the Order Board: the delivery company's own export
+// of every shipment it has for us (an Excel file), set against the orders
+// in the system. The point is to catch orders the two sides have at
+// different steps: above all an order still waiting "to be picked up" here
+// that they already hold. The file is read and thrown away; nothing is
+// stored, and nothing is changed except by the buttons on the screen.
+
+// Where the delivery company has a shipment, from its own wording.
+//   waiting   – booked, not collected yet ("To be Picked Up")
+//   out       – in their hands (collected, in their depot, with a driver,
+//               on hold, a failed attempt…)
+//   delivered – with the customer
+//   back      – coming back to us ("Return to Origin")
+//   cancelled – cancelled in their system
+export type TheirKind = "waiting" | "out" | "delivered" | "back" | "cancelled";
+
+export function theirKind(status: string): TheirKind {
+  if (/to be picked|pick ?up pending|awaiting pick/i.test(status)) return "waiting";
+  if (/cancel/i.test(status)) return "cancelled";
+  if (/return|\brto\b/i.test(status)) return "back";
+  if (/deliver/i.test(status) && !/un-?deliver|not\s+deliver/i.test(status)) return "delivered";
+  return "out";
+}
+
+export type Shipment = {
+  // The FO number as they printed it ("FO041"), and the number in it.
+  ref: string;
+  number: string | null;
+  tracking: string;
+  status: string;
+  kind: TheirKind;
+  cod: number | null;
+  day: string | null;
+  name: string;
+};
+
+// The columns of their export, whatever the capitals and underscores.
+const wanted = {
+  ref: ["barcode"],
+  tracking: ["trackingno", "trackingnumber", "awb"],
+  status: ["trackingstatus", "status"],
+  cod: ["costofgoods", "cod", "codamount"],
+  day: ["shipmentdate"],
+  name: ["recipientname", "consignee"],
+  shipperRef: ["shipperref"],
+} as const;
+
+export function readSnapshot(bytes: Uint8Array): Shipment[] | { error: string } {
+  const unreadable = {
+    error:
+      "This file could not be read as the delivery company's export. Upload the Excel file (.xlsx) exactly as you downloaded it.",
+  };
+  let rows: string[][];
+  try {
+    rows = readXlsx(bytes);
+  } catch {
+    return unreadable;
+  }
+  const head = rows.findIndex((row) => row.some((cell) => /^barcode$/i.test(cell.trim())));
+  if (head < 0) return unreadable;
+  const names = rows[head].map((cell) => cell.toLowerCase().replace(/[^a-z0-9]/g, ""));
+  const column = (key: keyof typeof wanted) =>
+    names.findIndex((name) => (wanted[key] as readonly string[]).includes(name));
+  const at = Object.fromEntries(Object.keys(wanted).map((key) => [key, column(key as keyof typeof wanted)])) as Record<
+    keyof typeof wanted,
+    number
+  >;
+  if (at.ref < 0 || at.status < 0) return unreadable;
+  const cell = (row: string[], index: number) => (index >= 0 ? (row[index] ?? "").trim() : "");
+  const shipments: Shipment[] = [];
+  for (const row of rows.slice(head + 1)) {
+    const status = cell(row, at.status);
+    const tracking = cell(row, at.tracking);
+    let ref = cell(row, at.ref).toUpperCase().replace(/\s+/g, "");
+    // An exchange is exported without its FO number; when their own
+    // "shipper ref" names one ("TD… ( F0006)") nothing is guessed from it.
+    if (!ref && !tracking && !status) continue;
+    if (!ref) ref = "";
+    const digits = /^FO(\d{1,12})$/.exec(ref)?.[1];
+    const amount = Number(cell(row, at.cod).replace(/,/g, ""));
+    shipments.push({
+      ref,
+      number: digits === undefined ? null : String(BigInt(digits)),
+      tracking: tracking.toUpperCase(),
+      status: status || "—",
+      kind: theirKind(status),
+      cod: cell(row, at.cod) !== "" && Number.isFinite(amount) ? amount : null,
+      day: excelDay(cell(row, at.day)) ?? (/^\d{4}-\d{2}-\d{2}/.exec(cell(row, at.day))?.[0] ?? null),
+      name: cell(row, at.name),
+    });
+    if (shipments.length > 5000) return { error: "That file has too many rows to be a snapshot." };
+  }
+  if (shipments.length === 0) return unreadable;
+  return shipments;
+}
+
+/* ---------- Setting it against the orders ---------- */
+
+export type GroupKey = "have" | "notPicked" | "notInFile" | "notOurs" | "twice" | "cod" | "other";
+
+export type SnapshotRow = {
+  key: string;
+  ours: { id: string; name: string; customer: string; status: string; cod: string; company: string | null } | null;
+  theirs: { ref: string; tracking: string; status: string; cod: string; day: string | null; name: string }[];
+  notes: string[];
+  // What "Mark Dispatched" sends, when the row can be put right in one click.
+  dispatch?: { orderId: string; was: string; companyId: string };
+};
+
+export type SnapshotResult = {
+  shipments: number;
+  agree: number;
+  groups: { key: GroupKey; rows: SnapshotRow[] }[];
+};
+
+const stageName: Record<string, string> = {
+  new: "New",
+  confirmed: "Created in delivery system",
+  packed: "Created in delivery system",
+  shipped: "Dispatched",
+  delivered: "Delivered",
+  cancelled: "Cancelled",
+  returned: "Returned",
+};
+
+export async function compareSnapshot(shipments: Shipment[]): Promise<SnapshotResult> {
+  const numbers = [...new Set(shipments.flatMap((one) => one.number ?? []))];
+  const digits = sql`(substring(${orders.trackingNumber} from 3)::numeric)::text`;
+  const isFo = sql`${orders.trackingNumber} ~* '^FO[0-9]{1,12}$'`;
+  const [found, companies] = await Promise.all([
+    db
+      .select({
+        id: orders.id,
+        number: orders.number,
+        ref: orders.trackingNumber,
+        n: sql<string | null>`case when ${isFo} then ${digits} end`,
+        status: orders.status,
+        payment: orders.payment,
+        codAmount: orders.codAmount,
+        exchangeOfId: orders.exchangeOfId,
+        companyId: orders.deliveryCompanyId,
+        company: deliveryCompanies.name,
+        customer: customers.name,
+      })
+      .from(orders)
+      .innerJoin(customers, eq(customers.id, orders.customerId))
+      .leftJoin(deliveryCompanies, eq(deliveryCompanies.id, orders.deliveryCompanyId))
+      .where(
+        or(
+          // Every order that should be with a delivery company right now…
+          inArray(orders.status, ["confirmed", "packed", "shipped"]),
+          // …and every order their file names.
+          numbers.length
+            ? and(
+                isFo,
+                sql`substring(${orders.trackingNumber} from 3)::numeric in (${sql.join(
+                  numbers.map((n) => sql`${n}::numeric`),
+                  sql`, `,
+                )})`,
+              )
+            : undefined,
+        ),
+      )
+      .orderBy(orders.createdAt),
+    db.select({ id: deliveryCompanies.id }).from(deliveryCompanies).where(eq(deliveryCompanies.active, true)),
+  ]);
+  // An order with no company yet goes with the only one there is.
+  const onlyCompany = companies.length === 1 ? companies[0].id : null;
+
+  const byNumber = new Map<string, Shipment[]>();
+  for (const one of shipments) {
+    if (one.number === null) continue;
+    byNumber.set(one.number, [...(byNumber.get(one.number) ?? []), one]);
+  }
+  const groups: Record<GroupKey, SnapshotRow[]> = {
+    have: [],
+    notPicked: [],
+    notInFile: [],
+    notOurs: [],
+    twice: [],
+    cod: [],
+    other: [],
+  };
+  const money = (value: number | string | null) => (value === null ? "—" : formatMoney(value));
+  const theirSide = (one: Shipment) => ({
+    ref: one.ref || "no FO number",
+    tracking: one.tracking,
+    status: one.status,
+    cod: money(one.cod),
+    day: one.day,
+    name: one.name,
+  });
+  let agree = 0;
+  const matched = new Set<string>();
+
+  for (const order of found) {
+    const rows = order.n ? (byNumber.get(order.n) ?? []) : [];
+    const name = orderName(order.ref, order.number);
+    const ourCod = order.payment === "cod" || order.exchangeOfId ? Number(order.codAmount) : 0;
+    const ours = {
+      id: order.id,
+      name,
+      customer: order.customer,
+      status: stageName[order.status],
+      cod: order.payment === "cod" || order.exchangeOfId ? formatMoney(order.codAmount) : "Paid",
+      company: order.company,
+    };
+    const here =
+      order.status === "new"
+        ? "new"
+        : order.status === "confirmed" || order.status === "packed"
+          ? "portal"
+          : order.status === "shipped"
+            ? "dispatched"
+            : order.status;
+    if (rows.length === 0) {
+      // Only an order that should be with them is missed in their file.
+      if (here === "portal" || here === "dispatched") {
+        groups.notInFile.push({
+          key: order.id,
+          ours,
+          theirs: [],
+          notes: [
+            here === "dispatched"
+              ? "You have it as Dispatched, but their file has no such shipment."
+              : "You have it as created in their system, but their file has no such shipment.",
+          ],
+        });
+      }
+      continue;
+    }
+    matched.add(order.n!);
+    const row: SnapshotRow = { key: order.id, ours, theirs: rows.map(theirSide), notes: [] };
+    if (rows.length > 1) {
+      groups.twice.push({
+        ...row,
+        key: order.id + ":twice",
+        notes: [`${name} is in their file ${rows.length} times. Ask them to remove the extra one, so it is not delivered or charged twice.`],
+      });
+    }
+    // The furthest any of their lines has got is what counts.
+    const rank: Record<TheirKind, number> = { waiting: 0, cancelled: 1, out: 2, back: 3, delivered: 4 };
+    const their = [...rows].sort((a, b) => rank[b.kind] - rank[a.kind])[0];
+    const differs =
+      (here === "new" || here === "portal" || here === "dispatched") &&
+      (their.kind === "waiting" || their.kind === "out") &&
+      their.cod !== null &&
+      Math.abs(their.cod - ourCod) > 0.005;
+    if (differs) {
+      row.notes.push(`COD: you have ${money(ourCod)}, they have ${money(their.cod)}.`);
+    }
+
+    if ((here === "new" || here === "portal") && their.kind !== "waiting" && their.kind !== "cancelled") {
+      const companyId = order.companyId ?? onlyCompany;
+      row.notes.unshift(
+        their.kind === "delivered"
+          ? `They say “${their.status}”. Mark it Dispatched; their statement marks it delivered.`
+          : their.kind === "back"
+            ? `They say “${their.status}”: they have it, and it is coming back.`
+            : `They already have it (“${their.status}”).`,
+      );
+      if (companyId) row.dispatch = { orderId: order.id, was: order.status, companyId };
+      else row.notes.push("Open the order to choose the delivery company and mark it Dispatched.");
+      groups.have.push(row);
+    } else if (here === "dispatched" && their.kind === "waiting") {
+      row.notes.unshift("You have it as Dispatched, but they have not picked it up yet.");
+      groups.notPicked.push(row);
+    } else if (here === "new" && their.kind === "waiting") {
+      row.notes.unshift("It is booked with them, but still New in your system.");
+      groups.other.push(row);
+    } else if ((here === "new" || here === "portal" || here === "dispatched") && their.kind === "cancelled") {
+      row.notes.unshift("They cancelled this shipment. It is still open in your system.");
+      groups.other.push(row);
+    } else if (here === "dispatched" && their.kind === "back") {
+      row.notes.unshift(`They are sending it back (“${their.status}”). It is still Dispatched in your system.`);
+      groups.other.push(row);
+    } else if (here === "delivered" && their.kind !== "delivered") {
+      row.notes.unshift(`You have it as Delivered, they say “${their.status}”.`);
+      groups.other.push(row);
+    } else if (here === "cancelled" && (their.kind === "out" || their.kind === "waiting" || their.kind === "delivered")) {
+      row.notes.unshift(`You have it as Cancelled, they say “${their.status}”.`);
+      groups.other.push(row);
+    } else if (here === "returned" && (their.kind === "out" || their.kind === "waiting")) {
+      row.notes.unshift(`You have it as Returned, they say “${their.status}”.`);
+      groups.other.push(row);
+    } else if (differs) {
+      groups.cod.push(row);
+    } else {
+      // The same on both sides (a delivery of theirs that the system does
+      // not know yet counts: their statement brings it).
+      agree++;
+    }
+  }
+
+  // Shipments of theirs that no order answers to.
+  for (const one of shipments) {
+    if (one.number !== null && matched.has(one.number)) continue;
+    groups.notOurs.push({
+      key: `theirs:${one.tracking || one.ref}:${groups.notOurs.length}`,
+      ours: null,
+      theirs: [theirSide(one)],
+      notes: [
+        one.number === null
+          ? "Their file gives this shipment no FO number, so it can't be matched to an order."
+          : `${one.ref} is not an order in the system.`,
+      ],
+    });
+  }
+
+  const order: GroupKey[] = ["have", "notPicked", "notInFile", "notOurs", "twice", "cod", "other"];
+  return {
+    shipments: shipments.length,
+    agree,
+    groups: order.map((key) => ({ key, rows: groups[key] })).filter((group) => group.rows.length > 0),
+  };
+}

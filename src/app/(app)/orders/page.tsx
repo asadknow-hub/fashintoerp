@@ -40,6 +40,7 @@ import { OrderBoard } from "./order-board";
 import { EditInstruction } from "./instruction-edit";
 import { FindDuplicates } from "./find-duplicates";
 import { ProductFilter } from "./product-filter";
+import { CompareSnapshot } from "./compare-snapshot";
 import { CustomPeriod } from "./order-period";
 import { OrderSearch } from "./order-search";
 import { Fresh } from "@/components/fresh";
@@ -598,9 +599,10 @@ Tap an order to update it. The arrow marks it Dispatched.
               arrow marks an order Dispatched in one click.
             </span>
           </p>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2 max-md:flex-wrap">
             <OrderSearch q={q} />
             <FindDuplicates />
+            <CompareSnapshot />
           </div>
         </div>
       ) : (
