@@ -1252,17 +1252,48 @@ const waMessage = (id, text) => ({
       check("orders list: choosing a filter keeps the time filter", (await main.locator('[data-order-period] [data-when="7"]').getAttribute("class")).includes("bg-brand"));
       await main.locator('[data-order-filters] a[data-filter="all"]').click();
       await page.waitForURL("**/orders?when=7");
-      // the pen: days of one's own choosing
-      await main.locator("[data-custom-period]").click();
+      // the calendar: one click shows a day, a click on a second day makes it a range
       const range = main.locator("[data-period-form]");
-      await range.locator("input").nth(0).fill(day(12));
-      await range.locator("input").nth(1).fill(day(9));
-      await range.locator('button:has-text("Show")').click();
-      await page.waitForURL(`**/orders?from=${day(12)}&to=${day(9)}`);
-      await page.waitForFunction(() => [...document.querySelectorAll("[data-orders] tbody tr")].filter((el) => el.offsetParent !== null).length === 1);
+      const dayButton = async (wanted) => {
+        // back to the month that day is in
+        for (let i = 0; i < 14 && (await range.locator(`[data-day="${wanted}"]`).count()) === 0; i++) {
+          await range.locator('button[aria-label="The month before"]').click();
+        }
+        return range.locator(`[data-day="${wanted}"]`);
+      };
+      const rowsShown = (n) => page.waitForFunction((count) => [...document.querySelectorAll("[data-orders] tbody tr")].filter((el) => el.offsetParent !== null).length === count, n);
+      await main.locator("[data-custom-period]").click();
+      await range.waitFor();
+      const ahead = await range.locator(`[data-day="${day(-1)}"]`).count() ? await range.locator(`[data-day="${day(-1)}"]`).isDisabled() : true;
+      await (await dayButton(day(10))).click();
+      await page.waitForURL(`**/orders?from=${day(10)}&to=${day(10)}`);
+      await rowsShown(1);
+      const oneDay = { label: await flatText(main.locator('[data-order-period] [data-when="custom"]')), open: await range.isVisible(), hint: await flatText(range.locator("[data-period-hint]")), pressed: await range.locator('[aria-pressed="true"]').count() };
+      check("orders list: one click on the calendar shows that day's orders, and the calendar stays for a second click", (await counts()).all === 1 && /^\d{1,2} \w{3} \d{4}$/.test(oneDay.label) && oneDay.open && oneDay.hint.includes("Click another day to make it a range") && oneDay.pressed === 1 && ahead, JSON.stringify(oneDay));
+      await (await dayButton(day(12))).click();
+      await page.waitForURL(`**/orders?from=${day(12)}&to=${day(10)}`);
+      await range.waitFor({ state: "detached" });
+      await rowsShown(1);
       const label = await flatText(main.locator('[data-order-period] [data-when="custom"]'));
-      check("orders list: the pen picks the dates oneself, and the list shows only those days", (await counts()).all === 1 && /^\d{1,2} \w{3} \d{4} – \d{1,2} \w{3} \d{4}$/.test(label), label);
+      check("orders list: a click on a second day makes it a range, whichever day was clicked first", (await counts()).all === 1 && /^\d{1,2} \w{3} \d{4} – \d{1,2} \w{3} \d{4}$/.test(label), label);
       await page.screenshot({ path: SHOTS + "/230-orders-top.png" });
+      // opened again, it shows the range; the cross on the dates takes them off
+      await main.locator("[data-custom-period]").click();
+      await range.waitFor();
+      const marked = await range.locator('[aria-pressed="true"]').count();
+      await page.keyboard.press("Escape");
+      await range.waitFor({ state: "detached" });
+      await main.locator("[data-when-clear]").click();
+      await page.waitForURL(BASE + "/orders");
+      await rowsShown(allRows);
+      check("orders list: the calendar shows the days picked, and the cross on the dates clears them", marked === 3 && (await main.locator('[data-order-period] [data-when="custom"]').count()) === 0 && (await counts()).all === allRows, String(marked));
+      // Yesterday
+      sqlNow(`update orders set created_at = now() - interval '1 day' where id = '${old[0]}'`);
+      await main.locator('[data-order-period] a:has-text("Yesterday")').click();
+      await page.waitForURL("**/orders?when=yesterday");
+      await rowsShown(1);
+      check("orders list: Yesterday shows the orders taken the day before", (await counts()).all === 1 && (await main.locator('[data-order-period] [data-when="yesterday"]').getAttribute("class")).includes("bg-brand") && (await main.locator("[data-order-period] a").allInnerTexts()).slice(0, 4).join("|") === "Today|Yesterday|Last 7 days|All time");
+      sqlNow(`update orders set created_at = now() - interval '10 days' where id = '${old[0]}'`);
       await main.locator('[data-order-period] a:has-text("All time")').click();
       await page.waitForURL(BASE + "/orders");
       await page.waitForFunction((n) => [...document.querySelectorAll("[data-orders] tbody tr")].filter((el) => el.offsetParent !== null).length === n, allRows);

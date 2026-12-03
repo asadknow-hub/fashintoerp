@@ -1,5 +1,5 @@
 import { and, asc, count, desc, eq, exists, ilike, inArray, or, type SQL, sql } from "drizzle-orm";
-import { ArrowDown, ArrowUp, ArrowUpDown, Columns3, List } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Columns3, List, X } from "lucide-react";
 import { IntentLink as Link } from "@/components/intent-link";
 import { redirect } from "next/navigation";
 import { ClickableRow } from "@/components/clickable-row";
@@ -152,13 +152,20 @@ export default async function OrdersPage({
     typeof params[key] === "string" && realDay(params[key] as string) ? (params[key] as string) : "";
   const from = day("from");
   const to = day("to");
-  const period = from || to ? "custom" : params.when === "today" || params.when === "7" ? params.when : "";
+  const period =
+    from || to
+      ? "custom"
+      : params.when === "today" || params.when === "yesterday" || params.when === "7"
+        ? params.when
+        : "";
   const takenOn = sql`(${orders.createdAt} at time zone ${timezone})::date`;
   const todayIs = sql`(now() at time zone ${timezone})::date`;
   const inTime = board
     ? undefined
     : period === "today"
       ? sql`${takenOn} = ${todayIs}`
+      : period === "yesterday"
+        ? sql`${takenOn} = ${todayIs} - 1`
       : period === "7"
         ? sql`${takenOn} > ${todayIs} - 7`
         : period === "custom"
@@ -468,7 +475,7 @@ export default async function OrdersPage({
     sort?: SortKey;
     dir?: Direction;
     page?: number;
-    // "" (all time), "today" or "7"; days of one's own stay unless this is given.
+    // "" (all time), "today", "yesterday" or "7"; days of one's own stay unless this is given.
     when?: string;
   }) => {
     const next = { status: filter.key, q, sort, dir, page: 1, ...change };
@@ -674,6 +681,7 @@ Tap an order to update it. The arrow marks it Dispatched.
         <div className="m-slide mb-2 flex flex-wrap items-center gap-1" data-order-period>
           {[
             { key: "today", label: "Today" },
+            { key: "yesterday", label: "Yesterday" },
             { key: "7", label: "Last 7 days" },
             { key: "", label: "All time" },
           ].map((option) => (
@@ -694,7 +702,7 @@ Tap an order to update it. The arrow marks it Dispatched.
           {period === "custom" && (
             <span
               data-when="custom"
-              className="rounded-full bg-brand px-3 py-1 text-xs font-medium text-white"
+              className="flex items-center gap-1 rounded-full bg-brand py-1 pr-1 pl-3 text-xs font-medium text-white"
             >
               {from && to
                 ? from === to
@@ -703,6 +711,16 @@ Tap an order to update it. The arrow marks it Dispatched.
                 : from
                   ? `From ${dayLabel(from)}`
                   : `Until ${dayLabel(to)}`}
+              {/* The cross takes the dates off again. */}
+              <Link
+                href={listHref({ when: "" })}
+                data-when-clear
+                aria-label="Clear the dates"
+                title="Clear the dates"
+                className="flex size-5 items-center justify-center rounded-full hover:bg-white/25"
+              >
+                <X className="size-3.5" strokeWidth={2.6} />
+              </Link>
             </span>
           )}
           <CustomPeriod from={from} to={to} today={today} active={period === "custom"} />
