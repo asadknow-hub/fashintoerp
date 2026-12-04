@@ -29,6 +29,8 @@ import {
   likeTerm,
   orderName,
   phoneTerms,
+  sortSizes,
+  variantLabel,
 } from "@/lib/format";
 import { cityCode } from "@/lib/locations";
 import { dayLabel, realDay } from "@/lib/salary";
@@ -39,6 +41,7 @@ import { OrderActions, type OrderCard } from "./order-actions";
 import { OrderBoard } from "./order-board";
 import { EditInstruction } from "./instruction-edit";
 import { FindDuplicates } from "./find-duplicates";
+import { ItemCount } from "./item-count";
 import { ProductFilter } from "./product-filter";
 import { CompareSnapshot } from "./compare-snapshot";
 import { AwbWaiting, ExportAwb } from "./export-awb";
@@ -342,6 +345,42 @@ export default async function OrdersPage({
     if (last > 1) query.set("page", String(last));
     redirect("/orders" + (query.size ? `?${query}` : ""));
   }
+
+  // With one product picked: the pieces of it on the orders the list shows
+  // (all of them, not only this page), by size and color.
+  const countRows =
+    only && !board
+      ? await db
+          .select({
+            size: variants.size,
+            color: variants.color,
+            quantity: sql<number>`sum(${orderItems.quantity})::int`,
+          })
+          .from(orderItems)
+          .innerJoin(variants, eq(variants.id, orderItems.variantId))
+          .where(
+            and(
+              eq(variants.productId, productId!),
+              inArray(
+                orderItems.orderId,
+                db
+                  .select({ id: orders.id })
+                  .from(orders)
+                  .innerJoin(customers, eq(customers.id, orders.customerId))
+                  .where(where),
+              ),
+            ),
+          )
+          .groupBy(variants.id, variants.size, variants.color)
+      : [];
+  const countSizes = sortSizes([...new Set(countRows.map((row) => row.size))]);
+  const countLines = [...countRows]
+    // By color, and within a color from the smallest size up.
+    .sort(
+      (a, b) =>
+        (a.color ?? "").localeCompare(b.color ?? "") || countSizes.indexOf(a.size) - countSizes.indexOf(b.size),
+    )
+    .map((row) => ({ label: variantLabel(row), quantity: row.quantity }));
 
   // What is in each order on this page: "1 M Black, 2 XL Grey" per product.
   const lines = rows.length
@@ -743,6 +782,33 @@ export default async function OrdersPage({
           <CustomPeriod from={from} to={to} today={today} active={period === "custom"} />
           {/* Only the orders that contain one product. */}
           <ProductFilter products={pickable} picked={only ? productId : null} />
+          {/* With one product picked: its pieces on the orders shown, added up. */}
+          {only && (
+            <ItemCount
+              product={only.name}
+              showing={[
+                filter.label,
+                period === "today"
+                  ? "Today"
+                  : period === "yesterday"
+                    ? "Yesterday"
+                    : period === "7"
+                      ? "Last 7 days"
+                      : period === "custom"
+                        ? from && to
+                          ? from === to
+                            ? dayLabel(from)
+                            : `${dayLabel(from)} – ${dayLabel(to)}`
+                          : from
+                            ? `From ${dayLabel(from)}`
+                            : `Until ${dayLabel(to)}`
+                        : "All time",
+                ...(q ? [`“${q}”`] : []),
+              ].join(" · ")}
+              orders={total}
+              lines={countLines}
+            />
+          )}
         </div>
       )}
       {!board && filter.key === "returned" && (

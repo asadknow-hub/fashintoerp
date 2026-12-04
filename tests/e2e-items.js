@@ -854,9 +854,38 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       const shown = await staff.locator("main:visible [data-orders] tbody tr [data-order-contents]").allInnerTexts();
       const banner = await flat(staff.locator("main:visible [data-product-filter]"));
       const kept = (await pick.inputValue()) === new URL(staff.url()).searchParams.get("product");
+      // with one product picked: the item count, its pieces on the orders shown, by size and color
+      {
+        const linen = new URL(staff.url()).searchParams.get("product");
+        const pieces = (extra = "") => sql(`select coalesce(string_agg(label || ' ' || n, '|' order by label), '') from (select concat_ws(' / ', v.size, v.color) as label, sum(i.quantity) as n from order_items i join variants v on v.id = i.variant_id join orders o on o.id = i.order_id where v.product_id = '${linen}' ${extra} group by v.id) t`);
+        const readCount = async () => {
+          await staff.locator("main:visible [data-item-count-button]").click();
+          const box = staff.locator("[role=dialog]:visible");
+          await box.locator("[data-item-count]").waitFor();
+          const lines = (await box.locator("[data-item-count-line]").evaluateAll((rows) => rows.map((row) => row.innerText.replace(/\s+/g, " ").trim()))).sort().join("|");
+          const said = await flat(box);
+          await staff.keyboard.press("Escape");
+          await box.waitFor({ state: "detached" });
+          return { lines, said };
+        };
+        const all = await readCount();
+        const allOrders = sql(`select count(distinct o.id) from orders o join order_items i on i.order_id = o.id join variants v on v.id = i.variant_id where v.product_id = '${linen}'`);
+        const allPieces = sql(`select sum(i.quantity) from order_items i join variants v on v.id = i.variant_id where v.product_id = '${linen}'`);
+        check("orders list: with a product picked, the item count adds up its pieces on every order shown", all.lines === pieces().split("|").sort().join("|") && all.said.includes(`All · All time · ${allPieces} pieces on ${allOrders} orders`) && all.said.includes("Linen Shirt") && !/FO\d/.test(all.said), all.said + " / " + pieces());
+        // it follows the filter: only the delivered orders
+        await staff.locator('main:visible a:has-text("Delivered (")').first().click();
+        await staff.waitForURL(/status=delivered/);
+        await staff.locator("main:visible [data-item-count-button]").waitFor();
+        const done = await readCount();
+        const want = pieces("and o.status = 'delivered'");
+        check("orders list: the item count follows the filter the list is on", (want === "" ? done.said.includes("nothing to count") : done.lines === want.split("|").sort().join("|")) && done.said.includes("Delivered · All time"), done.said + " / " + want);
+        await staff.locator('main:visible a:has-text("All (")').first().click();
+        await staff.waitForURL((url) => !url.search.includes("status="));
+      }
       await pick.selectOption("");
       await staff.waitForURL((url) => !url.search.includes("product="));
       await staff.locator("main:visible [data-product-filter]").waitFor({ state: "detached" });
+      check("orders list: with no product picked there is no item count button", (await staff.locator("main:visible [data-item-count-button]").count()) === 0);
       check("orders list: a product can be picked, and only orders with it are shown; 'All products' takes it off", options.startsWith("All products|") && options.includes("Linen Shirt") && shown.length > 0 && shown.every((text) => text.includes("Linen Shirt")) && banner.includes("Showing only orders that contain Linen Shirt") && kept, options + " / " + shown.length + " / " + banner);
     }
 
