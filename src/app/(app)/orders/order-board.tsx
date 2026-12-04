@@ -15,6 +15,7 @@ import { useState } from "react";
 import { confirmBox } from "@/components/ask";
 import { setOrderProgress } from "./actions";
 import { type Company, type OrderCard, type Stage, StepsModal } from "./order-actions";
+import { StockListButton } from "./stock-list";
 
 const columns = [
   {
@@ -178,6 +179,10 @@ export function OrderBoard({
               >
                 <column.icon className="size-[18px] shrink-0" strokeWidth={2} />
                 <h2 className="min-w-0 flex-1 truncate text-sm font-bold">{column.label}</h2>
+                {/* What to take off the shelf for the orders that have not left yet. */}
+                {(column.stage === "new" || column.stage === "portal") && mine.length > 0 && (
+                  <StockListButton column={column.label} ids={mine.map((card) => card.id)} />
+                )}
                 <button
                   type="button"
                   data-column-sort={up ? "asc" : "desc"}

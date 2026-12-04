@@ -2457,6 +2457,22 @@ const waMessage = (id, text) => ({
     await sortNew.click();
     check("board: every column has a sort button, highest FO number first by default", (await boardBox.locator("[data-column-sort]").count()) === 4 && was === "desc" && first.length === 2 && first[0] > first[1] && turned[0] < turned[1] && turned.join() === [...first].reverse().join() && others === 3 && (await namesIn("new")).join() === first.join(), first.join() + " -> " + turned.join());
   }
+  // the stock list: what a column's orders need, added up, with no order numbers
+  {
+    const buttons = await boardBox.locator("[data-stock-list-button]").count();
+    await column("new").locator("[data-stock-list-button]").click();
+    const list = page.locator("[role=dialog]:visible");
+    await list.locator("[data-stock-list-product]").first().waitFor();
+    const said = (await list.innerText()).replace(/\s+/g, " ");
+    const lines = await list.locator("[data-stock-list-line]").evaluateAll((rows) => rows.map((row) => row.innerText.replace(/\s+/g, " ").trim()));
+    // the same sums, straight from the database
+    const real = sqlOne("select string_agg(label || ' ' || n, '|' order by label) from (select concat_ws(' / ', v.size, v.color) as label, sum(i.quantity) as n from order_items i join orders o on o.id = i.order_id join variants v on v.id = i.variant_id where o.status = 'new' group by v.id) t");
+    const pieces = sqlOne("select sum(i.quantity) from order_items i join orders o on o.id = i.order_id where o.status = 'new'");
+    check("board: the stock list adds up the items the New orders need", [...lines].sort().join("|") === real.split("|").sort().join("|") && said.includes(`New · ${pieces} pieces for 2 orders`) && !/FO\d/.test(said) && !/Bundle Buyer/.test(said), said + " / " + real);
+    check("board: the stock list button is on the columns that have orders still to send", buttons === 1 && (await column("portal").locator("[data-stock-list-button]").count()) === 0 && (await column("dispatched").locator("[data-stock-list-button]").count()) === 0, buttons);
+    await page.keyboard.press("Escape");
+    await list.waitFor({ state: "detached" });
+  }
   // a row opens the order's pop-up: its details, each with a copy button, beside the actions
   {
     await bundleCard.locator('button[aria-label^="Open order"]').click();
