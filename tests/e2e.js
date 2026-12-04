@@ -3359,19 +3359,28 @@ const waMessage = (id, text) => ({
       await top.locator("[data-update-board]").waitFor();
       const tile = async (key) => flatText(top.locator(`[data-receipt-tiles] [data-tile="${key}"]`));
       const onTheWay = one("select count(*) from orders where status in ('confirmed', 'packed', 'shipped')");
-      check("receipts: the page opens with its four figures", (await flatText(top.locator("h1"))) === "Delivery Receipts" && (await tile("pending")) === "Pending Statements 0" && (await tile("received")) === "Amount Received AED 0.00" && (await tile("awaiting")) === `Awaiting Update ${onTheWay}` && /^Delivered Orders \d+$/.test(await tile("delivered")), [await tile("pending"), await tile("received"), await tile("awaiting"), await tile("delivered")].join(" | "));
+      check("receipts: the page opens with its four figures", (await flatText(top.locator("h1"))) === "Delivery Receipts" && (await tile("pending")) === "Pending Statements 0" && (await tile("received")) === "Amount Received AED 0.00" && (await tile("awaiting")) === `Awaiting Update ${onTheWay}` && (await tile("delivered")) === `Delivered Orders ${one("select count(*) from orders where status = 'delivered'")}`, [await tile("pending"), await tile("received"), await tile("awaiting"), await tile("delivered")].join(" | "));
       check("receipts: the upload card is called 'Upload a Statement', with a box to choose or drop the PDF", (await flatText(top.locator("[data-statements] h2"))) === "Upload a Statement" && (await flatText(top.locator("[data-statements] [data-drop]"))).includes("Choose PDF file or drag and drop") && (await top.locator("text=Check a statement").count()) === 0 && (await flatText(top.locator("[data-receipt-list]"))).includes("No statements yet"));
       const columns = await top.locator("[data-update-board] [data-board-column]").evaluateAll((els) => els.map((el) => el.dataset.boardColumn + ":" + el.querySelector("h3").innerText.trim() + ":" + el.querySelector("[data-board-count]").innerText.trim()).join(" | "));
       const inPortal = one("select count(*) from orders where status in ('confirmed', 'packed')");
       const sentOut = one("select count(*) from orders where status = 'shipped'");
-      check("receipts: the update board has the three steps, with how many orders are at each", new RegExp(`^portal:Created in delivery system:${inPortal} \\| dispatched:Dispatched:${sentOut} \\| delivered:Delivered:\\d+$`).test(columns), columns);
+      check("receipts: the update board has the three steps, with how many orders are at each", new RegExp(`^portal:Created in delivery system:${inPortal} \\| dispatched:Dispatched:${sentOut} \\| delivered:Delivered:${one("select count(*) from orders where status = 'delivered'")}$`).test(columns), columns);
+      // Delivered holds every delivered order; the ones no statement has paid for yet are marked and come first
+      {
+        const done = top.locator('[data-update-board] [data-board-column="delivered"]');
+        const all = Number(one("select count(*) from orders where status = 'delivered'"));
+        const note = await flatText(done.locator("[data-board-waiting]"));
+        const split = /^(\d+) not on a statement yet · (\d+) settled$/.exec(note) ?? [];
+        const marked = await done.locator("[data-board-unsettled]").count();
+        check("receipts board: delivered orders no statement has paid for are counted, marked and come first", Number(split[1]) > 0 && Number(split[1]) + Number(split[2]) === all && marked === Math.min(Number(split[1]), 40) && (await done.locator("[data-board-order]").first().locator("[data-board-unsettled]").count()) === 1, `${marked} marked / ${note} / ${all}`);
+      }
       const anOrder = top.locator("[data-update-board] [data-board-order]").first();
       const itsName = await anOrder.getAttribute("data-board-order");
       const itsLine = await flatText(anOrder);
       await anOrder.click();
       const steps = books.locator('[role="dialog"]:visible');
       await steps.waitFor();
-      check("receipts: a row of the board says who and how much, and opens the order's steps to update it", /^FO\d+ .+ • COD: (AED [\d,.]+|Paid) (Created|Dispatched|Delivered)$/.test(itsLine) && (await steps.getAttribute("aria-label")).includes(itsName) && (await flatText(steps)).includes("Delivered"), itsLine + " / " + (await steps.getAttribute("aria-label")));
+      check("receipts: a row of the board says who and how much, and opens the order's steps to update it", /^FO\d+ .+ • COD: (AED [\d,.]+|Paid)( Not on a statement yet)? (Created|Dispatched|Delivered)$/.test(itsLine) && (await steps.getAttribute("aria-label")).includes(itsName) && (await flatText(steps)).includes("Delivered"), itsLine + " / " + (await steps.getAttribute("aria-label")));
       await books.keyboard.press("Escape");
       await steps.waitFor({ state: "detached" });
     }
@@ -3504,6 +3513,15 @@ const waMessage = (id, text) => ({
     // what is settled no longer shows as owed; what was not on the statement still does
     await books.goto(BASE + "/accounts/receipts");
     await owedBox.locator("[data-settle]").waitFor();
+    // the board keeps every delivered order: the ones a statement settled stay in Delivered, unmarked
+    {
+      const done = books.locator('main:visible [data-update-board] [data-board-column="delivered"]');
+      const all = Number(one("select count(*) from orders where status = 'delivered'"));
+      const note = await flatText(done.locator("[data-board-waiting]"));
+      const split = /^(\d+) not on a statement yet · (\d+) settled$/.exec(note) ?? [0, 0, all];
+      const settledRow = done.locator('[data-board-order="FO006"]');
+      check("receipts board: an order a statement settled stays in Delivered, and is not marked as waiting", (await flatText(done.locator("[data-board-count]"))) === String(all) && Number(split[1]) + Number(split[2]) === all && Number(split[2]) > 0 && (await settledRow.count()) === 1 && (await settledRow.locator("[data-board-unsettled]").count()) === 0 && (await done.locator("[data-board-unsettled]").count()) === Math.min(Number(split[1]), 40), note + " / " + all);
+    }
     check("receipts: settled orders leave 'what they owe us'", (await owedRow("FO015").count()) === 0 && (await owedRow("FO006").count()) === 0 && (await owedRow("FO016").count()) === 0 && (await owedRow("FO018").count()) === 0 && (await owedBox.locator("tbody tr").count()) >= 1 && Math.abs((await netOf(owedBox)) - (owedAll - 71 - 81 - 49)) < 0.011, `${await netOf(owedBox)} vs ${owedAll}`);
     await books.goto(receiptUrl);
     await sheet.locator("[data-settle]").waitFor();

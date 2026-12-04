@@ -104,10 +104,13 @@ const dayText = (day: string | null) =>
 // statements they send for it.
 //
 //   - Four figures at the top: statements whose money is not in yet, the
-//     money that came in, the orders still on their way, and the delivered
-//     orders no statement has paid for yet.
+//     money that came in, the orders still on their way, and every order
+//     delivered so far.
 //   - The update board shows the orders the companies have in hand, by the
-//     step they are at; a row opens the pop-up that moves the order on.
+//     step they are at, and every order delivered so far (an accepted
+//     statement moves its orders there); the delivered ones no statement
+//     has paid for yet come first and are marked. A row opens the pop-up
+//     that moves the order on.
 //   - A statement (their PDF) is uploaded, checked line by line against the
 //     orders, and accepted.
 //   - "What they owe us" is every order a company handled whose money no
@@ -212,6 +215,7 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
         pending: sql<number>`(select count(*)::int from delivery_receipts where received_at is null)`,
         received: sql<string>`(select coalesce(sum(stated_total), 0) from delivery_receipts where received_at is not null)`,
         delivered: sql<number>`(count(*) filter (where ${unpaidDelivered}))::int`,
+        deliveredAll: sql<number>`(count(*) filter (where ${orders.status} = 'delivered'))::int`,
       })
       .from(orders),
     // The orders the companies have in hand and have not delivered yet.
@@ -222,14 +226,15 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
       .leftJoin(deliveryCompanies, eq(deliveryCompanies.id, orders.deliveryCompanyId))
       .where(inArray(orders.status, ["confirmed", "packed", "shipped"]))
       .orderBy(asc(orders.createdAt)),
-    // The latest delivered ones still waiting for a statement.
+    // Every delivered order, whether a statement has covered it or not: the
+    // ones still waiting for a statement first, then the latest delivered.
     db
-      .select(boardOrder)
+      .select({ ...boardOrder, waiting: sql<boolean>`coalesce(${unpaidDelivered}, false)` })
       .from(orders)
       .innerJoin(customers, eq(customers.id, orders.customerId))
       .leftJoin(deliveryCompanies, eq(deliveryCompanies.id, orders.deliveryCompanyId))
-      .where(unpaidDelivered)
-      .orderBy(desc(orders.deliveredAt))
+      .where(eq(orders.status, "delivered"))
+      .orderBy(desc(sql`coalesce(${unpaidDelivered}, false)`), sql`${orders.deliveredAt} desc nulls last`)
       .limit(BOARD_LIMIT),
     // Parcels sent back long ago that have still not arrived.
     parcelsNotBack(),
@@ -265,7 +270,12 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
   const columns: BoardColumn[] = [
     { key: "portal", count: inPortal.length, orders: inPortal.slice(0, BOARD_LIMIT).map(card) },
     { key: "dispatched", count: dispatched.length, orders: dispatched.slice(0, BOARD_LIMIT).map(card) },
-    { key: "delivered", count: figures.delivered, orders: deliveredRows.map(card) },
+    {
+      key: "delivered",
+      count: figures.deliveredAll,
+      orders: deliveredRows.map(card),
+      waiting: { count: figures.delivered, ids: deliveredRows.filter((row) => row.waiting).map((row) => row.id) },
+    },
   ];
   // The companies the pop-up can choose from: those in use, and whichever
   // one an order on the board went with.
@@ -305,7 +315,7 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
     {
       key: "delivered",
       label: "Delivered Orders",
-      value: String(figures.delivered),
+      value: String(figures.deliveredAll),
       icon: CircleCheck,
       tone: "bg-emerald-50 text-emerald-600",
     },

@@ -10,6 +10,9 @@ export type BoardColumn = {
   // How many orders are at this step in all (the list may show fewer).
   count: number;
   orders: OrderCard[];
+  // For the delivered column: how many of its orders no accepted statement
+  // has paid for yet, and which of the listed ones they are.
+  waiting?: { count: number; ids: string[] };
 };
 
 const looks = {
@@ -39,7 +42,9 @@ const looks = {
   },
 } as const;
 
-// The orders the delivery companies have in hand, by the step they are at.
+// The orders the delivery companies have in hand, by the step they are at,
+// and every order delivered so far (those no statement has paid for yet are
+// marked and come first).
 // A row opens the same "what has been done" pop-up as on the orders list,
 // so an order is moved on from here.
 export function UpdateBoard({
@@ -72,6 +77,21 @@ export function UpdateBoard({
                 {column.count}
               </span>
             </header>
+            {column.waiting && column.count > 0 && (
+              <p
+                data-board-waiting
+                className={
+                  "border-b px-3 py-1.5 text-xs font-semibold " +
+                  (column.waiting.count > 0
+                    ? "border-amber-200 bg-amber-50 text-amber-900"
+                    : "border-stone-100 text-stone-600")
+                }
+              >
+                {column.waiting.count > 0
+                  ? `${column.waiting.count} not on a statement yet · ${column.count - column.waiting.count} settled`
+                  : "All of them are on a statement"}
+              </p>
+            )}
             {column.orders.length === 0 ? (
               <p className="px-3 py-5 text-center text-xs text-stone-500">No orders at this step.</p>
             ) : (
@@ -93,6 +113,11 @@ export function UpdateBoard({
                         <span className="block truncate text-xs text-stone-600">
                           {order.customer} • COD: {order.cod}
                         </span>
+                        {column.waiting?.ids.includes(order.id) && (
+                          <span data-board-unsettled className="block text-[11px] font-semibold text-amber-700">
+                            Not on a statement yet
+                          </span>
+                        )}
                       </span>
                       <span className={"shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold " + look.chip}>
                         {look.pill}
