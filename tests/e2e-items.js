@@ -162,6 +162,77 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
   // a kept piece can't be put back by a made-up request
   const keptId = sql(`select id from order_items where order_id = '${first}' and back_state = 'kept' limit 1`);
   check("return of one piece: what the customer keeps stays out of stock", sql(`select count(*) from stock_movements where order_id = '${first}' and reason = 'return'`) === "1" && keptId.length === 36);
+
+  // a settled piece can be put right afterwards, by an Owner or the System Admin only; stock follows
+  {
+    check("items back: staff can't change a piece that is settled", (await back.locator("[data-fix-item]").count()) === 0);
+    await boss.goto(BASE + "/orders/" + first);
+    const theirs = main(boss).locator("[data-items-back]");
+    const piece = theirs.locator('[data-back-item="LS-BLA-S"]:has-text("Back in stock")');
+    await piece.waitFor();
+    const moves = () => sql(`select coalesce(string_agg(change::text, ',' order by created_at), '') from stock_movements where order_id = '${first}' and reason = 'return'`);
+    const lineState = () => sql(`select coalesce(back_state, 'waiting') from order_items where order_id = '${first}' and back_state is distinct from 'kept'`);
+    const fix = async (from, to) => {
+      const row = theirs.locator(`[data-back-item="LS-BLA-S"]:has-text("${from}")`);
+      await row.locator("[data-fix-item]").click();
+      await row.locator(`[data-fix-choices] button:text-is("${to}")`).click();
+      await boss.locator("[data-ask-yes]").click();
+    };
+    await piece.locator("[data-fix-item]").click();
+    const offered = (await piece.locator("[data-fix-choices] button").allInnerTexts()).map((text) => text.trim()).join(",");
+    await piece.locator('[data-fix-choices] button:text-is("Cancel")').click();
+    check("items back: an Owner is offered the other choices for a settled piece", (await theirs.locator("[data-fix-item]").count()) === 1 && offered === "Discarded,Not received yet,Not coming back,Cancel", offered);
+
+    // back in stock -> discarded: the piece is taken out of stock again
+    await fix("Back in stock", "Discarded");
+    await theirs.locator('[data-back-item="LS-BLA-S"] >> text=Discarded ·').waitFor();
+    check("items back: 'back in stock' corrected to 'discarded' takes the piece out of stock again", stock("LS-BLA-S") === shelf.bla && lineState() === "discarded" && moves() === "1,-1", `${stock("LS-BLA-S")} ${lineState()} ${moves()}`);
+    // discarded -> back in stock: counted in again, once
+    await fix("Discarded", "Back in stock");
+    await theirs.locator('[data-back-item="LS-BLA-S"] >> text=Back in stock ·').waitFor();
+    check("items back: 'discarded' corrected to 'back in stock' adds the piece, once", stock("LS-BLA-S") === shelf.bla + 1 && lineState() === "stock" && moves() === "1,-1,1", `${stock("LS-BLA-S")} ${moves()}`);
+    // back in stock -> not received yet: out of stock again, and awaited
+    await fix("Back in stock", "Not received yet");
+    await theirs.locator('[data-waiting]:has-text("1 not received yet")').waitFor();
+    check("items back: 'back in stock' corrected to 'not received yet' takes it out and awaits it again", stock("LS-BLA-S") === shelf.bla && lineState() === "waiting" && moves() === "1,-1,1,-1", `${stock("LS-BLA-S")} ${lineState()}`);
+    await theirs.locator('[data-back-item="LS-BLA-S"] button:has-text("Discarded")').click();
+    await boss.locator("[data-ask-yes]").click();
+    await theirs.locator('[data-back-item="LS-BLA-S"] >> text=Discarded ·').waitFor();
+    // discarded -> not coming back -> (undo) -> back in stock: no stock moves until it is counted in
+    await fix("Discarded", "Not coming back");
+    await theirs.locator('[data-back-item="LS-BLA-S"] >> text=Not coming back').waitFor();
+    const afterNone = `${stock("LS-BLA-S")} ${lineState()} ${moves()}`;
+    await theirs.locator('[data-back-item="LS-BLA-S"] button:has-text("Undo")').click();
+    await theirs.locator('[data-back-item="LS-BLA-S"] button:has-text("Back in stock")').click();
+    await boss.locator("[data-ask-yes]").click();
+    await theirs.locator('[data-back-item="LS-BLA-S"] >> text=Back in stock ·').waitFor();
+    check("items back: a discarded piece corrected to 'not coming back' moves no stock", afterNone === `${shelf.bla} none 1,-1,1,-1` && stock("LS-BLA-S") === shelf.bla + 1 && moves() === "1,-1,1,-1,1", afterNone + " / " + moves());
+
+    // someone else changed it meanwhile: nothing is changed, and the screen catches up
+    await theirs.locator('[data-back-item="LS-BLA-S"] [data-fix-item]').click();
+    sql(`update order_items set back_state = 'discarded' where order_id = '${first}' and back_state = 'stock'`);
+    await theirs.locator('[data-back-item="LS-BLA-S"] [data-fix-choices] button:text-is("Not coming back")').click();
+    await boss.locator("[data-ask-yes]").click();
+    await theirs.locator('[role=alert]:has-text("changed by someone else in the meantime")').waitFor();
+    check("items back: a piece someone else changed meanwhile is left alone", stock("LS-BLA-S") === shelf.bla + 1 && lineState() === "discarded" && moves() === "1,-1,1,-1,1", `${stock("LS-BLA-S")} ${lineState()}`);
+    sql(`update order_items set back_state = 'stock' where order_id = '${first}' and back_state = 'discarded'`);
+    await boss.reload();
+    await theirs.locator('[data-back-item="LS-BLA-S"] >> text=Back in stock ·').waitFor();
+
+    // the piece was sold on while it counted as in stock: taking it out says that size is now short
+    const had = stock("LS-BLA-S");
+    sql("update variants set stock = 0 where sku = 'LS-BLA-S'");
+    await fix("Back in stock", "Discarded");
+    await theirs.locator('[role=status]:has-text("That size is now 1 piece short")').waitFor();
+    const went = stock("LS-BLA-S");
+    await fix("Discarded", "Back in stock");
+    await theirs.locator('[data-back-item="LS-BLA-S"] >> text=Back in stock ·').waitFor();
+    check("items back: taking out a piece that was sold on leaves that size one short, and says so", went === -1 && stock("LS-BLA-S") === 0 && lineState() === "stock", `${went} ${stock("LS-BLA-S")}`);
+    sql(`update variants set stock = ${had} where sku = 'LS-BLA-S'`);
+    check("items back: after all the corrections the piece is in stock once", stock("LS-BLA-S") === shelf.bla + 1 && sql(`select sum(change) from stock_movements where order_id = '${first}' and reason = 'return'`) === "1");
+    await staff.reload();
+    await main(staff).locator("[data-items-back]").waitFor();
+  }
   await staff.goto(BASE + "/orders?status=returned");
   const row = staff.locator(`main:visible tr[data-order="${order(first, "number")}"]`);
   await row.waitFor();

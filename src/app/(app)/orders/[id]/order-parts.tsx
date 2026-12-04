@@ -133,28 +133,126 @@ export type BackItem = {
 // The pieces that are on their way back to you (from a return, an exchange,
 // or a parcel refused at the door). Each one is settled once it arrives:
 // put back into stock, or discarded. Until then stock is not touched.
+//
+// A choice made by mistake can be put right afterwards by an Owner or the
+// System Admin (`canFix`): "Change" beside a settled piece offers the other
+// choices, and stock follows.
 export function ItemsBack({
   title,
   subtitle,
   items,
+  canFix = false,
 }: {
   title: string;
   subtitle: string;
   items: BackItem[];
+  canFix?: boolean;
 }) {
   const [working, startWork] = useTransition();
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  // The settled piece whose other choices are on show.
+  const [fixing, setFixing] = useState<string | null>(null);
   const settle = async (
     id: string,
     state: "stock" | "discarded" | "none" | "waiting",
     ask?: { title: string; text: string; yes: string; danger?: boolean },
+    was?: "stock" | "discarded",
   ) => {
     if (ask && !(await confirmBox(ask.text, ask))) return;
     startWork(async () => {
-      const result = await settleItem(id, state);
+      const result = await settleItem(id, state, was);
       setError(result?.error ?? null);
+      setNotice(result?.ok && result.ok !== "Saved." ? result.ok : null);
+      setFixing(null);
     });
   };
+  // Putting a settled piece right: what each other choice does to stock.
+  const fixes = (item: BackItem, was: "stock" | "discarded") => {
+    const piece = `${item.quantity} × ${item.label}`;
+    const out =
+      was === "stock"
+        ? ` ${item.quantity === 1 ? "It is" : "They are"} taken out of stock again.`
+        : " Stock does not change.";
+    return [
+      ...(was === "discarded"
+        ? [
+            {
+              state: "stock" as const,
+              label: "Back in stock",
+              title: `Back in stock after all: ${piece}`,
+              text: `It was marked as discarded. Put it into stock instead? ${item.quantity === 1 ? "The piece is" : "The pieces are"} added to stock.`,
+              yes: "Yes, back in stock",
+            },
+          ]
+        : [
+            {
+              state: "discarded" as const,
+              label: "Discarded",
+              title: `Discarded after all: ${piece}`,
+              text: `It was put back into stock. Mark it as discarded instead?${out}`,
+              yes: "Yes, discarded",
+              danger: true,
+            },
+          ]),
+      {
+        state: "waiting" as const,
+        label: "Not received yet",
+        title: `Not received yet: ${piece}`,
+        text: `It was marked as ${was === "stock" ? "back in stock" : "discarded"}. Mark it as not received yet instead?${out}`,
+        yes: "Yes, not received yet",
+      },
+      {
+        state: "none" as const,
+        label: "Not coming back",
+        title: `Not coming back: ${piece}`,
+        text: `It was marked as ${was === "stock" ? "back in stock" : "discarded"}. Mark it as not coming back instead?${out}`,
+        yes: "Yes, not coming back",
+      },
+    ];
+  };
+  const change = (item: BackItem, was: "stock" | "discarded") =>
+    canFix &&
+    (fixing === item.id ? (
+      <span className="flex w-full flex-wrap items-center justify-end gap-1.5" data-fix-choices>
+        <span className="text-xs text-stone-600">Change to:</span>
+        {fixes(item, was).map((fix) => (
+          <button
+            key={fix.state}
+            type="button"
+            disabled={working}
+            onClick={() => settle(item.id, fix.state, fix, was)}
+            className={"btn-secondary btn-sm" + (fix.danger ? " text-rose-700" : "")}
+          >
+            {fix.label}
+          </button>
+        ))}
+        <button
+          type="button"
+          disabled={working}
+          onClick={() => setFixing(null)}
+          className="cursor-pointer px-1 text-xs font-semibold text-stone-600 hover:underline"
+        >
+          Cancel
+        </button>
+      </span>
+    ) : (
+      <button
+        type="button"
+        data-fix-item
+        disabled={working}
+        onClick={() => {
+          setError(null);
+          setNotice(null);
+          setFixing(item.id);
+        }}
+        aria-label={`Change: ${item.quantity} × ${item.label}`}
+        title="Marked wrongly? Change it"
+        className="flex cursor-pointer items-center gap-1 text-xs font-semibold text-brand hover:underline"
+      >
+        <Pencil className="size-3.5" /> Change
+      </button>
+    ));
   const waiting = items.filter((item) => item.state === null).length;
 
   return (
@@ -189,11 +287,13 @@ export function ItemsBack({
                 Back in stock{item.when ? ` · ${item.when}` : ""}
               </span>
             )}
+            {item.state === "stock" && change(item, "stock")}
             {item.state === "discarded" && (
               <span className="rounded-full bg-rose-100 px-2.5 py-1 text-xs font-bold text-rose-700">
                 Discarded{item.when ? ` · ${item.when}` : ""}
               </span>
             )}
+            {item.state === "discarded" && change(item, "discarded")}
             {item.state === "kept" && (
               <span
                 data-kept
@@ -228,7 +328,9 @@ export function ItemsBack({
                       "stock",
                       {
                         title: `Back in stock: ${item.quantity} × ${item.label}`,
-                        text: "Put this back into stock? Only do it when the piece is in your hands: it can't be undone.",
+                        text: canFix
+                          ? "Put this back into stock? Only do it when the piece is in your hands."
+                          : "Put this back into stock? Only do it when the piece is in your hands: only an Owner can change it afterwards.",
                         yes: "Yes, back in stock",
                       },
                     )
@@ -246,7 +348,9 @@ export function ItemsBack({
                       "discarded",
                       {
                         title: `Discard: ${item.quantity} × ${item.label}`,
-                        text: "Mark this item as discarded? It will not be added to stock, and this can't be undone.",
+                        text: canFix
+                          ? "Mark this item as discarded? It will not be added to stock."
+                          : "Mark this item as discarded? It will not be added to stock, and only an Owner can change it afterwards.",
                         yes: "Yes, discard it",
                         danger: true,
                       },
@@ -272,6 +376,11 @@ export function ItemsBack({
       {error && (
         <p role="alert" className="px-4 pb-3 text-sm font-semibold text-rose-700">
           {error}
+        </p>
+      )}
+      {notice && !error && (
+        <p role="status" className="px-4 pb-3 text-sm font-semibold text-amber-800">
+          {notice}
         </p>
       )}
     </section>

@@ -755,6 +755,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
 
           {ownComeBack && (
             <ItemsBack
+              canFix={user.role !== "staff"}
               title="Items coming back"
               subtitle="Mark each piece once it is back in your hands. Stock only changes then."
               items={asBack(items)}
@@ -762,6 +763,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
           )}
           {replaces && oldItems.length > 0 && (
             <ItemsBack
+              canFix={user.role !== "staff"}
               title={`Old items from Order ${orderName(replaces.ref, replaces.number)}`}
               subtitle="The pieces the customer hands back to the driver. Mark each one once it reaches you."
               items={asBack(oldItems)}
@@ -769,6 +771,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
           )}
           {earlierItems.length > 0 && (
             <ItemsBack
+              canFix={user.role !== "staff"}
               title="Items coming back from earlier orders"
               subtitle="Pieces the customer had kept from the orders before, sent back now. Mark each one once it reaches you."
               items={earlierItems.map((item) => ({

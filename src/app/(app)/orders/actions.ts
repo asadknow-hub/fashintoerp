@@ -1715,18 +1715,33 @@ export async function markRefund(orderId: string, sent: boolean): Promise<Action
 
 // What happened to a piece that was on its way back, picked on the order
 // page once it arrived: put back into stock, thrown away, or not coming back
-// after all. "Back into stock" and "thrown away" are final, so a piece can
-// never be counted in twice.
+// after all. "Back into stock" and "thrown away" stay as they are for
+// staff, so a piece can never be counted in twice.
+//
+// An Owner or the System Admin can put a wrong choice right afterwards
+// (`was`: what the piece is marked as on their screen). Stock follows what
+// is true now: a piece that was counted back in and is not in stock after
+// all is taken out again, one that was thrown away by mistake is counted
+// in. If the piece is no longer marked as their screen showed, nothing is
+// changed.
 export async function settleItem(
   itemId: string,
   state: "stock" | "discarded" | "none" | "waiting",
+  was?: "stock" | "discarded",
 ): Promise<ActionState> {
   const user = await requireUser();
   if (!isUuid(itemId)) return { error: "That item was not found." };
   if (!["stock", "discarded", "none", "waiting"].includes(state)) {
     return { error: "Choose what happened to the item." };
   }
-  let settled: { orderId: string; subject: string; piece: string } | null = null;
+  if (was !== undefined && was !== "stock" && was !== "discarded") {
+    return { error: "Choose what happened to the item." };
+  }
+  if (was !== undefined && user.role === "staff") {
+    return { error: "Only an Owner or the System Admin can change a piece that was already settled." };
+  }
+  if (was !== undefined && was === state) return { ok: "Saved." };
+  let settled: { orderId: string; subject: string; piece: string; short: number } | null = null;
 
   try {
     await db.transaction(async (tx) => {
@@ -1767,19 +1782,43 @@ export async function settleItem(
       if (item.backState === "kept") {
         throw new StockError("The customer keeps this item: it is not part of what comes back.");
       }
-      if (item.backState === "stock" || item.backState === "discarded") {
+      if (was !== undefined && item.backState !== was) {
+        // Someone else changed it in the meantime: the screen is brought up to date.
+        throw new StaleError(
+          "This item was changed by someone else in the meantime. Nothing was changed: look at it again.",
+        );
+      }
+      if (was === undefined && (item.backState === "stock" || item.backState === "discarded")) {
         throw new StockError(
           item.backState === "stock"
             ? "This item was already put back into stock."
             : "This item was already marked as discarded.",
         );
       }
+      const reason = order.status === "cancelled" ? "cancelled" : "return";
+      let short = 0;
+      if (was === "stock") {
+        // It was counted back in, and is not in stock after all: taken out
+        // again, under the same heading it came in by, so the two cancel
+        // out. If the piece was sold on in the meantime the stock goes
+        // below zero, which is the truth: an order is owed a piece.
+        const after = await changeStock(tx, {
+          variantId: item.variantId,
+          change: -item.quantity,
+          reason,
+          note: `Order ${orderName(order.ref, order.number)}: not back in stock after all (corrected)`,
+          orderId: order.id,
+          userId: user.id,
+          short: true,
+        });
+        short = piecesShort(item.quantity, after);
+      }
       if (state === "stock") {
         await changeStock(tx, {
           variantId: item.variantId,
           change: item.quantity,
-          reason: order.status === "cancelled" ? "cancelled" : "return",
-          note: `Order ${orderName(order.ref, order.number)}: received back`,
+          reason,
+          note: `Order ${orderName(order.ref, order.number)}: received back${was ? " (corrected)" : ""}`,
           orderId: order.id,
           userId: user.id,
         });
@@ -1799,6 +1838,7 @@ export async function settleItem(
         orderId: order.id,
         subject: `Order ${orderName(order.ref, order.number)}`,
         piece: `${item.quantity} × ${[piece?.size, piece?.color].filter(Boolean).join(" ")}`,
+        short,
       };
     });
   } catch (err) {
@@ -1808,7 +1848,7 @@ export async function settleItem(
     if (err instanceof StockError) return { error: err.message };
     throw err;
   }
-  const done = settled as { orderId: string; subject: string; piece: string } | null;
+  const done = settled as { orderId: string; subject: string; piece: string; short: number } | null;
   if (done) {
     await audit(user, {
       area: "orders",
@@ -1822,12 +1862,18 @@ export async function settleItem(
             ? " received and discarded"
             : state === "none"
               ? " marked as not coming back"
-              : " marked as awaited again"),
+              : " marked as awaited again") +
+        (was ? ` (corrected: it was marked as ${was === "stock" ? "back in stock" : "discarded"})` : ""),
       orderId: done.orderId,
     });
   }
   pagesChanged();
-  return { ok: "Saved." };
+  return {
+    ok:
+      done && done.short > 0
+        ? `Saved. That size is now ${done.short} ${done.short === 1 ? "piece" : "pieces"} short: it was sold on while it counted as in stock.`
+        : "Saved.",
+  };
 }
 
 // "Correct journey" on the order page, for the System Admin only: when an
