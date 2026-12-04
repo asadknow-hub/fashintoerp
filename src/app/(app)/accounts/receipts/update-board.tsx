@@ -10,8 +10,9 @@ export type BoardColumn = {
   // How many orders are at this step in all (the list may show fewer).
   count: number;
   orders: OrderCard[];
-  // For the delivered column: how many of its orders no accepted statement
-  // has paid for yet, and which of the listed ones they are.
+  // For the dispatched column: how many of its orders were marked delivered
+  // but are on no accepted statement yet, and which of the listed ones they
+  // are.
   waiting?: { count: number; ids: string[] };
 };
 
@@ -43,8 +44,9 @@ const looks = {
 } as const;
 
 // The orders the delivery companies have in hand, by the step they are at,
-// and every order delivered so far (those no statement has paid for yet are
-// marked and come first).
+// and the orders delivered, as the statements say. An order that was marked
+// delivered but is on no accepted statement yet stays under Dispatched here
+// (marked, and first) until a statement covers it.
 // A row opens the same "what has been done" pop-up as on the orders list,
 // so an order is moved on from here.
 export function UpdateBoard({
@@ -77,19 +79,17 @@ export function UpdateBoard({
                 {column.count}
               </span>
             </header>
-            {column.waiting && column.count > 0 && (
+            {column.waiting && column.waiting.count > 0 && (
               <p
                 data-board-waiting
-                className={
-                  "border-b px-3 py-1.5 text-xs font-semibold " +
-                  (column.waiting.count > 0
-                    ? "border-amber-200 bg-amber-50 text-amber-900"
-                    : "border-stone-100 text-stone-600")
-                }
+                className="border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900"
               >
-                {column.waiting.count > 0
-                  ? `${column.waiting.count} not on a statement yet · ${column.count - column.waiting.count} settled`
-                  : "All of them are on a statement"}
+                {column.waiting.count} marked delivered, not on a statement yet
+              </p>
+            )}
+            {column.key === "delivered" && column.count > 0 && (
+              <p data-board-settled className="border-b border-stone-100 px-3 py-1.5 text-xs font-semibold text-stone-600">
+                As per the statements
               </p>
             )}
             {column.orders.length === 0 ? (
@@ -115,7 +115,7 @@ export function UpdateBoard({
                         </span>
                         {column.waiting?.ids.includes(order.id) && (
                           <span data-board-unsettled className="block text-[11px] font-semibold text-amber-700">
-                            Not on a statement yet
+                            Marked delivered · not on a statement yet
                           </span>
                         )}
                       </span>

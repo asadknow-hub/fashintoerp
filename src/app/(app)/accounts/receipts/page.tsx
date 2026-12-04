@@ -156,7 +156,7 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
     sql`abs(${expected} - ${settled}) >= 0.005`,
   );
 
-  const [receipts, owed, [figures], onTheWay, deliveredRows, notBack] = await Promise.all([
+  const [receipts, owed, [figures], onTheWay, deliveredRows, unsettledRows, notBack] = await Promise.all([
     db
       .select({
         id: deliveryReceipts.id,
@@ -226,15 +226,25 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
       .leftJoin(deliveryCompanies, eq(deliveryCompanies.id, orders.deliveryCompanyId))
       .where(inArray(orders.status, ["confirmed", "packed", "shipped"]))
       .orderBy(asc(orders.createdAt)),
-    // Every delivered order, whether a statement has covered it or not: the
-    // ones still waiting for a statement first, then the latest delivered.
+    // Delivered, as the statements say: the delivered orders an accepted
+    // statement has covered, the latest first.
     db
-      .select({ ...boardOrder, waiting: sql<boolean>`coalesce(${unpaidDelivered}, false)` })
+      .select(boardOrder)
       .from(orders)
       .innerJoin(customers, eq(customers.id, orders.customerId))
       .leftJoin(deliveryCompanies, eq(deliveryCompanies.id, orders.deliveryCompanyId))
-      .where(eq(orders.status, "delivered"))
-      .orderBy(desc(sql`coalesce(${unpaidDelivered}, false)`), sql`${orders.deliveredAt} desc nulls last`)
+      .where(and(eq(orders.status, "delivered"), sql`not coalesce(${unpaidDelivered}, false)`))
+      .orderBy(sql`${orders.deliveredAt} desc nulls last`)
+      .limit(BOARD_LIMIT),
+    // Marked delivered here, but no statement says so yet: on this board
+    // they stay with the dispatched ones until a statement covers them.
+    db
+      .select(boardOrder)
+      .from(orders)
+      .innerJoin(customers, eq(customers.id, orders.customerId))
+      .leftJoin(deliveryCompanies, eq(deliveryCompanies.id, orders.deliveryCompanyId))
+      .where(unpaidDelivered)
+      .orderBy(sql`${orders.deliveredAt} asc nulls last`)
       .limit(BOARD_LIMIT),
     // Parcels sent back long ago that have still not arrived.
     parcelsNotBack(),
@@ -265,21 +275,23 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
     deliveredAt: when(row.deliveredAt),
     deliveryCharge: row.deliveryCharge === null ? null : Number(row.deliveryCharge),
   });
+  // Delivered orders an accepted statement has covered.
+  const settledCount = figures.deliveredAll - figures.delivered;
   const inPortal = onTheWay.filter((row) => row.status !== "shipped");
   const dispatched = onTheWay.filter((row) => row.status === "shipped");
   const columns: BoardColumn[] = [
     { key: "portal", count: inPortal.length, orders: inPortal.slice(0, BOARD_LIMIT).map(card) },
-    { key: "dispatched", count: dispatched.length, orders: dispatched.slice(0, BOARD_LIMIT).map(card) },
     {
-      key: "delivered",
-      count: figures.deliveredAll,
-      orders: deliveredRows.map(card),
-      waiting: { count: figures.delivered, ids: deliveredRows.filter((row) => row.waiting).map((row) => row.id) },
+      key: "dispatched",
+      count: dispatched.length + figures.delivered,
+      orders: [...unsettledRows, ...dispatched].slice(0, BOARD_LIMIT).map(card),
+      waiting: { count: figures.delivered, ids: unsettledRows.map((row) => row.id) },
     },
+    { key: "delivered", count: settledCount, orders: deliveredRows.map(card) },
   ];
   // The companies the pop-up can choose from: those in use, and whichever
   // one an order on the board went with.
-  const used = new Set([...onTheWay, ...deliveredRows].map((row) => row.companyId));
+  const used = new Set([...onTheWay, ...deliveredRows, ...unsettledRows].map((row) => row.companyId));
   const boardCompanies = companies
     .filter((company) => company.active || used.has(company.id))
     .map((company) => ({
@@ -308,14 +320,14 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
     {
       key: "awaiting",
       label: "Awaiting Update",
-      value: String(onTheWay.length),
+      value: String(onTheWay.length + figures.delivered),
       icon: RefreshCw,
       tone: "bg-amber-50 text-amber-600",
     },
     {
       key: "delivered",
       label: "Delivered Orders",
-      value: String(figures.deliveredAll),
+      value: String(settledCount),
       icon: CircleCheck,
       tone: "bg-emerald-50 text-emerald-600",
     },
