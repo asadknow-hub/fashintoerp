@@ -11,6 +11,9 @@ database. Run them before every change goes live.
   performance. It runs after `e2e.js`, on the data that leaves behind
   (about 90 checks). Run a second time on the same data, two of its checks
   fail; that is expected.
+- `report-checks.js` — every tab of the Reports page, set against figures
+  counted straight from the database. Both suites call it, each on the data
+  it has at that point.
 - `sample-statement.pdf` — a made-up delivery company statement, laid out
   like a real one. Every name, phone number and bank detail in it is
   invented (`make-sample-statement.py` shows how it was built). Never put a

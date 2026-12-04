@@ -1,0 +1,198 @@
+import { and, eq, isNull, or, sql } from "drizzle-orm";
+import { Coins, PackageCheck, Shirt, Undo2 } from "lucide-react";
+import { Block } from "@/components/ui";
+import { db } from "@/db";
+import { orders } from "@/db/schema";
+import { formatMoney } from "@/lib/format";
+import { customerRefund, periodMoney, within } from "@/lib/order-amount";
+import { pieceExchanged, pieceRefused, pieceReturned, pieceSent } from "@/lib/report-pieces";
+import type { ReportRange } from "@/lib/report-range";
+import { few, How, pct, ShareRow, SumLine, Tile, Tiles } from "./report-ui";
+import { SortTable } from "./sort-table";
+
+// Everything that came back, or never got there: returns, parcels refused
+// at the door, cancellations, exchanges. What happened in the period, what
+// it cost, what became of the pieces, and which products come back most.
+export async function ReturnsTab({ range, currency }: { range: ReportRange; currency: string }) {
+  const { since, until } = range;
+  const money = periodMoney(since, until);
+  const left = sql`${orders.dispatchedAt} is not null`;
+  const madeIn = within(sql`${orders.createdAt}`, since, until);
+  const takenIn = within(sql`o.created_at`, since, until);
+
+  const [[events], [pieces], [awaited], [unsent], products] = await Promise.all([
+    db
+      .select({
+        delivered: sql<number>`(count(*) filter (where ${money.delivered}))::int`,
+        returnedAll: sql<number>`(count(*) filter (where ${money.returned} and ${orders.returnAmount} is null))::int`,
+        returnedPart: sql<number>`(count(*) filter (where ${money.returned} and ${orders.returnAmount} is not null))::int`,
+        refunds: sql<string>`coalesce(sum(${customerRefund}) filter (where ${money.returned}), 0)`,
+        covered: sql<string>`coalesce(sum(${orders.returnFee}) filter (where ${money.returned}), 0)`,
+        returnCharges: sql<string>`coalesce(sum(${orders.returnCharge}) filter (where ${money.returned}), 0)`,
+        // The first trip of an order that came back was paid for too.
+        firstTrips: sql<string>`coalesce(sum(${orders.deliveryCharge}) filter (where ${money.returned} and ${orders.returnAmount} is null), 0)`,
+        refused: sql<number>`(count(*) filter (where ${money.cancelled} and ${left}))::int`,
+        opened: sql<number>`(count(*) filter (where ${money.cancelled} and ${left} and coalesce(${orders.cancelFee}, 0) > 0))::int`,
+        fees: sql<string>`coalesce(sum(${orders.cancelFee}) filter (where ${money.cancelled}), 0)`,
+        cancelledEarly: sql<number>`(count(*) filter (where ${money.cancelled} and not (${left})))::int`,
+        exchanges: sql<number>`(count(*) filter (where ${orders.exchangeOfId} is not null and ${orders.status} <> 'cancelled' and ${madeIn}))::int`,
+      })
+      .from(orders)
+      .where(or(money.touched, madeIn)),
+    // Pieces received back in the period: put into stock, or thrown away.
+    db.execute<{ stocked: number; stocked_cost: string; discarded: number; discarded_cost: string }>(sql`
+      select
+        coalesce(sum(i.quantity) filter (where i.back_state = 'stock'), 0)::int as stocked,
+        coalesce(sum(i.quantity * i.unit_cost) filter (where i.back_state = 'stock'), 0) as stocked_cost,
+        coalesce(sum(i.quantity) filter (where i.back_state = 'discarded'), 0)::int as discarded,
+        coalesce(sum(i.quantity * i.unit_cost) filter (where i.back_state = 'discarded'), 0) as discarded_cost
+      from order_items i
+      where i.back_state in ('stock', 'discarded') and ${within(sql`i.back_at`, since, until)}`),
+    // Pieces on their way back right now, whatever the period.
+    db.execute<{ units: number; cost: string; orders: number }>(sql`
+      select coalesce(sum(i.quantity), 0)::int as units,
+        coalesce(sum(i.quantity * i.unit_cost), 0) as cost,
+        count(distinct coalesce(i.back_for, o.id))::int as orders
+      from order_items i
+      join orders o on o.id = i.order_id
+      where i.back_state is null
+        and (i.back_for is not null or o.status = 'returned' or ${pieceRefused})`),
+    db
+      .select({
+        orders: sql<number>`count(*)::int`,
+        money: sql<string>`coalesce(sum(${customerRefund}), 0)`,
+      })
+      .from(orders)
+      .where(and(eq(orders.status, "returned"), isNull(orders.refundSentAt), sql`${customerRefund} > 0`)),
+    // Which products come back, of the orders taken in the period.
+    db.execute<{ id: string; name: string; sent: number; refused: number; returned: number; exchanged: number }>(sql`
+      select p.id, p.name,
+        coalesce(sum(i.quantity) filter (where ${pieceSent}), 0)::int as sent,
+        coalesce(sum(i.quantity) filter (where ${pieceRefused}), 0)::int as refused,
+        coalesce(sum(i.quantity) filter (where ${pieceReturned}), 0)::int as returned,
+        coalesce(sum(i.quantity) filter (where ${pieceExchanged}), 0)::int as exchanged
+      from order_items i
+      join orders o on o.id = i.order_id
+      join variants v on v.id = i.variant_id
+      join products p on p.id = v.product_id
+      where ${takenIn}
+      group by p.id, p.name
+      having coalesce(sum(i.quantity) filter (where ${pieceSent}), 0) > 0`),
+  ]);
+
+  const show = (value: number | string) => formatMoney(value, currency);
+  const returned = events.returnedAll + events.returnedPart;
+  const cameBack = returned + events.refused;
+  // What all of it cost: the trips paid for nothing, less what customers
+  // covered, plus the goods that had to be thrown away.
+  const cost =
+    Number(events.returnCharges) -
+    Number(events.covered) +
+    Number(events.firstTrips) +
+    Number(events.fees) +
+    Number(pieces.discarded_cost);
+  const happened = cameBack + events.cancelledEarly + events.exchanges;
+
+  return (
+    <div className="space-y-3" data-report-returns>
+      <Tiles name="returns">
+        <Tile name="returned" label="Returned orders" value={String(returned)} note={`${events.returnedAll} whole, ${events.returnedPart} in part · ${pct(returned, events.delivered)} of ${events.delivered} delivered`} tone={returned > 0 ? "rose" : "plain"} href="/orders?status=returned" />
+        <Tile name="refused" label="Refused at the door" value={String(events.refused)} note={`${events.opened} after opening the parcel`} tone={events.refused > 0 ? "rose" : "plain"} href="/orders?status=cancelled" />
+        <Tile name="cancelled" label="Cancelled before it left" value={String(events.cancelledEarly)} note="no delivery was paid for" href="/orders?status=cancelled" />
+        <Tile name="exchanges" label="Exchanges" value={String(events.exchanges)} note="replacement orders made" />
+        <Tile name="refunds" label="Refunds to customers" value={show(events.refunds)} note={`${show(unsent.money)} still to send (${few(unsent.orders, "return", "returns")}, all time)`} tone="amber" href="/orders?status=returned" />
+        <Tile name="cost" label="What it cost you" value={show(cost)} note="trips paid for nothing, and goods thrown away" tone={cost > 0 ? "rose" : "plain"} />
+      </Tiles>
+
+      <div className="grid items-start gap-3 lg:grid-cols-2">
+        <Block title="What happened" subtitle={range.label} icon={<Undo2 />}>
+          {happened === 0 ? (
+            <p className="text-sm text-stone-500" data-returns-none>
+              Nothing came back and nothing was cancelled in this time.
+            </p>
+          ) : (
+            <ul className="space-y-2" data-back-kinds>
+              <ShareRow name="returned" label="Returned" note="everything came back" count={events.returnedAll} of={happened} tone="bg-rose-500" />
+              <ShareRow name="returned-part" label="Returned in part" note="some pieces came back" count={events.returnedPart} of={happened} tone="bg-orange-400" />
+              <ShareRow name="refused" label="Refused at the door" note="sent out, not accepted" count={events.refused} of={happened} tone="bg-rose-500" />
+              <ShareRow name="cancelled" label="Cancelled before it left" count={events.cancelledEarly} of={happened} tone="bg-stone-400" />
+              <ShareRow name="exchanges" label="Exchanged" note="swapped for something else" count={events.exchanges} of={happened} tone="bg-violet-500" />
+            </ul>
+          )}
+          <How>
+            Counted on the day it happened: a return on the day it was made, a cancellation on the
+            day it was cancelled, an exchange on the day its order was taken.
+          </How>
+        </Block>
+
+        <Block title="What it cost" subtitle={range.label} icon={<Coins />}>
+          <dl className="space-y-0.5" data-back-cost>
+            <SumLine name="return-charges" label="Delivery companies' charges for returns" value={show(events.returnCharges)} />
+            <SumLine name="covered" label="Covered by the customers" sign="−" value={show(events.covered)} />
+            <SumLine name="first-trips" label="First delivery of orders that came back whole" sign="+" value={show(events.firstTrips)} />
+            <SumLine name="fees" label="Charges for refused parcels" sign="+" value={show(events.fees)} />
+            <SumLine name="discarded" label="Goods thrown away" sub={few(pieces.discarded, "piece", "pieces") + ", at what they cost you"} sign="+" value={show(pieces.discarded_cost)} />
+            <SumLine name="total" label="Cost of what came back" strong={cost > 0 ? "bad" : "good"} value={show(cost)} />
+          </dl>
+          <How>
+            Refunds are not a cost in themselves: they give back money that came in. They are taken
+            off Income on the Overview.
+          </How>
+        </Block>
+      </div>
+
+      <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]">
+        <Block title="The pieces that came back" icon={<PackageCheck />}>
+          <dl className="space-y-2 text-sm" data-back-pieces>
+            {[
+              ["stocked", "Put back into stock", few(pieces.stocked, "piece", "pieces"), show(pieces.stocked_cost) + " at cost · " + range.label],
+              ["discarded", "Thrown away", few(pieces.discarded, "piece", "pieces"), show(pieces.discarded_cost) + " at cost · " + range.label],
+              ["awaited", "Still on their way back", few(awaited.units, "piece", "pieces"), `${show(awaited.cost)} at cost · ${few(awaited.orders, "order", "orders")} · right now`],
+            ].map(([key, label, value, note]) => (
+              <div key={key} data-back-piece={key} className="rounded-lg bg-brand-50 px-3 py-2">
+                <dt className="text-xs font-semibold text-stone-600">{label}</dt>
+                <dd className="text-lg leading-tight font-extrabold tabular-nums">{value}</dd>
+                <dd className="text-[11px] text-stone-500">{note}</dd>
+              </div>
+            ))}
+          </dl>
+        </Block>
+
+        <Block title="Products that come back" subtitle={`Of the pieces sent on orders taken · ${range.label}`} icon={<Shirt />} flush>
+          <div className="px-4 pb-4">
+            <SortTable
+              name="back-products"
+              by={5}
+              empty="Nothing was sent out on orders taken in this time."
+              columns={[
+                { label: "Product" },
+                { label: "Sent", align: "center", hint: "Pieces that left on orders taken in this time" },
+                { label: "Refused", align: "center", hint: "Not accepted at the door" },
+                { label: "Returned", align: "center", hint: "Came back after delivery" },
+                { label: "Exchanged", align: "center", hint: "Swapped for something else" },
+                { label: "Came back", align: "center" },
+                { label: "Back %", align: "center", hint: "Came back, of what was sent" },
+              ]}
+              rows={products.map((row) => {
+                const back = row.refused + row.returned + row.exchanged;
+                return {
+                  key: row.id,
+                  href: `/inventory/${row.id}`,
+                  cells: [
+                    { text: row.name, sort: row.name },
+                    { text: String(row.sent), sort: row.sent },
+                    { text: String(row.refused), sort: row.refused, tone: row.refused ? undefined : ("soft" as const) },
+                    { text: String(row.returned), sort: row.returned, tone: row.returned ? undefined : ("soft" as const) },
+                    { text: String(row.exchanged), sort: row.exchanged, tone: row.exchanged ? undefined : ("soft" as const) },
+                    { text: String(back), sort: back, tone: back > 0 ? ("bad" as const) : ("soft" as const) },
+                    { text: pct(back, row.sent), sort: row.sent > 0 ? back / row.sent : -1 },
+                  ],
+                };
+              })}
+            />
+          </div>
+        </Block>
+      </div>
+    </div>
+  );
+}

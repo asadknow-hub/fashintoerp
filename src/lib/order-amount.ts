@@ -94,7 +94,7 @@ export const itemShares = sql`
   ),
   line as (
     select
-      i.order_id, i.variant_id, i.quantity, o.status, o.exchange_of_id,
+      i.order_id, i.variant_id, i.quantity, i.unit_cost, o.status, o.exchange_of_id,
       s.root, s.created_at, s.amount,
       (i.quantity * i.unit_price - i.discount) as value,
       s.stands and (
@@ -115,7 +115,7 @@ export const itemShares = sql`
     join sale s on s.root = m.root
   )
   select
-    order_id, variant_id, quantity, status, created_at, exchange_of_id, counts,
+    order_id, variant_id, quantity, unit_cost, root, status, created_at, exchange_of_id, counts,
     case when not counts then 0
       when sum(value) filter (where counts) over w > 0
         then amount * value / sum(value) filter (where counts) over w
@@ -212,7 +212,7 @@ export const dayWithin = (day: SQL, range: { from: SQL | null; to: SQL | null },
     and ${range.to === null ? sql`true` : sql`${day} < (${range.to} at time zone ${timezone})::date`}
   )`;
 
-const within = (at: SQL, since: SQL | null, until: SQL | null = null) =>
+export const within = (at: SQL, since: SQL | null, until: SQL | null = null) =>
   sql`(
     ${since === null ? sql`true` : sql`${at} >= ${since}`}
     and ${until === null ? sql`true` : sql`${at} < ${until}`}

@@ -2190,7 +2190,7 @@ const waMessage = (id, text) => ({
   check("staff role: Staff page is blocked", page.url() === BASE + "/");
   const staffMenu = (await page.locator("[data-sidebar] nav").innerText()).replace(/\s+/g, " ");
   check("staff role: no Reports, Accounts, Add Product, Staff or Activity Log in the menu", !/Reports|Accounts|P&L|Add Product|Activity Log/.test(staffMenu) && staffMenu.includes("Orders") && staffMenu.includes("Products") && staffMenu.includes("Customers"), staffMenu);
-  for (const closed of ["/reports", "/accounts", "/accounts/pnl", "/accounts/marketing", "/purchases", "/inventory/new"]) {
+  for (const closed of ["/reports", "/reports?tab=products", "/reports?tab=people&period=all", "/accounts", "/accounts/pnl", "/accounts/marketing", "/purchases", "/inventory/new"]) {
     await page.goto(BASE + closed);
     await page.waitForURL(BASE + "/");
   }
@@ -2853,6 +2853,9 @@ const waMessage = (id, text) => ({
     check("reports: over all time the same order still adds up as before", (await flat(money.locator("[data-report-cards]:visible"))).includes("Income AED -54.00 1 delivered"));
     ask("update orders set delivered_at = now() where tracking_number = 'FO779'");
   }
+  // Every tab of the report, against the database (with returns, an exchange
+  // returned in the end and a refused parcel in the numbers).
+  await require("./report-checks.js")({ page: money, BASE, check, sql: sqlOne, label: "report tabs" });
   check("FO number: the database itself refuses a repeat", sqlOne("select count(*) from pg_indexes where indexname = 'orders_ref_unique'") === "1");
 
   // staff can correct every detail of an order; only deleting it is not theirs

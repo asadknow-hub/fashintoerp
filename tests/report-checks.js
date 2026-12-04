@@ -1,0 +1,220 @@
+// The report tabs, checked against figures counted straight from the
+// database. Both suites call this, each on the data it has at that point,
+// so the same sums are tried on plain orders and on returns, exchanges and
+// part returns.
+//
+//   page   a signed-in Owner or Admin
+//   sql    runs a query, gives back the first value as text
+//   label  goes in front of each check's name
+module.exports = async function reportChecks({ page, BASE, check, sql, label }) {
+  const main = page.locator("main:visible");
+  const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ").trim();
+  // The first number in a text: "AED 1,234.50" -> 1234.5, "− AED 3.00" -> -3.
+  const num = (text) => {
+    const found = text.match(/[\d,]+(\.\d+)?/);
+    if (!found) return NaN;
+    const value = Number(found[0].replace(/,/g, ""));
+    return /[−-]\s*(AED\s*)?[\d]/.test(text.slice(0, found.index + 1)) ? -value : value;
+  };
+  const near = (a, b) => Math.abs(a - b) < 0.006;
+  const n = (query) => Number(sql(query));
+  const open = async (query, mark) => {
+    await page.goto(BASE + "/reports" + query);
+    await main.locator(mark).waitFor();
+  };
+  const tile = async (group, name) => num(await main.locator(`[data-tiles="${group}"] [data-tile="${name}"] span`).nth(1).innerText());
+  const share = async (box, name) => Number((await main.locator(`${box} [data-share="${name}"] b`).innerText()).trim());
+  const sumLine = async (name) => num(await main.locator(`[data-sum="${name}"] dd`).innerText());
+  const foot = async (table) => (await main.locator(`[data-report-table="${table}"] tfoot td, [data-report-table="${table}"] tfoot th`).allInnerTexts()).map((text) => text.trim());
+  const say = (name, ok, detail) => check(`${label}: ${name}`, ok, ok ? "" : String(detail));
+
+  /* ---------- the tabs and the period ---------- */
+  await open("?period=all", "[data-bridge]");
+  const tabs = (await main.locator("[data-report-tabs] a").allInnerTexts()).map((text) => text.trim());
+  say("the report has its seven tabs", tabs.join(",") === "Overview,Orders,Products,Returns,Delivery,People,Stock", tabs.join(","));
+  const cards = await flat(main.locator("[data-report-cards]"));
+  const card = (name) => num((cards.match(new RegExp(name + " (.*?AED )?-?[\\d,.]+")) || [""])[0].replace(name, ""));
+  const overview = {
+    sales: card("Sales"),
+    income: card("Income"),
+    profit: card("Profit"),
+    units: card("Units Sold"),
+    stock: card("Stock on hand"),
+    saleOrders: Number((cards.match(/Sales AED -?[\d,.]+ (\d+) order/) || [0, NaN])[1]),
+  };
+  // From sales to profit: every line adds up to the next.
+  const bridge = {};
+  for (const name of ["sales", "charges", "refunds", "income", "goods", "gross", "marketing", "salaries", "expenses", "net"]) bridge[name] = await sumLine(name);
+  bridge.otherIn = (await main.locator('[data-sum="other-in"]').count()) ? await sumLine("other-in") : 0;
+  say("overview: sales less charges and refunds is the income", near(bridge.sales + bridge.charges + bridge.refunds, bridge.income) && near(bridge.income, overview.income), JSON.stringify(bridge) + cards);
+  say("overview: income less the cost of the goods is the profit on the goods", near(bridge.income + bridge.goods, bridge.gross) && near(bridge.gross, overview.profit), JSON.stringify(bridge) + cards);
+  say("overview: profit less marketing, salaries and expenses is the net", near(bridge.gross + bridge.marketing + bridge.salaries + bridge.expenses + bridge.otherIn, bridge.net), JSON.stringify(bridge));
+  const delivered = n("select coalesce(sum(case when payment = 'cod' or exchange_of_id is not null then cod_amount else total end), 0) from orders where delivered_at is not null and status in ('delivered', 'returned')");
+  say("overview: what delivered orders brought in is what the database holds", near(bridge.sales, delivered), `${bridge.sales} / ${delivered}`);
+  // (Marketing follows the history of what was typed in, day by day, as the P&L page does.)
+  const spent = n("select coalesce(sum(after - before), 0) from marketing_spend_log");
+  say("overview: marketing is everything spent on it", near(-bridge.marketing, spent), `${bridge.marketing} / ${spent}`);
+
+  // A tab keeps the period, a period keeps the tab.
+  await main.locator('[data-report-tabs] a:has-text("Products")').click();
+  await main.locator("[data-report-products]").waitFor();
+  say("a tab keeps the period that was chosen", /period=all/.test(page.url()) && /tab=products/.test(page.url()), page.url());
+  await main.locator('[data-report-period] a:has-text("Last 7 days")').click();
+  await page.waitForURL("**/reports?*period=7*");
+  await main.locator("[data-report-products]").waitFor();
+  say("a period keeps the tab that was open", /tab=products/.test(page.url()) && (await main.locator('[data-report-tabs] a[aria-current="page"]').innerText()).trim() === "Products", page.url());
+
+  /* ---------- Orders ---------- */
+  await open("?period=all&tab=orders", "[data-report-orders]");
+  const received = await tile("orders", "received");
+  const taken = n("select count(*) from orders where exchange_of_id is null");
+  say("orders: orders taken is every order that is not an exchange", received === taken, `${received} / ${taken}`);
+  const stands = {
+    new: "status = 'new'",
+    portal: "status in ('confirmed', 'packed')",
+    shipped: "status = 'shipped'",
+    delivered: "status = 'delivered'",
+    "returned-part": "status = 'returned' and return_amount is not null",
+    returned: "status = 'returned' and return_amount is null",
+    refused: "status = 'cancelled' and dispatched_at is not null",
+    cancelled: "status = 'cancelled' and dispatched_at is null",
+  };
+  let funnel = 0;
+  const wrong = [];
+  for (const [name, where] of Object.entries(stands)) {
+    const shown = await share("[data-funnel]", name);
+    const real = n(`select count(*) from orders where exchange_of_id is null and ${where}`);
+    funnel += shown;
+    if (shown !== real) wrong.push(`${name}: ${shown} / ${real}`);
+  }
+  say("orders: each step of what became of them is right", wrong.length === 0, wrong.join(", "));
+  say("orders: the steps add up to the orders taken", funnel === received, `${funnel} / ${received}`);
+  const swaps = n("select count(*) from orders where exchange_of_id is not null");
+  say("orders: exchanges are counted apart", (await tile("orders", "exchanges")) === swaps, swaps);
+  say("orders: sales that stand match the overview", near(await tile("orders", "sales"), overview.sales), `${await tile("orders", "sales")} / ${overview.sales}`);
+  const cityFoot = await foot("cities");
+  const cityRows = (await main.locator('[data-report-table="cities"] tbody tr [data-label="Orders"]').allInnerTexts()).reduce((sum, text) => sum + Number(text.trim()), 0);
+  say("orders: the cities add up to the orders taken", cityRows === received, `${cityRows} / ${received} ${cityFoot.join("|")}`);
+  const days = (await main.locator("[data-weekdays] [data-share] b").allInnerTexts()).reduce((sum, text) => sum + Number(text.trim()), 0);
+  say("orders: the days of the week add up to the orders taken", days === received, `${days} / ${received}`);
+
+  /* ---------- Products ---------- */
+  await open("?period=all&tab=products", "[data-report-products]");
+  const sold = await tile("products", "units");
+  const brought = await tile("products", "revenue");
+  say("products: pieces sold and what they brought in match the overview", sold === overview.units && near(brought, overview.sales), `${sold} / ${overview.units}, ${brought} / ${overview.sales}`);
+  const cost = await tile("products", "cost");
+  const gain = await tile("products", "profit");
+  say("products: profit is what they brought in less what they cost", near(brought - cost, gain), `${brought} - ${cost} / ${gain}`);
+  const rows = main.locator('[data-report-table="products"] tbody tr[data-row]');
+  const column = async (name) => (await rows.locator(`[data-label="${name}"]`).allInnerTexts()).map((text) => num(text) || 0);
+  const soldRows = (await column("Sold")).reduce((sum, value) => sum + value, 0);
+  const inStock = (await column("In stock")).reduce((sum, value) => sum + value, 0);
+  say("products: the rows add up to the tile", soldRows === sold, `${soldRows} / ${sold}`);
+  const shelf = n("select coalesce(sum(greatest(v.stock, 0)), 0) from variants v join products p on p.id = v.product_id where p.archived = false");
+  say("products: stock in the table is the stock on the shelf", inStock === shelf, `${inStock} / ${shelf}`);
+  const sizes = (await main.locator("[data-by-size] [data-share] b").allInnerTexts()).reduce((sum, text) => sum + Number(text.trim()), 0);
+  say("products: the sizes add up to the pieces sold", (await main.locator("[data-by-size] [data-share]").count()) === 0 ? sold === 0 : sizes === sold, `${sizes} / ${sold}`);
+  const sent = await tile("products", "sent");
+  const sentReal = n("select coalesce(sum(i.quantity), 0) from order_items i join orders o on o.id = i.order_id where o.dispatched_at is not null");
+  say("products: pieces sent out is every piece on an order that left", sent === sentReal, `${sent} / ${sentReal}`);
+  // Sorting: a click on a heading turns the rows around.
+  if ((await rows.count()) > 1) {
+    const names = () => rows.locator("[data-main]").allInnerTexts();
+    await main.locator('[data-report-table="products"] [data-sort-by="0"]').click();
+    const up = (await names()).map((text) => text.trim());
+    await main.locator('[data-report-table="products"] [data-sort-by="0"]').click();
+    const down = (await names()).map((text) => text.trim());
+    say("products: a click on a heading sorts the table, a second click turns it round", up.join("|") === [...up].sort((a, b) => a.localeCompare(b)).join("|") && down.join("|") === [...up].reverse().join("|"), up.join("|") + " / " + down.join("|"));
+  }
+
+  /* ---------- Returns ---------- */
+  await open("?period=all&tab=returns", "[data-report-returns]");
+  const back = {
+    returned: n("select count(*) from orders where status = 'returned'"),
+    refused: n("select count(*) from orders where status = 'cancelled' and dispatched_at is not null"),
+    cancelled: n("select count(*) from orders where status = 'cancelled' and dispatched_at is null"),
+    exchanges: n("select count(*) from orders where exchange_of_id is not null and status <> 'cancelled'"),
+  };
+  const backShown = { returned: await tile("returns", "returned"), refused: await tile("returns", "refused"), cancelled: await tile("returns", "cancelled"), exchanges: await tile("returns", "exchanges") };
+  say("returns: returned, refused, cancelled and exchanged are counted right", JSON.stringify(back) === JSON.stringify(backShown), JSON.stringify(backShown) + " / " + JSON.stringify(back));
+  say("returns: refunds are the refunds of the overview", near(await tile("returns", "refunds"), -bridge.refunds), `${await tile("returns", "refunds")} / ${bridge.refunds}`);
+  if (await main.locator("[data-back-cost]").count()) {
+    const parts = {};
+    for (const name of ["return-charges", "covered", "first-trips", "fees", "discarded", "total"]) parts[name] = await sumLine(name);
+    say("returns: what it cost adds up", near(parts["return-charges"] + parts.covered + parts["first-trips"] + parts.fees + parts.discarded, parts.total) && near(parts.total, await tile("returns", "cost")), JSON.stringify(parts));
+    const charges = n("select coalesce(sum(return_charge), 0) from orders where status = 'returned'");
+    const fees = n("select coalesce(sum(cancel_fee), 0) from orders where status = 'cancelled'");
+    say("returns: return charges and refused-parcel charges are what the database holds", near(parts["return-charges"], charges) && near(parts.fees, fees), `${parts["return-charges"]} / ${charges}, ${parts.fees} / ${fees}`);
+  }
+
+  /* ---------- Delivery ---------- */
+  await open("?period=all&tab=delivery", "[data-report-delivery]");
+  const handed = n("select count(*) from orders where dispatched_at is not null");
+  say("delivery: parcels handed over is every order that left", (await tile("delivery", "handed")) === handed, `${await tile("delivery", "handed")} / ${handed}`);
+  const out = n("select count(*) from orders where dispatched_at is not null and status = 'shipped'");
+  say("delivery: still on the way is every parcel dispatched and not finished", (await tile("delivery", "out")) === out, out);
+  const collected = n("select coalesce(sum(cod_amount), 0) from orders where delivered_at is not null and status in ('delivered', 'returned')");
+  const companyRows = main.locator('[data-report-table="companies"] tbody tr[data-row]');
+  const collectedShown = (await companyRows.locator('[data-label="Collected"]').allInnerTexts()).reduce((sum, text) => sum + num(text), 0);
+  say("delivery: what the companies collected is the COD of what they delivered", near(collectedShown, collected), `${collectedShown} / ${collected}`);
+  const keptShown = (await companyRows.locator('[data-label="They kept"]').allInnerTexts()).reduce((sum, text) => sum + Math.abs(num(text)), 0);
+  say("delivery: what they kept is the charges of the overview", near(keptShown, -bridge.charges), `${keptShown} / ${bridge.charges}`);
+  say("delivery: a company with nothing to show is left out", (await companyRows.evaluateAll((list) => list.filter((row) => [...row.querySelectorAll("td")].slice(1).every((cell) => /^(0|—|AED 0\.00)?$/.test(cell.innerText.trim()))).length)) === 0);
+
+  /* ---------- People ---------- */
+  await open("?period=all&tab=people", "[data-report-people]");
+  const buyers = n("select count(distinct customer_id) from orders where exchange_of_id is null");
+  const twice = n("select count(*) from (select customer_id from orders where exchange_of_id is null group by 1 having count(*) > 1) t");
+  say("people: customers who ordered, and those who ordered more than once", (await tile("people", "buyers")) === buyers && (await tile("people", "twice")) === twice && (await tile("people", "ever")) === buyers, `${await tile("people", "buyers")} / ${buyers}, ${await tile("people", "twice")} / ${twice}`);
+  const staffOrders = (await main.locator('[data-report-table="staff"] tbody tr[data-row] [data-label="Orders"]').allInnerTexts()).reduce((sum, text) => sum + Number(text.trim()), 0);
+  say("people: the orders of the staff add up to the orders taken", staffOrders === taken, `${staffOrders} / ${taken}`);
+  // Over a week, new customers and returning ones make up everyone who ordered.
+  await open("?period=7&tab=people", "[data-report-people]");
+  const week = { buyers: await tile("people", "buyers"), fresh: await tile("people", "fresh"), again: await tile("people", "again") };
+  const zone = sql("select timezone from settings limit 1");
+  const weekStart = `((date_trunc('day', now() at time zone '${zone}') - interval '6 days') at time zone '${zone}')`;
+  const weekBuyers = n(`select count(distinct customer_id) from orders where exchange_of_id is null and created_at >= ${weekStart}`);
+  const weekAgain = n(`select count(distinct o.customer_id) from orders o where o.exchange_of_id is null and o.created_at >= ${weekStart} and exists (select 1 from orders e where e.customer_id = o.customer_id and e.exchange_of_id is null and e.created_at < ${weekStart})`);
+  say("people: new and returning customers of the week", week.buyers === weekBuyers && week.again === weekAgain && week.fresh + week.again === week.buyers, JSON.stringify(week) + ` / ${weekBuyers}, ${weekAgain}`);
+
+  /* ---------- Stock ---------- */
+  await open("?period=all&tab=stock", "[data-report-stock]");
+  const worth = n("select coalesce(sum(greatest(v.stock, 0) * v.cost), 0) from variants v join products p on p.id = v.product_id where p.archived = false");
+  say("stock: pieces on the shelf and what they are worth", (await tile("stock", "units")) === shelf && near(await tile("stock", "cost"), worth) && shelf === overview.stock, `${await tile("stock", "units")} / ${shelf}, ${await tile("stock", "cost")} / ${worth}, overview ${overview.stock}`);
+  const lowOut = n("select count(*) from variants v join products p on p.id = v.product_id where p.archived = false and v.stock <= v.low_stock_at");
+  say("stock: sizes and colors low or out", (await tile("stock", "low")) === lowOut, `${await tile("stock", "low")} / ${lowOut}`);
+  const bought = n("select coalesce(sum(total_cost), 0) from stock_purchases");
+  say("stock: what was bought is every batch", near(await sumLine("bought"), bought), `${await sumLine("bought")} / ${bought}`);
+
+  /* ---------- a day, a range, and nonsense ---------- */
+  const today = sql(`select (now() at time zone '${zone}')::date::text`);
+  const todayOrders = n(`select count(*) from orders where exchange_of_id is null and (created_at at time zone '${zone}')::date = '${today}'`);
+  await open(`?from=${today}&to=${today}&tab=orders`, "[data-report-picked]");
+  say("a single day shows only that day's orders", (await tile("orders", "received")) === todayOrders, `${await tile("orders", "received")} / ${todayOrders}`);
+  await open("?from=2020-01-01&to=2020-01-03&tab=orders", "[data-report-picked]");
+  say("a stretch with no orders shows none", (await tile("orders", "received")) === 0 && /1.*3 Jan 2020|Jan 2020/.test(await flat(main.locator("[data-report-picked]"))), await flat(main.locator("[data-report-picked]")));
+  await main.locator("[data-report-clear]").click();
+  await page.waitForURL((url) => !/from=/.test(String(url)));
+  await main.locator("[data-report-orders]").waitFor();
+  say("the cross takes the days off and keeps the tab", (await main.locator("[data-report-picked]").count()) === 0 && /tab=orders/.test(page.url()), page.url());
+  // The calendar: a click on a day shows that day.
+  await main.locator("[data-custom-period]").click();
+  const calendar = main.locator("[data-period-form]");
+  await calendar.waitFor();
+  await calendar.locator(`[data-day="${today}"]`).click();
+  await page.waitForURL(`**/reports?*from=${today}*`);
+  await main.locator("[data-report-picked]").waitFor();
+  say("a day clicked on the calendar is the day shown", /tab=orders/.test(page.url()) && new RegExp(`to=${today}`).test(page.url()) && (await tile("orders", "received")) === todayOrders, page.url());
+  // Every tab opens for every stretch, with no broken figure in it.
+  const broken = [];
+  for (const tab of ["overview", "orders", "products", "returns", "delivery", "people", "stock"]) {
+    for (const query of ["period=7", "period=30", "period=90", "period=all", `from=${today}&to=${today}`, "from=2020-01-01&to=2020-01-03", "from=junk&to=also", "period=never"]) {
+      const answer = await page.goto(`${BASE}/reports?${query}&tab=${tab}`);
+      await main.locator("[data-report-tabs]").waitFor();
+      const text = await main.innerText();
+      if (answer.status() !== 200 || /NaN|undefined|Infinity|went wrong|couldn't be loaded/i.test(text)) broken.push(`${tab} ${query}`);
+    }
+  }
+  say("every tab opens for every stretch of time, with no broken figure", broken.length === 0, broken.join(", "));
+};

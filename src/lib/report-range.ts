@@ -1,0 +1,98 @@
+import { type SQL, sql } from "drizzle-orm";
+import { periodStart } from "@/lib/order-amount";
+import { realDay } from "@/lib/salary";
+
+// The stretch of time a report looks at: one of the usual ones ("last 30
+// days"), or a day or range of days picked on the calendar. Whole days, by
+// the business's own calendar.
+
+export const reportPeriods = [
+  { key: "7", label: "Last 7 days", days: 7 },
+  { key: "30", label: "Last 30 days", days: 30 },
+  { key: "90", label: "Last 90 days", days: 90 },
+  { key: "all", label: "All time", days: null },
+] as const;
+
+export const reportTabs = [
+  { key: "overview", label: "Overview" },
+  { key: "orders", label: "Orders" },
+  { key: "products", label: "Products" },
+  { key: "returns", label: "Returns" },
+  { key: "delivery", label: "Delivery" },
+  { key: "people", label: "People" },
+  { key: "stock", label: "Stock" },
+] as const;
+export type ReportTab = (typeof reportTabs)[number]["key"];
+
+export type ReportRange = {
+  // The usual stretch chosen ("30"), or "custom" for picked days.
+  key: string;
+  label: string;
+  // Where it starts and where it stops (the first moment after it); nothing
+  // means no limit on that side.
+  since: SQL | null;
+  until: SQL | null;
+  // The days picked on the calendar, when they were.
+  from: string;
+  to: string;
+  // How many days it covers, to work out "a day"; nothing for all time.
+  days: number | null;
+};
+
+const dayText = (day: string) =>
+  new Date(day + "T00:00:00Z").toLocaleDateString("en-GB", {
+    timeZone: "UTC",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+
+export function reportRange(
+  params: Record<string, string | string[] | undefined>,
+  timezone: string,
+): ReportRange {
+  const day = (key: string) =>
+    typeof params[key] === "string" && realDay(params[key] as string) ? (params[key] as string) : "";
+  let from = day("from");
+  let to = day("to");
+  if (from && to && from > to) [from, to] = [to, from];
+  if (from || to) {
+    const span =
+      from && to
+        ? Math.round((Date.parse(to + "T00:00:00Z") - Date.parse(from + "T00:00:00Z")) / 86_400_000) + 1
+        : null;
+    return {
+      key: "custom",
+      label: from && to ? (from === to ? dayText(from) : `${dayText(from)} – ${dayText(to)}`) : from ? `From ${dayText(from)}` : `Until ${dayText(to)}`,
+      since: from ? sql`(${from}::date::timestamp at time zone ${timezone})` : null,
+      until: to ? sql`((${to}::date + 1)::timestamp at time zone ${timezone})` : null,
+      from,
+      to,
+      days: span,
+    };
+  }
+  const period = reportPeriods.find((option) => option.key === params.period) ?? reportPeriods[1];
+  return {
+    key: period.key,
+    label: period.label,
+    since: periodStart(period.days, timezone),
+    until: null,
+    from: "",
+    to: "",
+    days: period.days,
+  };
+}
+
+// The address of a report tab for a stretch of time.
+export function reportHref(tab: ReportTab, range: Pick<ReportRange, "key" | "from" | "to">) {
+  const query = new URLSearchParams();
+  if (tab !== "overview") query.set("tab", tab);
+  if (range.key === "custom") {
+    if (range.from) query.set("from", range.from);
+    if (range.to) query.set("to", range.to);
+  } else if (range.key !== "30") {
+    query.set("period", range.key);
+  }
+  const text = query.toString();
+  return "/reports" + (text ? `?${text}` : "");
+}

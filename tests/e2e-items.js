@@ -619,6 +619,9 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     if (/went wrong|couldn't be loaded/i.test(text)) check(`page ${path} opens`, false, text.slice(0, 200));
   }
   check("the money pages still open with part returns in the numbers", true);
+  // Every tab of the report, against the database (with part returns and
+  // exchanges of single pieces in the numbers).
+  await require("./report-checks.js")({ page: boss, BASE, check, sql, label: "report tabs (part returns)" });
   /* ---------- Settings: a saved choice stays chosen ---------- */
   {
     await boss.goto(BASE + "/settings");
