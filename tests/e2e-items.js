@@ -922,62 +922,63 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await peek.locator('button:has-text("Close")').click();
   }
 
+  // A made-up export, built here: an .xlsx is a zip of XML files.
+  const zlib = require("zlib");
+  const makeXlsx = (rows) => {
+    const strings = [];
+    const shared = (value) => {
+      let at = strings.indexOf(value);
+      if (at < 0) at = strings.push(value) - 1;
+      return at;
+    };
+    const safe = (value) => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const letter = (index) => String.fromCharCode(65 + index);
+    const sheet = rows
+      .map((row, r) => `<row r="${r + 1}">` + row.map((value, c) => (value === null || value === "" ? "" : typeof value === "number" ? `<c r="${letter(c)}${r + 1}" s="0"><v>${value}</v></c>` : `<c r="${letter(c)}${r + 1}" s="0" t="s"><v>${shared(value)}</v></c>`)).join("") + "</row>")
+      .join("");
+    const files = {
+      "[Content_Types].xml": '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>',
+      "xl/workbook.xml": '<?xml version="1.0"?><workbook><sheets><sheet name="Shipments" sheetId="1"/></sheets></workbook>',
+      "xl/worksheets/sheet1.xml": `<?xml version="1.0"?><worksheet><sheetData>${sheet}</sheetData></worksheet>`,
+      "xl/sharedStrings.xml": `<?xml version="1.0"?><sst>${strings.map((text) => `<si><t>${safe(text)}</t></si>`).join("")}</sst>`,
+    };
+    const parts = [];
+    const central = [];
+    let offset = 0;
+    for (const [name, text] of Object.entries(files)) {
+      const data = zlib.deflateRawSync(Buffer.from(text, "utf8"));
+      const head = Buffer.alloc(30);
+      head.writeUInt32LE(0x04034b50, 0);
+      head.writeUInt16LE(20, 4);
+      head.writeUInt16LE(8, 8);
+      head.writeUInt32LE(zlib.crc32(Buffer.from(text, "utf8")), 14);
+      head.writeUInt32LE(data.length, 18);
+      head.writeUInt32LE(Buffer.byteLength(text), 22);
+      head.writeUInt16LE(Buffer.byteLength(name), 26);
+      const entry = Buffer.alloc(46);
+      entry.writeUInt32LE(0x02014b50, 0);
+      entry.writeUInt16LE(20, 4);
+      entry.writeUInt16LE(20, 6);
+      entry.writeUInt16LE(8, 10);
+      head.copy(entry, 16, 14, 26);
+      entry.writeUInt16LE(Buffer.byteLength(name), 28);
+      entry.writeUInt32LE(offset, 42);
+      parts.push(head, Buffer.from(name), data);
+      central.push(entry, Buffer.from(name));
+      offset += 30 + Buffer.byteLength(name) + data.length;
+    }
+    const list = Buffer.concat(central);
+    const end = Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50, 0);
+    end.writeUInt16LE(Object.keys(files).length, 8);
+    end.writeUInt16LE(Object.keys(files).length, 10);
+    end.writeUInt32LE(list.length, 12);
+    end.writeUInt32LE(offset, 16);
+    return Buffer.concat([...parts, list, end]);
+  };
+
   /* ---------- Compare Snapshot: the delivery company's Excel next to the board ---------- */
   {
-    // A made-up export, built here: an .xlsx is a zip of XML files.
-    const zlib = require("zlib");
-    const makeXlsx = (rows) => {
-      const strings = [];
-      const shared = (value) => {
-        let at = strings.indexOf(value);
-        if (at < 0) at = strings.push(value) - 1;
-        return at;
-      };
-      const safe = (value) => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-      const letter = (index) => String.fromCharCode(65 + index);
-      const sheet = rows
-        .map((row, r) => `<row r="${r + 1}">` + row.map((value, c) => (value === null || value === "" ? "" : typeof value === "number" ? `<c r="${letter(c)}${r + 1}" s="0"><v>${value}</v></c>` : `<c r="${letter(c)}${r + 1}" s="0" t="s"><v>${shared(value)}</v></c>`)).join("") + "</row>")
-        .join("");
-      const files = {
-        "[Content_Types].xml": '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>',
-        "xl/workbook.xml": '<?xml version="1.0"?><workbook><sheets><sheet name="Shipments" sheetId="1"/></sheets></workbook>',
-        "xl/worksheets/sheet1.xml": `<?xml version="1.0"?><worksheet><sheetData>${sheet}</sheetData></worksheet>`,
-        "xl/sharedStrings.xml": `<?xml version="1.0"?><sst>${strings.map((text) => `<si><t>${safe(text)}</t></si>`).join("")}</sst>`,
-      };
-      const parts = [];
-      const central = [];
-      let offset = 0;
-      for (const [name, text] of Object.entries(files)) {
-        const data = zlib.deflateRawSync(Buffer.from(text, "utf8"));
-        const head = Buffer.alloc(30);
-        head.writeUInt32LE(0x04034b50, 0);
-        head.writeUInt16LE(20, 4);
-        head.writeUInt16LE(8, 8);
-        head.writeUInt32LE(zlib.crc32(Buffer.from(text, "utf8")), 14);
-        head.writeUInt32LE(data.length, 18);
-        head.writeUInt32LE(Buffer.byteLength(text), 22);
-        head.writeUInt16LE(Buffer.byteLength(name), 26);
-        const entry = Buffer.alloc(46);
-        entry.writeUInt32LE(0x02014b50, 0);
-        entry.writeUInt16LE(20, 4);
-        entry.writeUInt16LE(20, 6);
-        entry.writeUInt16LE(8, 10);
-        head.copy(entry, 16, 14, 26);
-        entry.writeUInt16LE(Buffer.byteLength(name), 28);
-        entry.writeUInt32LE(offset, 42);
-        parts.push(head, Buffer.from(name), data);
-        central.push(entry, Buffer.from(name));
-        offset += 30 + Buffer.byteLength(name) + data.length;
-      }
-      const list = Buffer.concat(central);
-      const end = Buffer.alloc(22);
-      end.writeUInt32LE(0x06054b50, 0);
-      end.writeUInt16LE(Object.keys(files).length, 8);
-      end.writeUInt16LE(Object.keys(files).length, 10);
-      end.writeUInt32LE(list.length, 12);
-      end.writeUInt32LE(offset, 16);
-      return Buffer.concat([...parts, list, end]);
-    };
     const company = sql("select id from delivery_companies order by created_at limit 1");
     const buyer = sql("insert into customers (name, phone) values ('Snapshot Buyer', '0559990001') returning id").split("\n")[0];
     const put = (ref, status, cod) => sql(`insert into orders (customer_id, status, payment, total, cod_amount, tracking_number, delivery_company_id, portal_at ${status === "shipped" ? ", dispatched_at" : ""}) values ('${buyer}', '${status}', 'cod', ${cod}, ${cod}, '${ref}', '${company}', now() ${status === "shipped" ? ", now()" : ""})`);
@@ -1040,6 +1041,154 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     sql(`delete from audit_log where order_id in (select id from orders where customer_id = '${buyer}')`);
     sql(`delete from orders where customer_id = '${buyer}'`);
     sql(`delete from customers where id = '${buyer}'`);
+  }
+
+  /* ---------- Delivery Status: the board, and the Excel that brings the orders up to date ---------- */
+  {
+    const company = sql("select id from delivery_companies where active order by created_at limit 1");
+    const companyName = sql(`select name from delivery_companies where id = '${company}'`);
+    const openedFee = sql(`select opened_fee from delivery_companies where id = '${company}'`);
+    const buyer = sql("insert into customers (name, phone) values ('Status Buyer', '0559996001') returning id").split("\n")[0];
+    // taken on Jan 10, so the days in the file (Jan 15 and 16) come after
+    const put = (ref, status, cod = 100) => sql(`insert into orders (customer_id, status, payment, total, cod_amount, tracking_number, created_at ${status === "new" ? "" : ", delivery_company_id, portal_at"} ${status === "shipped" || status === "delivered" ? ", dispatched_at" : ""} ${status === "delivered" ? ", delivered_at, delivery_charge" : ""}) values ('${buyer}', '${status}', 'cod', ${cod}, ${cod}, '${ref}', '2026-01-10 08:00+00' ${status === "new" ? "" : `, '${company}', '2026-01-10 09:00+00'`} ${status === "shipped" || status === "delivered" ? ", '2026-01-11 09:00+00'" : ""} ${status === "delivered" ? ", '2026-01-12 09:00+00', 18" : ""}) returning id`).split("\n")[0];
+    put("FO961", "new"); // booked with them
+    put("FO962", "confirmed", 120); // they hold it
+    put("FO963", "shipped"); // delivered
+    put("FO964", "shipped", 80); // on its way back
+    put("FO965", "shipped", 70); // opened at the door and refused
+    const neverLeft = put("FO966", "new", 60); // cancelled with them before it went anywhere
+    put("FO967", "confirmed", 50); // cancelled after a driver went out
+    put("FO968", "delivered"); // delivered here, coming back there: not changed
+    put("FO969", "shipped"); // not picked up there: not changed
+    put("FO970", "delivered", 90); // delivered on both sides
+    put("FO971", "shipped"); // twice in their file, saying different things: not cancelled on the word of one line
+    const piece = sql("select id from variants order by sku limit 1");
+    sql(`insert into order_items (order_id, variant_id, quantity, unit_price) values ('${neverLeft}', '${piece}', 2, 30)`);
+    sql(`with m as (insert into stock_movements (variant_id, change, reason, order_id) values ('${piece}', -2, 'sale', '${neverLeft}')) update variants set stock = stock - 2 where id = '${piece}'`);
+    const stockNow = () => sql(`select stock from variants where id = '${piece}'`);
+    const stockBefore = Number(stockNow());
+    const state = (ref) => sql(`select status || '|' || coalesce(courier_status, '-') || '|' || coalesce(courier_kind, '-') || '|' || coalesce(courier_day::text, '-') from orders where tracking_number = '${ref}'`);
+    const head = ["JobCode", "Barcode", "Tracking_No", "ShipperName", "Shipper_Ref", "Recipient_Name", "RecipientMobile1", "CostOfGoods", "ServiceCharges", "Shipment_Date", "TrackingStatus", "DeliveryAttempts"];
+    const line = (ref, status, attempts = 1, day = 46037, charge = 18) => ["1", ref, "TD" + ref.slice(2).padStart(8, "0"), "Fashinto", null, "Status Buyer", "0559996001", 100, charge, day, status, attempts];
+    const file = makeXlsx([
+      head,
+      line("FO961", "To be Picked Up", 0),
+      line("FO962", "Assigned to Driver"),
+      line("FO963", "Delivered", 1, 46037, 21),
+      line("FO964", "Return to Origin", 2),
+      line("FO965", "Open and Cancel"),
+      line("FO966", "Cancelled", 0),
+      line("FO967", "Cancelled", 1),
+      line("FO968", "Return to Origin"),
+      line("FO969", "To be Picked Up", 0),
+      line("FO970", "Delivered", 1, 46038),
+      line("FO971", "Return to Origin"),
+      line("FO971", "Assigned to Driver"),
+      line("FO9999", "Collected"),
+    ]);
+    const asFile = { name: "Export_Excel_Status.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer: file };
+
+    // the menu line, the page, its six lists
+    await boss.goto(BASE + "/delivery-status");
+    const board = boss.locator("main:visible [data-status-board]");
+    await board.waitFor();
+    const lists = await board.locator("[data-status-column]").evaluateAll((els) => els.map((el) => el.dataset.statusColumn + ":" + el.querySelector("h2").innerText.trim()).join(" | "));
+    check("delivery status: the page has the six lists, in order", lists === "dispatched:Dispatched | cancelled:Cancelled | opened:Open and cancel | returned:Return | exchanged:Exchanged | delivered:Delivered" && (await flat(boss.locator("main:visible h1"))) === "Delivery Status" && (await flat(boss.locator("main:visible [data-last-upload]"))).includes("No Excel has been uploaded yet"), lists);
+    const column = (key) => board.locator(`[data-status-column="${key}"]`);
+    const cardOf = (key, ref) => column(key).locator(`[data-status-order="${ref}"]`);
+    // (the sample orders are old, so they are looked for on their own days)
+    const theirDays = BASE + "/delivery-status?from=2026-01-10&to=2026-01-16";
+    await boss.goto(theirDays);
+    await board.waitFor();
+    check("delivery status: an order is in the list its step calls for, before any file", (await cardOf("dispatched", "FO963").count()) === 1 && (await cardOf("delivered", "FO970").count()) === 1 && (await board.locator('[data-status-order="FO961"]').count()) === 0 && (await board.locator('[data-status-order="FO962"]').count()) === 0);
+
+    // staff see the board, but can't upload
+    await staff.goto(BASE + "/delivery-status");
+    await staff.locator("main:visible [data-status-board]").waitFor();
+    const asStaff = await staff.request.post(BASE + "/api/delivery-status", { multipart: { file: asFile, apply: "1" } });
+    const noOne = await fetch(BASE + "/api/delivery-status", { method: "POST" });
+    check("delivery status: staff see the board but can't upload; someone signed out can do neither", (await staff.locator("main:visible [data-upload-status]").count()) === 0 && asStaff.status() === 403 && noOne.status === 401 && state("FO963") === "shipped|-|-|-");
+
+    // the upload: first what it would do
+    await boss.goto(BASE + "/delivery-status");
+    await board.waitFor();
+    await boss.locator("main:visible [data-upload-status]").click();
+    const box = boss.locator("[data-status-upload]");
+    await box.locator("input[type=file]").setInputFiles({ name: "notes.xlsx", mimeType: "application/octet-stream", buffer: Buffer.from("not an excel file at all") });
+    await box.locator("[role=alert]").waitFor();
+    check("delivery status: a file that is not their export is refused", (await flat(box.locator("[role=alert]"))).includes("could not be read as the delivery company's export"));
+    await box.locator("input[type=file]").setInputFiles(asFile);
+    await box.locator("[data-upload-summary]").waitFor();
+    const group = (key) => box.locator(`[data-upload-group="${key}"]`);
+    const planned = await flat(box.locator("[data-upload-summary]"));
+    check("delivery status: the pop-up says whose file it is and what it would do, and changes nothing yet", planned === "11 orders of yours in this file. 7 orders will be brought up to date; 1 is already right. 5 lines need a look." && (await flat(box.locator("[data-upload-company]"))) === companyName && (await flat(box.locator("[data-upload-file]"))).includes("Export_Excel_Status.xlsx · 13 shipments") && state("FO963") === "shipped|-|-|-" && state("FO966") === "new|-|-|-" && sql("select count(*) from delivery_status_uploads") === "0" && Number(stockNow()) === stockBefore, planned);
+    const groups = await box.locator("[data-upload-group]").evaluateAll((els) => els.map((el) => el.dataset.uploadGroup + "=" + [...el.querySelectorAll("[data-upload-line]")].map((li) => li.dataset.uploadLine).join("+")).join(" | "));
+    check("delivery status: every order is under what it will become; what can't be decided is set apart", groups === "portal=FO961 | dispatched=FO962 | delivered=FO963 | cancelled=FO966+FO967 | opened=FO965 | returned=FO964 | conflict=FO968+FO971 | notPicked=FO969 | twice=FO971 | notOurs=FO9999" && (await flat(group("conflict"))).includes("FO971 is in their file with different statuses (“Return to Origin”, “Assigned to Driver”). Not changed") && (await flat(group("conflict"))).includes("You have it as Delivered, they say “Return to Origin”. Not changed") && (await flat(group("delivered"))).includes("Dispatched → “Delivered” · Jan 15"), groups);
+
+    // then it does it
+    await boss.locator("[data-upload-apply]").click();
+    await box.locator('[data-upload-summary]:has-text("Done")').waitFor();
+    const done = await flat(box.locator("[data-upload-summary]"));
+    const dates = sql("select (delivered_at::date between '2026-01-14' and '2026-01-16') || '|' || delivery_charge || '|' || (dispatched_at::date = '2026-01-11') from orders where tracking_number = 'FO963'");
+    check("delivery status: the orders are brought up to date, each with what they said and their day", done.includes("Done. 7 orders were brought up to date; 1 was already right.") && state("FO961") === "confirmed|To be Picked Up|waiting|2026-01-15" && state("FO962") === "shipped|Assigned to Driver|out|2026-01-15" && state("FO963") === "delivered|Delivered|delivered|2026-01-15" && state("FO964") === "cancelled|Return to Origin|returned|2026-01-15" && state("FO965") === "cancelled|Open and Cancel|opened|2026-01-15" && state("FO966") === "cancelled|Cancelled|cancelled|2026-01-15" && state("FO967") === "cancelled|Cancelled|cancelled|2026-01-15" && state("FO970") === "delivered|Delivered|delivered|2026-01-16", [done, state("FO961"), state("FO962"), state("FO963"), state("FO964"), state("FO965"), state("FO966"), state("FO967"), state("FO970")].join(" / "));
+    check("delivery status: a delivery is dated the day they give, with what they charge for it", dates === "true|21.00|true", dates);
+    check("delivery status: what the two sides disagree about is left alone", state("FO968") === "delivered|Return to Origin|returned|2026-01-15" && state("FO969") === "shipped|To be Picked Up|waiting|2026-01-15" && state("FO971") === "shipped|Return to Origin|returned|2026-01-15" && sql("select count(*) from orders where tracking_number = 'FO9999'") === "0");
+    const fees = sql("select string_agg(tracking_number || ':' || coalesce(cancel_fee::text, '-') || ':' || (dispatched_at is not null), ' ' order by tracking_number) from orders where tracking_number in ('FO964', 'FO965', 'FO966', 'FO967')");
+    check("delivery status: an opened parcel carries the agreed charge; a parcel that went out is awaited back, one that never left is not", fees === `FO964:-:true FO965:${openedFee}:true FO966:-:false FO967:-:true`, fees);
+    check("delivery status: the pieces of an order that never left go straight back into stock", Number(stockNow()) === stockBefore + 2 && sql(`select back_state from order_items where order_id = '${neverLeft}'`) === "stock" && sql(`select change || '|' || reason from stock_movements where order_id = '${neverLeft}' and change > 0`) === "2|cancelled", stockNow() + " / " + stockBefore);
+    const history = sql("select summary from audit_log where order_id = (select id from orders where tracking_number = 'FO963') and action = 'order.delivered'");
+    const upload = sql("select company_name || '|' || file_name || '|' || shipments || '|' || matched || '|' || changed from delivery_status_uploads");
+    check("delivery status: each order's history says where the change came from, and the upload is on record", history === `Marked as delivered, delivery charge AED 21.00, from ${companyName}'s Excel: they say “Delivered” on 2026-01-15` && upload === `${companyName}|Export_Excel_Status.xlsx|13|11|7` && sql("select summary from audit_log where action = 'orders.delivery_status_upload'").includes("13 shipments, 11 matched to orders, 7 orders brought up to date"), history + " / " + upload);
+    await boss.locator('[role=dialog]:visible button:has-text("Close")').last().click();
+    await boss.locator("[data-status-upload]").waitFor({ state: "detached" });
+
+    // the board behind is up to date, and says whose file it was
+    await boss.locator(`main:visible [data-last-upload] [data-upload-of="${companyName}"]`).waitFor();
+    const last = await flat(boss.locator("main:visible [data-last-upload]"));
+    check("delivery status: the page says whose Excel it was last brought up to date with", (await flat(boss.locator(`main:visible [data-last-upload] [data-upload-of="${companyName}"] b`))) === companyName && last.includes("Export_Excel_Status.xlsx") && last.includes("13 shipments, 7 orders updated"), last);
+    await boss.goto(theirDays);
+    await board.waitFor();
+    check("delivery status: every order is in its list", (await cardOf("dispatched", "FO962").count()) === 1 && (await cardOf("dispatched", "FO969").count()) === 1 && (await cardOf("returned", "FO964").count()) === 1 && (await cardOf("opened", "FO965").count()) === 1 && (await cardOf("cancelled", "FO966").count()) === 1 && (await cardOf("cancelled", "FO967").count()) === 1 && (await cardOf("delivered", "FO968").count()) === 1 && (await board.locator('[data-status-order="FO961"]').count()) === 0);
+    const card = await flat(cardOf("delivered", "FO963"));
+    check("delivery status: a card says who, how much, which company, what they say and the day", card === `FO963 Status Buyer • COD: AED 100.00 ${companyName} Delivered Jan 15, 2026`, card);
+
+    // the dates: only what happened on that day, and each list's money follows
+    await boss.goto(BASE + "/delivery-status?from=2026-01-15&to=2026-01-15");
+    await board.waitFor();
+    const figures = async () => board.locator("[data-status-column]").evaluateAll((els) => els.map((el) => el.dataset.statusColumn + " " + el.querySelector("[data-status-count]").innerText.trim() + " " + el.querySelector("[data-status-money]").innerText.trim()).join(" | "));
+    const onTheDay = await figures();
+    check("delivery status: the dates narrow every list to that day, and each heading adds up its COD", onTheDay === "dispatched 2 AED 220.00 | cancelled 2 AED 110.00 | opened 1 AED 70.00 | returned 1 AED 80.00 | exchanged 0 AED 0.00 | delivered 1 AED 100.00" && (await flat(boss.locator("main:visible [data-status-picked]"))).startsWith("Jan 15, 2026"), onTheDay);
+    await boss.goto(BASE + "/delivery-status?from=2026-01-16&to=2026-01-16");
+    await board.waitFor();
+    const nextDay = await figures();
+    check("delivery status: another day shows that day's orders", nextDay === "dispatched 0 AED 0.00 | cancelled 0 AED 0.00 | opened 0 AED 0.00 | returned 0 AED 0.00 | exchanged 0 AED 0.00 | delivered 1 AED 90.00" && (await cardOf("delivered", "FO970").count()) === 1, nextDay);
+    // the company filter keeps the dates (an order that never went to a company drops out)
+    await boss.goto(BASE + "/delivery-status?from=2026-01-15&to=2026-01-15");
+    await board.waitFor();
+    await boss.locator(`main:visible [data-status-company] a[data-company="${companyName}"]`).click();
+    await boss.waitForURL(new RegExp(`company=${company}`));
+    await cardOf("delivered", "FO963").waitFor();
+    check("delivery status: the lists can be narrowed to one delivery company, keeping the dates", boss.url().includes("from=2026-01-15") && (await figures()) === onTheDay.replace("cancelled 2 AED 110.00", "cancelled 1 AED 50.00") && (await board.locator('[data-status-order="FO966"]').count()) === 0 && (await column("delivered").locator("[data-status-company-name]").first().innerText()).trim() === companyName, boss.url());
+    await boss.locator('main:visible [data-status-period] a[data-period="today"]').click();
+    await boss.waitForURL(/period=today/);
+    await board.waitFor();
+    check("delivery status: 'Today' takes the picked days off and keeps the company", !boss.url().includes("from=") && boss.url().includes(`company=${company}`) && (await board.locator('[data-status-order="FO963"]').count()) === 0);
+
+    // the same file again changes nothing
+    await boss.locator("main:visible [data-upload-status]").click();
+    await box.locator("input[type=file]").setInputFiles(asFile);
+    await box.locator("[data-upload-summary]").waitFor();
+    const again = await flat(box.locator("[data-upload-summary]"));
+    check("delivery status: the same file again finds nothing left to change", again === "11 orders of yours in this file. None needs changing; 8 are already right. 5 lines need a look." && (await box.locator('[data-upload-group="delivered"]').count()) === 0, again);
+    await boss.locator('[role=dialog]:visible button:has-text("Cancel")').last().click();
+    await boss.locator("[data-status-upload]").waitFor({ state: "detached" });
+
+    sql(`delete from audit_log where order_id in (select id from orders where customer_id = '${buyer}') or action = 'orders.delivery_status_upload'`);
+    sql(`delete from stock_movements where order_id = '${neverLeft}'`);
+    sql(`update variants set stock = ${stockBefore} + 2 where id = '${piece}'`);
+    sql(`delete from orders where customer_id = '${buyer}'`);
+    sql(`delete from customers where id = '${buyer}'`);
+    sql("delete from delivery_status_uploads");
   }
 
   /* ---------- Export for AWB: New orders into the delivery company's sheet, then confirm ---------- */

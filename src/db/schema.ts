@@ -403,6 +403,15 @@ export const orders = pgTable(
     awbExportedAt: timestamp("awb_exported_at", { withTimezone: true }),
     awbExportedByName: text("awb_exported_by_name"),
     awbCompanyId: uuid("awb_company_id").references(() => deliveryCompanies.id, { onDelete: "set null" }),
+    // "Delivery Status": what the delivery company's own export (an Excel
+    // file) last said about this order's parcel. Their wording ("Assigned to
+    // Driver"), what that comes to (waiting, out, delivered, opened,
+    // returned, cancelled), the day they give for it, and when the file was
+    // uploaded.
+    courierStatus: text("courier_status"),
+    courierKind: text("courier_kind"),
+    courierDay: date("courier_day"),
+    courierAt: timestamp("courier_at", { withTimezone: true }),
     // On an exchange: what the customer paid for the goods on the order it
     // replaces. A return of the exchange gives that back (its own COD is only
     // the delivery charge).
@@ -731,6 +740,28 @@ export const deliveryReceiptLines = pgTable(
     index("delivery_receipt_lines_tracking_idx").on(sql`upper(${t.tracking})`),
     index("delivery_receipt_lines_order_idx").on(t.orderId),
   ],
+).enableRLS();
+
+// "Delivery Status": each time the delivery company's Excel export was
+// uploaded to bring the orders up to date. The file itself is not kept: only
+// whose it was, its name, and what it did.
+export const deliveryStatusUploads = pgTable(
+  "delivery_status_uploads",
+  {
+    id: id(),
+    companyId: uuid("company_id").references(() => deliveryCompanies.id, { onDelete: "set null" }),
+    companyName: text("company_name").notNull(),
+    fileName: text("file_name").notNull(),
+    // Shipments in the file, how many answered to an order, how many orders
+    // were moved on.
+    shipments: integer("shipments").notNull().default(0),
+    matched: integer("matched").notNull().default(0),
+    changed: integer("changed").notNull().default(0),
+    uploadedBy: uuid("uploaded_by").references(() => users.id, { onDelete: "set null" }),
+    uploadedByName: text("uploaded_by_name"),
+    createdAt: createdAt(),
+  },
+  (t) => [index("delivery_status_uploads_at_idx").on(t.createdAt)],
 ).enableRLS();
 
 // The record of who did what and when: every change made in the system

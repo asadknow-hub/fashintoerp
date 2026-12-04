@@ -1939,7 +1939,7 @@ const waMessage = (id, text) => ({
     ["Dashboard", "/", "Hello, Test", "Dashboard", "Dashboard"],
     ["Orders", "/orders", "Orders", "All Orders", "Orders / All Orders"],
     ["Create Order", "/orders/new", "Create Order (Sales)", "Create Order", "Orders / Create Order"],
-    ["Order Returns", "/orders?status=returned", "Order Returns", "Order Returns", "Orders / Order Returns"],
+    ["Delivery Status", "/delivery-status", "Delivery Status", "Delivery Status", "Orders / Delivery Status"],
     ["Order Board", "/orders?view=board", "Order Board", "Order Board", "Orders / Order Board"],
     ["All Orders", "/orders", "Orders", "All Orders", "Orders / All Orders"],
     ["Products", "/products", "Products", "All Products", "Products / All Products"],
@@ -1966,9 +1966,9 @@ const waMessage = (id, text) => ({
 
   // sidebar sections fold, and the ☰ button hides the whole menu
   await page.click('button[aria-label="Open Orders"]');
-  await page.locator('[data-sidebar] nav a:text-is("Order Returns")').waitFor();
+  await page.locator('[data-sidebar] nav a:text-is("Delivery Status")').waitFor();
   await page.click('button[aria-label="Close Orders"]');
-  check("a sidebar section opens and closes with its arrow", (await page.locator('[data-sidebar] nav a:text-is("Order Returns")').count()) === 0 && page.url() === BASE + "/settings");
+  check("a sidebar section opens and closes with its arrow", (await page.locator('[data-sidebar] nav a:text-is("Delivery Status")').count()) === 0 && page.url() === BASE + "/settings");
   await page.click('button[aria-label="Menu"]');
   await page.locator("[data-sidebar]").waitFor({ state: "hidden" });
   await page.reload();
@@ -1978,11 +1978,11 @@ const waMessage = (id, text) => ({
   await page.locator("[data-sidebar]").waitFor({ state: "visible" });
   check("the menu button hides the sidebar and that is remembered", stillHidden);
 
-  // returns show under Order Returns
+  // returns show under the Returned filter of the orders list
   await page.click('[data-sidebar] nav a:text-is("Orders")');
-  await page.click('[data-sidebar] nav a:text-is("Order Returns")');
+  await page.goto(BASE + "/orders?status=returned");
   await page.locator("main:visible >> text=No returns").waitFor();
-  check("Order Returns is empty until an order is returned", true);
+  check("the Returned list is empty until an order is returned", (await page.locator('main h1:visible:text-is("Returned Orders")').count()) === 1);
 
   // prices for several pieces: what 1, 2, 3 and 4 pieces cost together
   await page.goto(productUrl);
@@ -2867,7 +2867,7 @@ const waMessage = (id, text) => ({
   await settlement.locator('button:has-text("Undo")').waitFor();
   await page.goto(BASE + "/orders?status=returned");
   const sentRow = await flat(page.locator('[data-orders]:visible tr[data-order="1002"]'));
-  check("return: both returns show under Order Returns", (await page.locator("[data-orders]:visible tbody tr").count()) === 2);
+  check("return: both returns show under Returned Orders", (await page.locator("[data-orders]:visible tbody tr").count()) === 2);
   await page.goto(returnUrl);
   await settlement.locator('button:has-text("Undo")').click();
   await settlement.locator("text=Not sent yet").waitFor();

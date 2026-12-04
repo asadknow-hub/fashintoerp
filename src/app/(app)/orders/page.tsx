@@ -613,7 +613,7 @@ export default async function OrdersPage({
       {/* The top bar already says where this is; the page starts with its
           controls. (The heading stays for screen readers.) */}
       <h1 className="sr-only">
-        {board ? "Order Board" : filter.key === "returned" ? "Order Returns" : "Orders"}
+        {board ? "Order Board" : filter.key === "returned" ? "Returned Orders" : "Orders"}
       </h1>
 
       {only && (

@@ -1,0 +1,62 @@
+// The lists of the "Delivery Status" board, in the order they are shown:
+// where the delivery company has each order's parcel. (Shared by the page
+// and the pieces of it that run in the browser.)
+export const deliveryStages = [
+  { key: "dispatched", label: "Dispatched", money: "COD on its way" },
+  { key: "cancelled", label: "Cancelled", money: "COD not collected" },
+  { key: "opened", label: "Open and cancel", money: "COD not collected" },
+  { key: "returned", label: "Return", money: "COD not collected" },
+  { key: "exchanged", label: "Exchanged", money: "COD collected" },
+  { key: "delivered", label: "Delivered", money: "COD collected" },
+] as const;
+
+export type DeliveryStage = (typeof deliveryStages)[number]["key"];
+
+// What an upload of the delivery company's Excel does to an order.
+//   portal     – booked with them: "Created in delivery system"
+//   dispatched – in their hands
+//   delivered  – with the customer
+//   cancelled  – cancelled with them
+//   opened     – opened at the door and refused ("Open and Cancel")
+//   returned   – on its way back ("Return to Origin")
+export const statusMoves = [
+  { key: "portal", label: "Created in delivery system" },
+  { key: "dispatched", label: "Dispatched" },
+  { key: "delivered", label: "Delivered" },
+  { key: "cancelled", label: "Cancelled" },
+  { key: "opened", label: "Open and cancel" },
+  { key: "returned", label: "Return" },
+] as const;
+
+export type StatusMove = (typeof statusMoves)[number]["key"];
+
+export type PlanLine = {
+  // The order ("FO041"), or their own reference when no order answers to it.
+  order: string;
+  orderId: string | null;
+  customer: string;
+  // Where the system has it, and what their file says.
+  was: string;
+  their: string;
+  day: string | null;
+  note?: string;
+};
+
+export type NoteKey = "conflict" | "notPicked" | "twice" | "notOurs";
+
+export type StatusPlan = {
+  company: string;
+  fileName: string;
+  // Lines in the file, how many answer to an order, how many of those are
+  // already where the file says.
+  shipments: number;
+  matched: number;
+  same: number;
+  // The orders that are moved on, by what they become.
+  moves: { key: StatusMove; lines: PlanLine[] }[];
+  changed: number;
+  // What is not changed, and needs a look.
+  notes: { key: NoteKey; lines: PlanLine[] }[];
+  // True once the orders were changed (not just looked at).
+  applied: boolean;
+};

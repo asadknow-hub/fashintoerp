@@ -1,0 +1,68 @@
+import { asc, eq } from "drizzle-orm";
+import { db } from "@/db";
+import { deliveryCompanies } from "@/db/schema";
+import { getUser } from "@/lib/auth";
+import { guessCompany, updateFromFile } from "@/lib/delivery-status";
+import { isUuid } from "@/lib/format";
+import { getPrefs } from "@/lib/settings";
+import { readSnapshot } from "@/lib/snapshot";
+
+const MAX_BYTES = 8 * 1024 * 1024;
+// A file that can't be used is an answer about the file, not a failure of
+// the request: it is said in the answer itself.
+const refuse = (error: string, status = 200, more: object = {}) =>
+  Response.json({ error, ...more }, { status });
+
+// "Upload Excel" on the Delivery Status page: takes the delivery company's
+// Excel export and answers with what it would do to the orders; sent again
+// with `apply`, it does it. The file is not kept. Owners and the System
+// Admin only.
+export async function POST(request: Request) {
+  const user = await getUser();
+  if (!user) return refuse("Please sign in again.", 401);
+  if (user.role === "staff") return refuse("Only an Owner or the System Admin can do this.", 403);
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    return refuse("No file was sent.");
+  }
+  const file = form.get("file");
+  if (!(file instanceof File) || file.size === 0) return refuse("Choose the Excel file first.");
+  if (file.size > MAX_BYTES) return refuse("That file is too big to be the delivery company's export.");
+  const shipments = readSnapshot(new Uint8Array(await file.arrayBuffer()));
+  if ("error" in shipments) return refuse(shipments.error);
+
+  // Whose file it is: the company that was picked, the only one there is,
+  // or the one its tracking numbers point to.
+  const companies = await db
+    .select({ id: deliveryCompanies.id, name: deliveryCompanies.name })
+    .from(deliveryCompanies)
+    .where(eq(deliveryCompanies.active, true))
+    .orderBy(asc(deliveryCompanies.name));
+  const asked = String(form.get("companyId") ?? "");
+  const company = isUuid(asked)
+    ? { id: asked }
+    : companies.length === 1
+      ? companies[0]
+      : guessCompany(shipments, companies);
+  if (!company) {
+    return refuse(
+      companies.length === 0
+        ? "Add the delivery company in Settings first."
+        : "Choose the delivery company this file is from.",
+      200,
+      { chooseCompany: true },
+    );
+  }
+  const { timezone } = await getPrefs();
+  const plan = await updateFromFile(shipments, {
+    companyId: company.id,
+    fileName: file.name || "Excel file",
+    timezone,
+    user: { id: user.id, name: user.name },
+    apply: form.get("apply") === "1",
+  });
+  if ("error" in plan) return refuse(plan.error);
+  return Response.json({ ...plan, companyId: company.id }, { headers: { "Cache-Control": "no-store" } });
+}

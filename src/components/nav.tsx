@@ -39,7 +39,7 @@ const menu: Entry[] = [
       { label: "Create Order", href: "/orders/new" },
       { label: "All Orders", href: "/orders" },
       { label: "Order Board", href: "/orders?view=board" },
-      { label: "Order Returns", href: "/orders?status=returned" },
+      { label: "Delivery Status", href: "/delivery-status" },
     ],
   },
   {
@@ -85,14 +85,10 @@ function place(pathname: string, params: URLSearchParams): Place {
   if (pathname === "/orders") {
     return {
       section: "Orders",
-      item:
-        params.get("view") === "board"
-          ? "Order Board"
-          : params.get("status") === "returned"
-            ? "Order Returns"
-            : "All Orders",
+      item: params.get("view") === "board" ? "Order Board" : "All Orders",
     };
   }
+  if (pathname === "/delivery-status") return { section: "Orders", item: "Delivery Status" };
   if (pathname.startsWith("/orders/")) {
     return { section: "Orders", item: "All Orders", page: "Order Details" };
   }

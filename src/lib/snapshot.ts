@@ -43,6 +43,9 @@ export type Shipment = {
   cod: number | null;
   day: string | null;
   name: string;
+  // What they charge for the shipment, and how many times a driver went.
+  charge: number | null;
+  attempts: number | null;
 };
 
 // The columns of their export, whatever the capitals and underscores.
@@ -54,6 +57,8 @@ const wanted = {
   day: ["shipmentdate"],
   name: ["recipientname", "consignee"],
   shipperRef: ["shipperref"],
+  charge: ["servicecharges", "servicecharge"],
+  attempts: ["deliveryattempts"],
 } as const;
 
 export function readSnapshot(bytes: Uint8Array): Shipment[] | { error: string } {
@@ -92,6 +97,10 @@ export function readSnapshot(bytes: Uint8Array): Shipment[] | { error: string } 
     if (!ref && /^FO\d{1,12}$/.test(fromRef)) ref = fromRef;
     const digits = /^FO(\d{1,12})$/.exec(ref)?.[1];
     const amount = Number(cell(row, at.cod).replace(/,/g, ""));
+    const figure = (text: string) => {
+      const value = Number(text.replace(/,/g, ""));
+      return text !== "" && Number.isFinite(value) && value >= 0 ? value : null;
+    };
     shipments.push({
       ref,
       number: digits === undefined ? null : String(BigInt(digits)),
@@ -101,6 +110,8 @@ export function readSnapshot(bytes: Uint8Array): Shipment[] | { error: string } 
       cod: cell(row, at.cod) !== "" && Number.isFinite(amount) ? amount : null,
       day: excelDay(cell(row, at.day)) ?? (/^\d{4}-\d{2}-\d{2}/.exec(cell(row, at.day))?.[0] ?? null),
       name: cell(row, at.name),
+      charge: figure(cell(row, at.charge)),
+      attempts: figure(cell(row, at.attempts)),
     });
     if (shipments.length > 5000) return { error: "That file has too many rows to be a snapshot." };
   }
