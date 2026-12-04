@@ -240,9 +240,15 @@ function BatchModal({
   );
   const [plainUnits, setPlainUnits] = useState(batch ? String(batch.units) : "");
   // The cost is typed either per piece or as a total; the other one follows.
-  const [cost, setCost] = useState<{ by: "unit" | "total"; text: string }>(
+  // A batch being edited starts from what one piece cost, so a change of the
+  // quantity changes the total and leaves the unit cost as it was. (`exact`
+  // is that unit cost before rounding, so a batch saved untouched keeps its
+  // total to the fil; it is dropped as soon as a cost is typed.)
+  const [cost, setCost] = useState<{ by: "unit" | "total"; text: string; exact?: number }>(
     batch
-      ? { by: "total", text: batch.totalCost === null ? "" : String(batch.totalCost) }
+      ? batch.totalCost !== null && batch.units > 0
+        ? { by: "unit", text: (batch.totalCost / batch.units).toFixed(2), exact: batch.totalCost / batch.units }
+        : { by: "total", text: batch.totalCost === null ? "" : String(batch.totalCost) }
       : { by: "unit", text: "" },
   );
 
@@ -305,7 +311,7 @@ function BatchModal({
   const sum = (list: BatchVariant[]) => list.reduce((total, v) => total + now(v), 0);
 
   const pieces = recordOnly ? (number(plainUnits) ?? 0) : sum(variants) + freshSum(() => true);
-  const typedCost = number(cost.text);
+  const typedCost = cost.exact ?? number(cost.text);
   const total =
     typedCost === null ? null : cost.by === "total" ? typedCost : typedCost * pieces;
   const unit =

@@ -373,6 +373,20 @@ const waMessage = (id, text) => ({
   await dialog.waitFor({ state: "detached" });
   await page.waitForFunction(() => [...document.querySelectorAll('[data-metric="purchased-value"]')].some((el) => el.offsetParent && el.textContent.includes("131,200")));
   check("purchases: an amount can be filled in later", (await footer("paid")) === "AED 131,200.00" && (await lotText(2)).includes("4 AED 1,800.00 AED 7,200.00") && (await bought.locator("text=Add cost").count()) === 1 && (await grandTotal()) === "70", (await footer("paid")) + " | " + (await lotText(2)));
+  // a batch that has a cost: changing the quantity changes the total, not the unit cost
+  await lots.nth(2).click();
+  const costOf = async () => [await dialog.locator('input[aria-label="Unit cost"]').inputValue(), await dialog.locator('input[aria-label="Total cost"]').inputValue()].join(" / ");
+  const opened = await costOf();
+  await dialog.locator('input[aria-label="Black S"]').fill("5");
+  const more = await costOf();
+  await dialog.locator('input[aria-label="Black S"]').fill("3");
+  const fewer = await costOf();
+  await dialog.locator('input[aria-label="Black S"]').fill("4");
+  const again = await costOf();
+  check("editing a batch: a new quantity changes the total cost and leaves the unit cost alone", opened === "1800.00 / 7200.00" && more === "1800.00 / 9000.00" && fewer === "1800.00 / 5400.00" && again === "1800.00 / 7200.00", [opened, more, fewer, again].join(" | "));
+  await dialog.locator('button:has-text("Save changes")').click();
+  await dialog.waitFor({ state: "detached" });
+  check("editing a batch: saved untouched, its cost stays as it was", (await footer("paid")) === "AED 131,200.00" && (await lotText(2)).includes("4 AED 1,800.00 AED 7,200.00"), (await footer("paid")) + " | " + (await lotText(2)));
   // changing a batch's numbers moves stock by the difference
   await lots.nth(1).click();
   await dialog.locator('input[aria-label="White S"]').fill("3");
