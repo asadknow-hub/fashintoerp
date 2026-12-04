@@ -885,6 +885,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     put("FO905", "shipped", 99); // another COD in their file
     put("FO906", "shipped", 99); // they are sending it back
     put("FO907", "confirmed", 59); // they already have it, and say delivered
+    put("FO908", "confirmed", 99); // opened at the door and refused: it did go out
     const head = ["JobCode", "Barcode", "Tracking_No", "ShipperName", "Shipper_Ref", "Recipient_Name", "RecipientMobile1", "CostOfGoods", "ServiceCharges", "Shipment_Date", "TrackingStatus"];
     const line = (ref, tracking, cod, status) => ["1", ref, tracking, "Fashinto", null, "Snapshot Buyer", "0559990001", cod, 18, 46359, status];
     const file = makeXlsx([
@@ -896,6 +897,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       line("FO905", "TD9005", 89, "Shipment on hold"),
       line("FO906", "TD9006", 99, "Return to Origin"),
       line("FO907", "TD9007", 59, "Delivered"),
+      line("FO908", "TD9008", 99, "Open and Cancel"),
       line("FO999", "TD9999", 50, "Collected"),
       line(null, "TD9998", 0, "Exchange & Delivered"),
     ]);
@@ -915,6 +917,8 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     check("snapshot: an order still to be picked up here that they already have is listed first, both sides shown", (await snap.locator("[data-snapshot-group]").first().getAttribute("data-snapshot-group")) === "have" && have.includes("FO901 Created in delivery system") && have.includes("Snapshot Buyer • COD: AED 99.00") && have.includes("Assigned to Driver") && have.includes("TD9001") && have.includes("2026-12-03") && have.includes("They already have it") && (await rowOf("have", "FO901").locator("[data-mark-dispatched]").count()) === 1 && (await flat(rowOf("have", "FO907"))).includes("their statement marks it delivered"), have);
     check("snapshot: dispatched here but not picked up there, and an order missing from their file, are pointed out", (await flat(rowOf("notPicked", "FO903"))).includes("they have not picked it up yet") && (await flat(rowOf("notInFile", "FO904"))).includes("their file has no such shipment") && (await rowOf("notInFile", "FO902").count()) === 0 && (await snap.locator('[data-snapshot-row="FO902"]').count()) === 0);
     check("snapshot: shipments that are not orders, an FO number that is there twice, and another COD are pointed out", (await flat(rowOf("notOurs", "FO999"))).includes("FO999 is not an order in the system.") && (await flat(group("notOurs"))).includes("gives this shipment no FO number") && (await flat(rowOf("twice", "FO901"))).includes("is in their file 2 times") && (await flat(rowOf("cod", "FO905"))).includes("COD: you have AED 99.00, they have AED 89.00.") && (await flat(rowOf("other", "FO906"))).includes("They are sending it back"));
+    const opened = await flat(rowOf("have", "FO908"));
+    check("snapshot: 'Open and Cancel' means the parcel went out: an order still waiting here is listed as one they have", opened.includes("FO908 Created in delivery system") && opened.includes("Open and Cancel") && opened.includes("it went out with them, and is coming back") && (await rowOf("have", "FO908").locator("[data-mark-dispatched]").count()) === 1 && (await rowOf("other", "FO908").count()) === 0, opened);
     // one click marks it Dispatched; "Mark all" does the rest
     await rowOf("have", "FO901").locator("[data-mark-dispatched]").click();
     await rowOf("have", "FO901").locator("[data-dispatched]").waitFor();
@@ -929,7 +933,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     const asStaff = await staff.request.post(BASE + "/api/snapshot", { multipart: { file: { name: "e.xlsx", mimeType: "application/octet-stream", buffer: file } } });
     const noOne = await fetch(BASE + "/api/snapshot", { method: "POST" });
     const told = await asStaff.json();
-    check("snapshot: staff can compare; someone signed out cannot", asStaff.status() === 200 && told.shipments === 9 && told.groups.some((one) => one.key === "have" && one.rows.length === 1) && noOne.status === 401, JSON.stringify(told).slice(0, 300));
+    check("snapshot: staff can compare; someone signed out cannot", asStaff.status() === 200 && told.shipments === 10 && told.groups.some((one) => one.key === "have" && one.rows.length === 2) && noOne.status === 401, JSON.stringify(told).slice(0, 300));
     sql(`delete from audit_log where order_id in (select id from orders where customer_id = '${buyer}')`);
     sql(`delete from orders where customer_id = '${buyer}'`);
     sql(`delete from customers where id = '${buyer}'`);

@@ -17,12 +17,16 @@ import { excelDay, readXlsx } from "@/lib/xlsx";
 //   out       – in their hands (collected, in their depot, with a driver,
 //               on hold, a failed attempt…)
 //   delivered – with the customer
-//   back      – coming back to us ("Return to Origin")
-//   cancelled – cancelled in their system
+//   back      – coming back to us ("Return to Origin"; also "Open and
+//               Cancel": the customer opened the parcel and refused it, so
+//               it did go out and is on its way back)
+//   cancelled – cancelled in their system before it went anywhere
 export type TheirKind = "waiting" | "out" | "delivered" | "back" | "cancelled";
 
 export function theirKind(status: string): TheirKind {
   if (/to be picked|pick ?up pending|awaiting pick/i.test(status)) return "waiting";
+  // Opened at the door and refused: it was with the driver, so it had left.
+  if (/open/i.test(status) && /cancel/i.test(status)) return "back";
   if (/cancel/i.test(status)) return "cancelled";
   if (/return|\brto\b/i.test(status)) return "back";
   if (/deliver/i.test(status) && !/un-?deliver|not\s+deliver/i.test(status)) return "delivered";
@@ -266,7 +270,7 @@ export async function compareSnapshot(shipments: Shipment[]): Promise<SnapshotRe
         their.kind === "delivered"
           ? `They say “${their.status}”. Mark it Dispatched; their statement marks it delivered.`
           : their.kind === "back"
-            ? `They say “${their.status}”: they have it, and it is coming back.`
+            ? `They say “${their.status}”: it went out with them, and is coming back.`
             : `They already have it (“${their.status}”).`,
       );
       if (companyId) row.dispatch = { orderId: order.id, was: order.status, companyId };
