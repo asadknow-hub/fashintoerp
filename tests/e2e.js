@@ -1932,6 +1932,17 @@ const waMessage = (id, text) => ({
   const tableRows = (await priceTable.locator("tbody th").allInnerTexts()).map((x) => x.trim()).join(",");
   check("selling price table lists 1, 2, 3 and 4+ pieces", tableRows === "1 piece,2 pieces,3 pieces,4+ pieces" && (await noteFor(1)) === "AED 3,500.00 each" && (await noteFor(2)) === "2nd piece for AED 3,500.00" && (await priceFor("2 pieces").getAttribute("placeholder")) === "7000", tableRows + " | " + (await noteFor(2)));
   check("Discard is not there while nothing is changed", (await discard.count()) === 0 && (await topSave.isDisabled()));
+  // any number of pieces: type how many, see what they cost together
+  const howMany = priceTable.locator('input[aria-label="How many pieces"]');
+  const totalFor = async (n) => {
+    await howMany.fill(String(n));
+    return (await priceTable.locator("[data-any-quantity-total]").innerText()).replace(/\s+/g, " ").trim();
+  };
+  check("price for any quantity: with one price, it is that price times the pieces", (await totalFor(5)) === "5 pieces = AED 17,500.00" && (await totalFor(1)) === "1 piece = AED 3,500.00", await totalFor(5));
+  await howMany.press("Enter");
+  check("price for any quantity: it changes nothing on the product (no Save, no Discard)", (await discard.count()) === 0 && (await topSave.isDisabled()) && /\/inventory\//.test(page.url()));
+  await howMany.fill("");
+  check("price for any quantity: empty, it says where the total will show", (await priceTable.locator("[data-any-quantity-total]").innerText()).trim() === "Total COD shows here");
   // more pieces can't cost less than fewer
   await priceFor("2 pieces").fill("3000");
   check("a price below the one for fewer pieces is pointed out", (await noteFor(2)) === "Less than 1 piece");
@@ -1943,6 +1954,9 @@ const waMessage = (id, text) => ({
   check("Discard puts back what was saved", (await priceFor("2 pieces").inputValue()) === "" && (await page.locator("[data-product-info]:visible [name=description]").inputValue()) === "Breathable summer linen" && (await topSave.isDisabled()) && (await discard.count()) === 0 && (await page.locator("[data-unsaved]:visible").count()) === 0);
   await priceFor("2 pieces").fill("6000");
   await priceFor("4+ pieces").fill("10500");
+  // 1 = 3,500 · 2 = 6,000 · 3 carries on at 2,500 more = 8,500 · 4 = 10,500 · each extra 2,000
+  check("price for any quantity: it follows the prices for several pieces, past the fourth", (await totalFor(3)) === "3 pieces = AED 8,500.00" && (await totalFor(4)) === "4 pieces = AED 10,500.00" && (await totalFor(6)) === "6 pieces = AED 14,500.00" && (await totalFor(9)) === "9 pieces = AED 20,500.00", [await totalFor(3), await totalFor(6), await totalFor(9)].join(" | "));
+  await howMany.fill("");
   check("selling price table shows what each extra piece adds", (await noteFor(2)) === "2nd piece for AED 2,500.00" && (await noteFor(3)) === "3rd piece for AED 2,500.00" && (await priceFor("3 pieces").getAttribute("placeholder")) === "8500" && (await noteFor(4)) === "4th and each extra AED 2,000.00", [await noteFor(2), await noteFor(3), await noteFor(4)].join(" | "));
   await topSave.click();
   await page.locator('[role=status]:has-text("Saved"):visible').waitFor();
@@ -2220,6 +2234,14 @@ const waMessage = (id, text) => ({
   await page.waitForSelector("[data-stock-formula]");
   const staffProduct = (await page.locator("main:visible").innerText()).replace(/\s+/g, " ");
   check("staff role: a product shows its stock but nothing of what it cost", staffProduct.includes("Available Stock") && !/Inventory Value|Average Purchase Cost|Total Purchased Value|Revenue Generated|Purchase Batches|Total cost/i.test(staffProduct) && (await page.locator("[data-prices]").count()) === 0 && (await page.locator("[data-add-variant]").count()) === 0, staffProduct.slice(0, 300));
+  {
+    // the "how many pieces" sum is theirs to use, though the prices are not theirs to change
+    const sums = page.locator("main:visible [data-any-quantity]");
+    await sums.locator("input").fill("6");
+    const answer = (await sums.locator("[data-any-quantity-total]").innerText()).replace(/\s+/g, " ").trim();
+    check("staff role: staff can work out the price of any number of pieces, and still can't change the prices", /^6 pieces = AED [\d,]+\.\d\d$/.test(answer) && (await page.locator('main:visible input[aria-label="Price for 1 piece"]').isDisabled()) && (await page.locator("main:visible [data-product-info] [name=description]").isDisabled()), answer);
+    await sums.locator("input").fill("");
+  }
   check("staff role: a product can't be changed, archived, restocked or marked damaged", (await page.locator('main:visible button:has-text("Archive Product"), main:visible button:has-text("Receive Stock"), main:visible button:has-text("Damaged / lost"), main:visible button:has-text("Use as stock"), main:visible button[aria-label="Add photos or videos"]').count()) === 0 && (await page.locator("main:visible [data-product-info] input[name=name]").isDisabled()) && (await page.locator('main:visible [data-product-info] button:has-text("Save")').count()) === 0);
   // counting the shelf is still theirs
   await page.locator('main:visible button:has-text("Fresh count")').click();

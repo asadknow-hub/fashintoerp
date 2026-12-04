@@ -4,6 +4,7 @@ import { askText } from "@/components/ask";
 import {
   Archive,
   ArchiveRestore,
+  Calculator,
   Check,
   Coins,
   Layers,
@@ -22,7 +23,7 @@ import {
 import type { MediaItem } from "@/components/media-manager";
 import { Badge } from "@/components/ui";
 import { formatMoney } from "@/lib/format";
-import { offerTotal, pieceCost } from "@/lib/offer";
+import { type Offer, offerTotal, pieceCost } from "@/lib/offer";
 import type { MediaMode } from "@/lib/media-rules";
 import { setArchived, updateProduct } from "../actions";
 import { MediaBlock } from "./media-block";
@@ -43,6 +44,64 @@ const typedAmount = (text: string) => {
   const value = Number(text.trim());
   return text.trim() !== "" && Number.isFinite(value) && value >= 0 ? value : null;
 };
+
+// Under the prices: type any number of pieces (6, 9…) and see what they
+// cost together, worked out from the prices above. It only adds up, nothing
+// is saved, so staff can use it too.
+function AnyQuantity({
+  one,
+  offer,
+  currency,
+  varies,
+}: {
+  one: number | null;
+  offer: Offer;
+  currency: string;
+  // The sizes and colors have prices of their own: there is no one price to add up.
+  varies: boolean;
+}) {
+  const [typed, setTyped] = useState("");
+  const pieces = /^\d{1,4}$/.test(typed.trim()) ? Number(typed.trim()) : null;
+  const total = one === null || pieces === null || pieces < 1 ? null : offerTotal(one, offer, pieces);
+  return (
+    <div
+      data-any-quantity
+      className="flex items-center gap-2 border-t border-stone-200 bg-brand-50/60 px-2.5 py-1.5 text-xs"
+    >
+      <label htmlFor="any-quantity" className="flex shrink-0 items-center gap-1.5 font-semibold whitespace-nowrap">
+        <Calculator className="size-3.5 text-brand" /> How many pieces?
+      </label>
+      <input
+        id="any-quantity"
+        inputMode="numeric"
+        aria-label="How many pieces"
+        value={typed}
+        onChange={(event) => setTyped(event.target.value.replace(/\D/g, "").slice(0, 4))}
+        // Enter here must not save the product.
+        onKeyDown={(event) => {
+          if (event.key === "Enter") event.preventDefault();
+        }}
+        placeholder="e.g. 6"
+        className="h-7 w-16 shrink-0 rounded-md border border-stone-200 bg-white px-2 text-sm font-semibold outline-none placeholder:font-normal placeholder:text-stone-400 focus:border-brand focus:ring-1 focus:ring-brand"
+      />
+      <span data-any-quantity-total className="min-w-0 flex-1 text-right whitespace-nowrap tabular-nums">
+        {total === null ? (
+          <span className="text-stone-400">
+            {pieces !== null && pieces >= 1 && one === null
+              ? varies
+                ? "Prices differ by size or color"
+                : "Type the price for 1 piece first"
+              : "Total COD shows here"}
+          </span>
+        ) : (
+          <>
+            {pieces} {pieces === 1 ? "piece" : "pieces"} = <b className="text-sm">{formatMoney(total, currency)}</b>
+          </>
+        )}
+      </span>
+    </div>
+  );
+}
 
 type Values = {
   name: string;
@@ -252,12 +311,10 @@ export function ProductTop({
 
         <section className="card p-4" data-product-info>
           <h2 className="mb-3 text-sm font-bold">Product Information</h2>
-          {/* For staff every box here is shown but can't be changed. */}
-          <fieldset
-            disabled={!canEdit}
-            className="grid min-w-0 gap-4 max-md:grid-cols-1 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]"
-          >
-            <div className="space-y-2.5">
+          {/* For staff every box here is shown but can't be changed (all but
+              the "how many pieces" box under the prices, which only adds up). */}
+          <div className="grid min-w-0 gap-4 max-md:grid-cols-1 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+            <fieldset disabled={!canEdit} className="min-w-0 space-y-2.5">
               <label className="block">
                 <span className="label">
                   Name <span className="text-rose-600">*</span>
@@ -317,13 +374,14 @@ export function ProductTop({
                   />
                 </label>
               </div>
-            </div>
+            </fieldset>
 
             <dl className="space-y-2 xl:border-l xl:border-stone-200 xl:pl-4">
               <div
                 data-price-table
                 className="overflow-hidden rounded-lg border border-stone-200"
               >
+                <fieldset disabled={!canEdit} className="min-w-0">
                 <table className="w-full text-xs tabular-nums">
                   <thead>
                     <tr className="bg-brand-50 text-left">
@@ -418,6 +476,17 @@ export function ProductTop({
                     })}
                   </tbody>
                 </table>
+                </fieldset>
+                <AnyQuantity
+                  one={typedAmount(values.price)}
+                  offer={{
+                    price2: typedAmount(values.price2),
+                    price3: typedAmount(values.price3),
+                    price4: typedAmount(values.price4),
+                  }}
+                  currency={currency}
+                  varies={price.varies}
+                />
               </div>
               {canEdit && (
                 <div className="flex items-center gap-3">
@@ -459,7 +528,7 @@ export function ProductTop({
                 </div>
               )}
             </dl>
-          </fieldset>
+          </div>
         </section>
       </div>
     </form>
