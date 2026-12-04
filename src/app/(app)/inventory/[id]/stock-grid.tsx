@@ -1,7 +1,7 @@
 "use client";
 
 import { askText, confirmBox } from "@/components/ask";
-import { Pencil, Shirt } from "lucide-react";
+import { Layers, Pencil, Shirt } from "lucide-react";
 import {
   startTransition,
   useActionState,
@@ -15,9 +15,11 @@ import {
   adjustStockGrid,
   applyCount,
   deleteCount,
+  fixBatchFromCount,
   renameOption,
   saveCount,
 } from "../actions";
+import { type CountedLine, CountIntoBatch, type FixBatch } from "./count-into-batch";
 import { RemoveOption } from "./option-remove";
 
 // The small pencil beside a color or a size: puts its name right on every
@@ -76,6 +78,8 @@ export type CountSnapshot = {
   when: string;
   by: string | null;
   applied: string | null;
+  // The purchase batch it was used to put right, if that is how it was used.
+  batch: string | null;
   lines: { variantId: string; counted: number; system: number }[];
 };
 
@@ -108,6 +112,8 @@ export function StockGrid({
   colors,
   counts,
   canEdit,
+  batches,
+  currency,
 }: {
   // Staff can save a fresh count of the shelf; taking stock off, or making
   // the stock follow a count, is for Owners and the System Admin.
@@ -117,6 +123,9 @@ export function StockGrid({
   sizes: (string | null)[];
   colors: (string | null)[];
   counts: CountSnapshot[];
+  // The purchase batches a count can be set against (none for staff).
+  batches: FixBatch[];
+  currency: string;
 }) {
   // One save path for all three modes, so the editor always closes in the
   // same screen update that brings the fresh numbers.
@@ -137,6 +146,14 @@ export function StockGrid({
   const [editing, setEditing] = useState<CountSnapshot | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [working, startWork] = useTransition();
+  // "Fix a batch": the count on show in its pop-up, either the one being
+  // typed (`countId` is then the snapshot being edited, if any) or a saved one.
+  const [fixing, setFixing] = useState<{
+    lines: CountedLine[];
+    countId: string | null;
+    typed: boolean;
+  } | null>(null);
+  const [fixError, setFixError] = useState<string | null>(null);
   // A rename that was refused (the name is taken, say).
   const [renameError, setRenameError] = useState<string | null>(null);
 
@@ -240,6 +257,44 @@ export function StockGrid({
       });
     });
 
+  // The count being typed, as the pop-up needs it. (Against the true stock
+  // number, as "Use as stock" does, even where the grid reads a size below
+  // zero as empty.)
+  const typedLines = (): CountedLine[] =>
+    variants
+      .filter((v) => typedNumber(v) !== null)
+      .map((v) => ({
+        variantId: v.id,
+        counted: typedNumber(v)!,
+        expected: editing?.lines.find((line) => line.variantId === v.id)?.system ?? v.stock + v.held,
+      }));
+  const fixBatch = (batchId: string, shown: Record<string, number>) => {
+    if (!fixing) return;
+    const job = fixing;
+    startWork(async () => {
+      const outcome = await fixBatchFromCount(productId, batchId, {
+        countId: job.countId,
+        note: job.typed ? note : null,
+        counted: job.typed
+          ? Object.fromEntries(job.lines.map((line) => [line.variantId, line.counted]))
+          : null,
+        shown,
+      });
+      startTransition(() => {
+        if (outcome?.error) {
+          setFixError(outcome.error);
+          return;
+        }
+        setFixing(null);
+        setFixError(null);
+        setError(null);
+        setNotice(outcome?.ok ?? null);
+        setMode(null);
+        setEditing(null);
+      });
+    });
+  };
+
   const plural = (n: number, word: string) =>
     `${n} ${word}${n === 1 ? "" : "s"}`;
 
@@ -254,6 +309,8 @@ export function StockGrid({
             <span className="text-xs text-stone-600">
               {editing ? `Editing the count from ${editing.when}. ` : ""}
               {modes[mode].hint}
+              {mode === "count" && canEdit && batches.length > 0 &&
+                " If a batch was counted wrong when it came in, use Fix a batch instead."}
             </span>
           ) : (
             <div className="flex flex-wrap items-center gap-1.5">
@@ -482,6 +539,21 @@ export function StockGrid({
               >
                 Cancel
               </button>
+              {mode === "count" && canEdit && batches.length > 0 && (
+                <button
+                  type="button"
+                  data-fix-batch
+                  disabled={pending || working || counted.length === 0}
+                  title="A batch was counted wrong when it came in? Set this count against it."
+                  onClick={() => {
+                    setFixError(null);
+                    setFixing({ lines: typedLines(), countId: editing?.id ?? null, typed: true });
+                  }}
+                  className="btn-secondary btn-sm"
+                >
+                  <Layers className="size-4" /> Fix a batch
+                </button>
+              )}
               <button
                 type="button"
                 onClick={save}
@@ -519,7 +591,8 @@ export function StockGrid({
             <h3 className="bg-stone-50 px-4 py-1.5 text-xs font-bold text-stone-700">
               Count snapshots
               <span className="ml-2 font-normal tracking-normal normal-case">
-                A count changes stock only when {canEdit ? "you press" : "an Owner presses"} Use as stock.
+                A count changes stock only when {canEdit ? "you press" : "an Owner presses"} Use as stock
+                {canEdit ? " or Fix a batch" : ""}.
                 Deleting one changes nothing.
               </span>
             </h3>
@@ -549,7 +622,7 @@ export function StockGrid({
                       )}
                       {count.applied && (
                         <span className="rounded bg-stone-200 px-1.5 py-0.5 text-[11px] font-medium">
-                          Used as stock {count.applied}
+                          {count.batch ? `Corrected the batch “${count.batch}”` : "Used as stock"} {count.applied}
                         </span>
                       )}
                       <span className="ml-auto flex flex-wrap gap-1">
@@ -587,6 +660,29 @@ export function StockGrid({
                             className="btn-secondary btn-sm"
                           >
                             Use as stock
+                          </button>
+                        )}
+                        {canEdit && !count.applied && batches.length > 0 && (
+                          <button
+                            type="button"
+                            data-fix-batch
+                            disabled={working}
+                            title="A batch was counted wrong when it came in? Set this count against it."
+                            onClick={() => {
+                              setFixError(null);
+                              setFixing({
+                                lines: count.lines.map((line) => ({
+                                  variantId: line.variantId,
+                                  counted: line.counted,
+                                  expected: line.system,
+                                })),
+                                countId: count.id,
+                                typed: false,
+                              });
+                            }}
+                            className="btn-secondary btn-sm"
+                          >
+                            Fix a batch
                           </button>
                         )}
                         {canEdit && (
@@ -691,6 +787,21 @@ export function StockGrid({
           </div>
         )}
       </Block>
+      {fixing && (
+        <CountIntoBatch
+          batches={batches}
+          variants={variants}
+          lines={fixing.lines}
+          currency={currency}
+          busy={working}
+          error={fixError}
+          onClose={() => {
+            setFixing(null);
+            setFixError(null);
+          }}
+          onConfirm={fixBatch}
+        />
+      )}
     </div>
   );
 }

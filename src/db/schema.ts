@@ -265,6 +265,10 @@ export const stockCounts = pgTable(
     note: text("note"),
     // Set when someone chose to make the real stock match this count.
     appliedAt: timestamp("applied_at", { withTimezone: true }),
+    // When the count was used to put a purchase batch right (the batch was
+    // counted wrong when it came in): that batch's name. Empty when the
+    // count was used as the stock, or not used at all.
+    appliedBatch: text("applied_batch"),
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: createdAt(),
   },

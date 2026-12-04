@@ -16,7 +16,7 @@ import {
 } from "@/db/schema";
 import { audit, productSubject } from "@/lib/audit";
 import { requireUser } from "@/lib/auth";
-import { amount, isUuid, optional, text, wholeNumber } from "@/lib/format";
+import { amount, isUuid, optional, text, variantLabel, wholeNumber } from "@/lib/format";
 import { isOurUrl, removeFile, sameStore } from "@/lib/media";
 import { shelfHeld } from "@/lib/shelf";
 import { cleanTag } from "@/lib/media-rules";
@@ -1340,6 +1340,216 @@ export async function applyCount(countId: string): Promise<ActionState> {
     if (err instanceof StockError) return { error: err.message };
     throw err;
   }
+}
+
+// A fresh count set against one purchase batch, for when that batch was
+// counted wrong on the day it came in: the batch's numbers move by what the
+// count found, and the stock moves with them (as a correction of what was
+// bought, not as pieces lost or found). What one piece cost stays as it
+// was, so the batch's total follows its pieces.
+//
+// The count is either typed just now (`counted`), or a snapshot saved
+// earlier (`countId` alone). Either way it is kept in the list of counts,
+// marked with the batch it corrected.
+//
+// `shown` is the difference the pop-up showed for each size and color. If
+// the stock moved in the meantime the two no longer agree, and nothing is
+// changed: what was confirmed is what is done.
+export async function fixBatchFromCount(
+  productId: string,
+  batchId: string,
+  input: {
+    countId: string | null;
+    note: string | null;
+    counted: Record<string, number> | null;
+    shown: Record<string, number>;
+  },
+): Promise<ActionState> {
+  const user = await requireUser();
+  if (user.role === "staff") return NOT_FOR_STAFF;
+  const countId = input?.countId ?? null;
+  if (!isUuid(String(productId)) || !isUuid(String(batchId)) || (countId !== null && !isUuid(String(countId)))) {
+    return { error: "That record no longer exists." };
+  }
+  const typed =
+    input?.counted && typeof input.counted === "object" ? new Map(Object.entries(input.counted)) : null;
+  const shown = input?.shown && typeof input.shown === "object" ? input.shown : {};
+  const note = typeof input?.note === "string" ? input.note.trim().slice(0, 500) || null : null;
+  if (!typed && !countId) return { error: "Type what you counted in at least one box." };
+
+  let done: { name: string; from: number; to: number };
+  try {
+    done = await db.transaction(async (tx) => {
+      const items = await tx
+        .select({ id: variants.id, stock: variants.stock, size: variants.size, color: variants.color })
+        .from(variants)
+        .where(eq(variants.productId, productId))
+        .for("update");
+      const [batch] = await tx
+        .select({
+          id: stockPurchases.id,
+          note: stockPurchases.note,
+          units: stockPurchases.units,
+          totalCost: stockPurchases.totalCost,
+        })
+        .from(stockPurchases)
+        .where(and(eq(stockPurchases.id, batchId), eq(stockPurchases.productId, productId)))
+        .for("update");
+      if (!batch) throw new StockError("That batch no longer exists.");
+      const inBatch = new Map(
+        (
+          await tx
+            .select({ variantId: stockPurchaseLines.variantId, quantity: stockPurchaseLines.quantity })
+            .from(stockPurchaseLines)
+            .where(eq(stockPurchaseLines.purchaseId, batch.id))
+        ).map((line) => [line.variantId, line.quantity]),
+      );
+      if (inBatch.size === 0) {
+        throw new StockError("This batch has no sizes and colors recorded, so a count can't be set against it.");
+      }
+
+      // The count: what was found, and what the shelf should have held.
+      const first = new Map<string, number>();
+      let saved: { variantId: string; counted: number; expected: number }[] = [];
+      if (countId) {
+        const [count] = await tx
+          .select({ appliedAt: stockCounts.appliedAt, createdAt: stockCounts.createdAt })
+          .from(stockCounts)
+          .where(and(eq(stockCounts.id, countId), eq(stockCounts.productId, productId)))
+          .for("update");
+        if (!count) throw new StockError("That count no longer exists.");
+        if (count.appliedAt) throw new StockError("That count was already used.");
+        if (!typed && Date.now() - count.createdAt.getTime() > COUNT_DAYS * 24 * 60 * 60 * 1000) {
+          throw new StockError(
+            `This count is more than ${COUNT_DAYS} days old. Count again and use the new count.`,
+          );
+        }
+        saved = (
+          await tx
+            .select({
+              variantId: stockCountLines.variantId,
+              counted: stockCountLines.counted,
+              expected: stockCountLines.systemStock,
+            })
+            .from(stockCountLines)
+            .where(eq(stockCountLines.countId, countId))
+        ).map((line) => ({ ...line }));
+        for (const line of saved) first.set(line.variantId, line.expected);
+      }
+      const held = await shelfHeld({ variantIds: items.map((item) => item.id) });
+      const lines = typed
+        ? items
+            .filter((item) => typed.has(item.id))
+            .map((item) => ({
+              variantId: item.id,
+              counted: Number(typed.get(item.id)),
+              // When a snapshot is being changed, each piece keeps the number it was first compared with.
+              expected: first.get(item.id) ?? item.stock + (held.get(item.id) ?? 0),
+            }))
+        : saved;
+      if (lines.length === 0) throw new StockError("Type what you counted in at least one box.");
+
+      let moved = 0;
+      for (const line of lines) {
+        if (!Number.isInteger(line.counted) || line.counted < 0 || line.counted > 1_000_000) {
+          throw new StockError("Use whole numbers, 0 or more.");
+        }
+        const item = items.find((one) => one.id === line.variantId);
+        if (!item) throw new StockError("One of the sizes or colors no longer exists. Count again.");
+        const change = line.counted - line.expected;
+        if (Number(shown[line.variantId] ?? 0) !== change) {
+          throw new StockError(
+            "The stock of this product changed while the pop-up was open. Nothing was changed: look at the numbers again.",
+          );
+        }
+        if (change === 0) continue;
+        const had = inBatch.get(line.variantId) ?? 0;
+        if (had + change < 0) {
+          throw new StockError(
+            `This batch only had ${had} of ${variantLabel(item)}, and the count found ${-change} fewer. Pick another batch, or use the count as stock.`,
+          );
+        }
+        // As with a count used as stock: the shelf itself (the stock plus
+        // the pieces waiting to be sent out) can't be left below zero.
+        if (change < 0 && item.stock + (held.get(item.id) ?? 0) + change < 0) {
+          throw new StockError(
+            "Too much of this product was sold since the count was taken. Count again and use the new count.",
+          );
+        }
+        await changeStock(tx, {
+          variantId: line.variantId,
+          change,
+          reason: "purchase",
+          note: `Batch corrected from a fresh count${batch.note ? `: ${batch.note}` : ""}`,
+          userId: user.id,
+          short: true,
+        });
+        inBatch.set(line.variantId, had + change);
+        moved++;
+      }
+      if (moved === 0) {
+        throw new StockError("This count matches the stock, so there is nothing to correct in a batch.");
+      }
+      const kept = [...inBatch].filter(([, quantity]) => quantity > 0);
+      const units = kept.reduce((sum, [, quantity]) => sum + quantity, 0);
+      if (units === 0) {
+        throw new StockError("That would leave the batch with no pieces at all. Delete the batch instead.");
+      }
+      // What one piece cost stays; the total follows the pieces.
+      const totalCost =
+        batch.totalCost === null || batch.units <= 0
+          ? batch.totalCost
+          : ((Number(batch.totalCost) / batch.units) * units).toFixed(2);
+      await tx.update(stockPurchases).set({ units, totalCost }).where(eq(stockPurchases.id, batch.id));
+      await tx.delete(stockPurchaseLines).where(eq(stockPurchaseLines.purchaseId, batch.id));
+      await tx
+        .insert(stockPurchaseLines)
+        .values(kept.map(([variantId, quantity]) => ({ purchaseId: batch.id, variantId, quantity })));
+      await recost(tx, productId);
+
+      // The count is kept, marked with the batch it put right.
+      const name = batch.note ?? "Stock received";
+      let id = countId;
+      if (id) {
+        await tx
+          .update(stockCounts)
+          .set({ appliedAt: new Date(), appliedBatch: name, ...(typed ? { note } : {}) })
+          .where(eq(stockCounts.id, id));
+        if (typed) await tx.delete(stockCountLines).where(eq(stockCountLines.countId, id));
+      } else {
+        const [created] = await tx
+          .insert(stockCounts)
+          .values({ productId, note, createdBy: user.id, appliedAt: new Date(), appliedBatch: name })
+          .returning({ id: stockCounts.id });
+        id = created.id;
+      }
+      if (typed) {
+        await tx.insert(stockCountLines).values(
+          lines.map((line) => ({
+            countId: id!,
+            variantId: line.variantId,
+            counted: line.counted,
+            systemStock: line.expected,
+          })),
+        );
+      }
+      return { name, from: batch.units, to: units };
+    });
+  } catch (err) {
+    if (err instanceof StockError) return { error: err.message };
+    throw err;
+  }
+  await audit(user, {
+    area: "stock",
+    action: "stock.count_into_batch",
+    subject: await productSubject(productId),
+    summary: `Corrected the purchase batch "${done.name}" from a fresh count: ${done.from} → ${done.to} pieces`,
+    productId,
+  });
+  pagesChanged();
+  return {
+    ok: `Batch "${done.name}" corrected by what the count found: ${done.from} → ${done.to} pieces. The stock was corrected with it.`,
+  };
 }
 
 /* ---------- Photos and videos ---------- */

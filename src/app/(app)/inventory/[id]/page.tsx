@@ -151,6 +151,7 @@ export default async function ProductPage({
         note: stockCounts.note,
         createdAt: stockCounts.createdAt,
         appliedAt: stockCounts.appliedAt,
+        appliedBatch: stockCounts.appliedBatch,
         by: users.name,
       })
       .from(stockCounts)
@@ -427,12 +428,32 @@ export default async function ProductPage({
             }))}
             sizes={sizes}
             colors={colors}
+            currency={currency}
+            // The batches a count can be set against (for Owners): the ones
+            // that say how many of each size and color came in.
+            batches={
+              canEdit
+                ? purchases
+                    .map((purchase) => ({
+                      id: purchase.id,
+                      date: formatDate(purchase.createdAt, timezone),
+                      note: purchase.note,
+                      units: purchase.units,
+                      totalCost: purchase.totalCost === null ? null : Number(purchase.totalCost),
+                      lines: purchaseLines
+                        .filter((line) => line.purchaseId === purchase.id)
+                        .map((line) => ({ variantId: line.variantId, quantity: line.quantity })),
+                    }))
+                    .filter((batch) => batch.lines.length > 0)
+                : []
+            }
             counts={countRows.map((count) => ({
               id: count.id,
               note: count.note,
               when: formatDateTime(count.createdAt, timezone),
               by: count.by,
               applied: count.appliedAt ? formatDateTime(count.appliedAt, timezone) : null,
+              batch: count.appliedBatch,
               lines: countLines
                 .filter((line) => line.countId === count.id)
                 .map(({ variantId, counted, system }) => ({ variantId, counted, system })),

@@ -403,6 +403,69 @@ const waMessage = (id, text) => ({
   await dialog.locator('button:has-text("Save changes")').click();
   await dialog.waitFor({ state: "detached" });
   check("lowering a batch takes the pieces back out", (await grandTotal()) === "70" && (await footer("units")) === "73");
+
+  // a fresh count set against a batch: the batch was counted wrong when it came in
+  {
+    const q = (query) => execSync(`PGPASSWORD=erp psql -h localhost -U erp fashinto -Atc "${query}"`).toString().trim();
+    const shouldBe = async () => Number(/should be (\d+)/.exec(await stock.locator('td:has(input[aria-label="Black S"])').innerText())[1]);
+    const compare = dialog.locator("[data-count-into-batch]");
+    const rowOf = async (label) => (await compare.locator(`[data-compare-row="${label}"]`).innerText()).replace(/\s+/g, " ").trim();
+    const pick = async (text) => {
+      const value = await compare.locator('select[aria-label="Batch"] option').evaluateAll((options, wanted) => options.find((option) => option.textContent.includes(wanted))?.value, text);
+      await compare.locator('select[aria-label="Batch"]').selectOption(value);
+    };
+    const countsBefore = await snapshots.count();
+    const totalBefore = Number(await grandTotal());
+    const paidBefore = await footer("paid");
+
+    // typed just now: two more Black S on the shelf than the system has
+    await stock.locator('button:has-text("Fresh count")').click();
+    const base = await shouldBe();
+    await stock.locator('input[aria-label="Black S"]').fill(String(base + 2));
+    await stock.locator('input[aria-label="Black M"]').fill(String(Number(/should be (\d+)/.exec(await stock.locator('td:has(input[aria-label="Black M"])').innerText())[1])));
+    await stock.locator("[data-fix-batch]").click();
+    await compare.waitFor();
+    const unpicked = { row: await rowOf("S / Black"), off: await dialog.locator('button:has-text("Correct this batch")').isDisabled(), choices: await compare.locator('select[aria-label="Batch"] option').count() };
+    await pick("4 pieces");
+    const picked = { row: await rowOf("S / Black"), same: await rowOf("M / Black"), total: (await compare.locator("[data-compare-total]").innerText()).replace(/\s+/g, " ").trim(), after: (await compare.locator("[data-batch-after]").innerText()).replace(/\s+/g, " ").trim() };
+    check("fix a batch: the count and the batch are shown side by side, once a batch is picked", unpicked.row === `S / Black ${base} ${base + 2} +2 — —` && unpicked.off && picked.row === `S / Black ${base} ${base + 2} +2 4 6` && /^M \/ Black \d+ \d+ matches 0 0$/.test(picked.same) && picked.total.endsWith("+2 4 6") && picked.after.includes("from 4 to 6 pieces") && picked.after.includes("Unit cost stays AED 1,800.00; total cost AED 7,200.00 → AED 10,800.00"), JSON.stringify({ unpicked, picked }));
+    await dialog.locator('button:has-text("Correct this batch")').click();
+    await dialog.waitFor({ state: "detached" });
+    await stock.locator('[role=status]:has-text("corrected by what the count found: 4 → 6 pieces")').waitFor();
+    check("fix a batch: the batch and the stock move by what the count found; the unit cost stays", (await lotText(2)).includes("6 AED 1,800.00 AED 10,800.00") && Number(await grandTotal()) === totalBefore + 2 && (await snapshots.count()) === countsBefore + 1 && (await snapText()).includes("Corrected the batch “Stock received”") && (await snapshots.first().locator('button:has-text("Edit"), button:has-text("Use as stock"), [data-fix-batch]').count()) === 0 && q("select reason || ' ' || change || ' ' || note from stock_movements order by created_at desc limit 1") === "purchase 2 Batch corrected from a fresh count: Stock received", (await lotText(2)) + " | " + (await grandTotal()) + " | " + (await snapText()));
+
+    // a count that would take more out of the batch than it ever had is refused, before anything is changed
+    await stock.locator('button:has-text("Fresh count")').click();
+    const now = await shouldBe();
+    await stock.locator('input[aria-label="Black S"]').fill(String(now - 7));
+    await stock.locator("[data-fix-batch]").click();
+    await compare.waitFor();
+    await pick("6 pieces");
+    check("fix a batch: a batch can't lose more pieces than it had", (await compare.locator("[role=alert]").innerText()).includes("This batch only had 6 of S / Black, and the count found 7 fewer") && (await dialog.locator('button:has-text("Correct this batch")').isDisabled()), await compare.innerText());
+    await dialog.locator('button:has-text("Cancel")').click();
+    await dialog.waitFor({ state: "detached" });
+
+    // a saved snapshot can be set against a batch too: two fewer puts the batch back
+    await stock.locator('input[aria-label="Black S"]').fill(String(now - 2));
+    await stock.locator('button:has-text("Save count")').click();
+    await stock.locator('input[aria-label="Black S"]').waitFor({ state: "detached" });
+    await snapshots.first().locator("[data-fix-batch]").click();
+    await compare.waitFor();
+    await pick("6 pieces");
+    const back = await rowOf("S / Black");
+    await dialog.locator('button:has-text("Correct this batch")').click();
+    await dialog.waitFor({ state: "detached" });
+    await stock.locator('[role=status]:has-text("6 → 4 pieces")').waitFor();
+    check("fix a batch: a saved count can be set against a batch as well", back === `S / Black ${now} ${now - 2} −2 6 4` && (await lotText(2)).includes("4 AED 1,800.00 AED 7,200.00") && Number(await grandTotal()) === totalBefore && (await footer("paid")) === paidBefore && (await snapText()).includes("Corrected the batch"), back + " | " + (await lotText(2)) + " | " + (await grandTotal()));
+    // the two counts are taken off the list again (deleting a count changes nothing)
+    for (let i = 0; i < 2; i++) {
+      onceAsk(page, (d) => d.accept());
+      await snapshots.first().locator('button:has-text("Delete")').click();
+      await answerAsk(page);
+      await page.waitForFunction((n) => document.querySelectorAll("#variants [data-count]").length === n, countsBefore + 1 - i);
+    }
+    check("fix a batch: deleting the counts afterwards leaves the batch and the stock as corrected", (await snapshots.count()) === countsBefore && Number(await grandTotal()) === totalBefore && (await lotText(2)).includes("4 AED 1,800.00 AED 7,200.00"));
+  }
   // the pop-up closes with Escape and Cancel, saving nothing
   await lots.nth(1).click();
   await dialog.locator('input[aria-label="White S"]').fill("9");
@@ -2245,6 +2308,7 @@ const waMessage = (id, text) => ({
   check("staff role: a product can't be changed, archived, restocked or marked damaged", (await page.locator('main:visible button:has-text("Archive Product"), main:visible button:has-text("Receive Stock"), main:visible button:has-text("Damaged / lost"), main:visible button:has-text("Use as stock"), main:visible button[aria-label="Add photos or videos"]').count()) === 0 && (await page.locator("main:visible [data-product-info] input[name=name]").isDisabled()) && (await page.locator('main:visible [data-product-info] button:has-text("Save")').count()) === 0);
   // counting the shelf is still theirs
   await page.locator('main:visible button:has-text("Fresh count")').click();
+  check("staff role: setting a count against a batch is not for staff", (await page.locator("main:visible [data-fix-batch]").count()) === 0);
   await page.locator('main:visible input[aria-label="Black S"]').fill("12");
   await page.locator('main:visible button:has-text("Save count")').click();
   await page.locator('main:visible [role=status]:has-text("Count saved as a snapshot")').waitFor();
