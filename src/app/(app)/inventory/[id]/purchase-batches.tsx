@@ -9,7 +9,7 @@ import { Modal } from "@/components/modal";
 import { Block } from "@/components/ui";
 import { colorDot } from "@/lib/colors";
 import { formatMoney } from "@/lib/format";
-import { deletePurchase, saveBatch } from "../actions";
+import { batchDeleteEffect, deletePurchase, saveBatch } from "../actions";
 
 export type Batch = {
   id: string;
@@ -42,6 +42,7 @@ export function PurchaseBatches({
   sizes,
   colors,
   currency,
+  pending: owed = 0,
 }: {
   productId: string;
   batches: Batch[];
@@ -49,6 +50,8 @@ export function PurchaseBatches({
   sizes: (string | null)[];
   colors: (string | null)[];
   currency: string;
+  // Pieces sold on orders with no stock on record behind them.
+  pending?: number;
 }) {
   // One save path, so the pop-up closes in the same screen update that
   // brings the fresh numbers.
@@ -74,6 +77,44 @@ export function PurchaseBatches({
   const show = (id: string) => {
     setError(null);
     setOpen(id);
+  };
+
+  // Deleting asks first, and says what happens to pieces already sold.
+  const [asking, setAsking] = useState(false);
+  const remove = async (batch: Batch) => {
+    if (asking || pending) return;
+    setAsking(true);
+    try {
+      const recordOnly = batch.lines.length === 0;
+      const effect = recordOnly ? null : await batchDeleteEffect(batch.id);
+      const few = (n: number, one: string, many: string) => (n === 1 ? one : many);
+      const question = recordOnly
+        ? "Delete this purchase record? Stock will not change."
+        : !effect || (effect.pending === 0 && effect.dropped === 0)
+          ? `Delete this batch? Its ${batch.units} pieces will be taken out of stock.`
+          : [
+              `Delete this batch? Its ${batch.units} ${few(batch.units, "piece goes", "pieces go")} out of stock.`,
+              effect.pending > 0
+                ? `${effect.pending} of them ${few(effect.pending, "was", "were")} already sold on orders: ${few(effect.pending, "that one stays", "those stay")} as pending allocation, and the next stock you add covers ${few(effect.pending, "it", "them")} first.`
+                : null,
+              effect.waiting > 0
+                ? `${effect.waiting} ${few(effect.waiting, "is", "are")} on orders not sent out yet: those orders will show as waiting for stock.`
+                : null,
+              effect.dropped > 0
+                ? `${effect.dropped} ${few(effect.dropped, "piece", "pieces")} written off as damaged or corrected will no longer count.`
+                : null,
+            ]
+              .filter(Boolean)
+              .join(" ");
+      const yes = await confirmBox(question, {
+        title: recordOnly ? "Delete purchase record" : "Delete batch",
+        yes: "Delete",
+        danger: true,
+      });
+      if (yes) startTransition(() => run({ kind: "delete", batchId: batch.id }));
+    } finally {
+      setAsking(false);
+    }
   };
 
   // The "Receive Stock" button at the top of the page opens the pop-up too.
@@ -113,7 +154,7 @@ export function PurchaseBatches({
               <th className="th text-center">Units Purchased</th>
               <th className="th text-right">Unit Cost</th>
               <th className="th text-right">Total Cost</th>
-              <th className="th w-8 rounded-r-lg" />
+              <th className="th w-14 rounded-r-lg" />
             </tr>
           </thead>
           <tbody>
@@ -146,13 +187,27 @@ export function PurchaseBatches({
                     formatMoney(batch.totalCost, currency)
                   )}
                 </td>
-                <td data-m="hide" className="td text-stone-400">
+                <td data-m="hide" className="td whitespace-nowrap text-stone-400">
                   <button
                     type="button"
                     aria-label="Edit this batch"
                     className="cursor-pointer rounded p-0.5 hover:text-brand"
                   >
                     <Pencil className="size-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    data-delete-batch
+                    aria-label="Delete batch"
+                    title="Delete this batch"
+                    disabled={asking || pending}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      remove(batch);
+                    }}
+                    className="ml-1.5 cursor-pointer rounded p-0.5 hover:text-rose-700 disabled:opacity-50"
+                  >
+                    <Trash2 className="size-3.5" />
                   </button>
                 </td>
               </tr>
@@ -176,6 +231,18 @@ export function PurchaseBatches({
             </tr>
           </tfoot>
         </table>
+        {owed > 0 && (
+          <p
+            data-pending-allocation
+            className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900"
+          >
+            <b>
+              {owed} {owed === 1 ? "piece" : "pieces"} pending allocation.
+            </b>{" "}
+            {owed === 1 ? "It was" : "They were"} sold on orders with no stock on record behind{" "}
+            {owed === 1 ? "it" : "them"}. The next stock you add covers {owed === 1 ? "it" : "them"} first.
+          </p>
+        )}
       </div>
 
       {open !== null && (open === "new" || editing) && (
@@ -188,12 +255,12 @@ export function PurchaseBatches({
           colors={colors}
           currency={currency}
           error={error}
-          pending={pending}
+          pending={pending || asking}
           onClose={() => setOpen(null)}
           onSave={(data) =>
             startTransition(() => run({ kind: "save", batchId: editing?.id ?? null, data }))
           }
-          onDelete={() => startTransition(() => run({ kind: "delete", batchId: editing!.id }))}
+          onDelete={() => remove(editing!)}
         />
       )}
     </Block>
@@ -607,20 +674,7 @@ function BatchModal({
               type="button"
               disabled={pending}
               aria-label="Delete this batch"
-              onClick={async () => {
-                const question = recordOnly
-                  ? "Delete this purchase record? Stock will not change."
-                  : `Delete this batch? Its ${batch.units} pieces will be taken out of stock.`;
-                if (
-                  await confirmBox(question, {
-                    title: recordOnly ? "Delete purchase record" : "Delete batch",
-                    yes: "Delete",
-                    danger: true,
-                  })
-                ) {
-                  onDelete();
-                }
-              }}
+              onClick={onDelete}
               className="btn-secondary text-rose-700"
             >
               <Trash2 className="size-4" /> Delete

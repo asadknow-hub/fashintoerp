@@ -281,6 +281,9 @@ export default async function ProductPage({
   // Only pieces that are there are worth something: a size that is owed to
   // orders (its stock is below zero) counts as none.
   const onShelf = items.reduce((sum, v) => sum + Math.max(0, v.stock), 0);
+  // Pieces sold on orders with no stock on record behind them: the next
+  // stock that comes in covers them first.
+  const pendingPieces = items.reduce((sum, v) => sum + Math.max(0, -v.stock), 0);
   const shelfCost = items.reduce((sum, v) => sum + Math.max(0, v.stock) * Number(v.cost), 0);
   const averageCost = paidUnits
     ? paidTotal / paidUnits
@@ -309,7 +312,7 @@ export default async function ProductPage({
     },
     {
       label: "Available Stock",
-      value: `${available} units`,
+      value: pendingPieces > 0 ? `${onShelf} units · ${pendingPieces} pending` : `${available} units`,
       icon: Package,
       tone: "bg-emerald-50 border-emerald-100",
       iconTone: "bg-emerald-100 text-emerald-600",
@@ -354,7 +357,7 @@ export default async function ProductPage({
         metrics={{
           // Costs are not sent to a staff member's screen at all.
           averageCost: canEdit ? formatMoney(averageCost, currency) : "",
-          available: `${available} units`,
+          available: `${pendingPieces > 0 ? onShelf : available} units`,
           purchasedValue: canEdit ? formatMoney(paidTotal, currency) : "",
         }}
         media={media}
@@ -388,7 +391,10 @@ export default async function ProductPage({
         <span>
           {purchased} purchased − {sold} sold
           {other < 0 && ` − ${-other} damaged or corrected`}
-          {other > 0 && ` + ${other} corrected`} = {available} available
+          {other > 0 && ` + ${other} corrected`} = {pendingPieces > 0 ? onShelf : available} available
+          {pendingPieces > 0 && (
+            <span data-formula-pending> − {pendingPieces} pending allocation</span>
+          )}
         </span>
       </p>
 
@@ -399,6 +405,7 @@ export default async function ProductPage({
           <PurchaseBatches
             productId={product.id}
             currency={currency}
+            pending={pendingPieces}
             variants={items.map((v) => ({ id: v.id, size: v.size, color: v.color, stock: v.stock }))}
             sizes={sizes}
             colors={colors}
@@ -498,7 +505,7 @@ export default async function ProductPage({
                       },
                     ]
                   : []),
-                { label: "Remaining Units", value: String(available), icon: PackageCheck },
+                { label: "Remaining Units", value: String(pendingPieces > 0 ? onShelf : available), icon: PackageCheck },
               ].map((row) => (
                 <div key={row.label} className="flex items-center gap-3">
                   <row.icon className="size-4 shrink-0 text-brand" />

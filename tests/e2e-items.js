@@ -1138,6 +1138,76 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     sql(`delete from customers where id in ('${buyer}', '${other}')`);
   }
 
+  // Deleting a batch some of which was sold: the sold pieces stay, as pending allocation.
+  {
+    const tee = sql("insert into products (name) values ('Reset Tee') returning id").split("\n")[0];
+    const piece = (size) => sql(`insert into variants (product_id, sku, size, price) values ('${tee}', 'RT-${size}', '${size}', 50) returning id`).split("\n")[0];
+    const [small, medium, large] = ["S", "M", "L"].map(piece);
+    const move = (variant, change, reason, order = "null") => sql(`with m as (insert into stock_movements (variant_id, change, reason, order_id) values ('${variant}', ${change}, '${reason}', ${order})) update variants set stock = stock + (${change}) where id = '${variant}'`);
+    const lot = (note, lines) => {
+      const id = sql(`insert into stock_purchases (product_id, units, note) values ('${tee}', ${lines.reduce((sum, [, n]) => sum + n, 0)}, '${note}') returning id`).split("\n")[0];
+      for (const [variant, n] of lines) sql(`insert into stock_purchase_lines (purchase_id, variant_id, quantity) values ('${id}', '${variant}', ${n})`);
+      return id;
+    };
+    lot("Opening stock", [[small, 10], [medium, 10], [large, 5]]);
+    for (const [variant, n] of [[small, 10], [medium, 10], [large, 5]]) move(variant, n, "opening");
+    sql("select pg_sleep(0.05)");
+    lot("Top up", [[medium, 3]]);
+    move(medium, 3, "purchase");
+    // two pieces went out to a customer, one is on an order not sent out yet; some were damaged
+    const someone = sql("select id from customers order by created_at limit 1");
+    const order = (ref, status, n) => {
+      const id = sql(`insert into orders (customer_id, status, payment, total, cod_amount, tracking_number ${status === "shipped" ? ", dispatched_at" : ""}) values ('${someone}', '${status}', 'cod', ${n * 50}, ${n * 50}, '${ref}' ${status === "shipped" ? ", now()" : ""}) returning id`).split("\n")[0];
+      sql(`insert into order_items (order_id, variant_id, quantity, unit_price) values ('${id}', '${small}', ${n}, 50)`);
+      move(small, -n, "sale", `'${id}'`);
+    };
+    order("FO971", "shipped", 2);
+    order("FO972", "new", 1);
+    move(medium, -4, "damage");
+    move(large, -1, "damage");
+    const stock = () => sql(`select string_agg(size || ' ' || stock, ', ' order by sku) from variants where product_id = '${tee}'`);
+    await boss.goto(BASE + "/inventory/" + tee);
+    await boss.locator("main:visible [data-stock-formula]").waitFor();
+    const lots = boss.locator("main:visible [data-purchase]");
+    const asked = boss.locator("[role=alertdialog]");
+    check("delete batch: before, nothing is pending allocation", stock() === "L 4, M 9, S 7" && (await boss.locator("main:visible [data-pending-allocation]").count()) === 0 && (await lots.count()) === 2, stock());
+    await lots.filter({ hasText: "Opening stock" }).locator("[data-delete-batch]").click();
+    await asked.waitFor();
+    const question = await flat(asked);
+    check("delete batch: the question says what stays", question.includes("Delete this batch? Its 25 pieces go out of stock. 3 of them were already sold on orders: those stay as pending allocation, and the next stock you add covers them first. 1 is on orders not sent out yet: those orders will show as waiting for stock. 2 pieces written off as damaged or corrected will no longer count.") && stock() === "L 4, M 9, S 7", question);
+    await asked.locator("[data-ask-yes]").click();
+    await boss.locator("main:visible [data-pending-allocation]").waitFor();
+    const formula = await flat(boss.locator("main:visible [data-stock-formula]"));
+    check("delete batch: the pieces go, the sold ones stay as pending allocation", stock() === "L 0, M 0, S -3" && (await lots.count()) === 1 && (await flat(boss.locator("main:visible [data-pending-allocation]"))).startsWith("3 pieces pending allocation.") && formula.includes("3 purchased − 3 sold − 3 damaged or corrected = 0 available − 3 pending allocation") && sql(`select summary from audit_log where action = 'stock.batch_deleted' and product_id = '${tee}'`) === "Deleted a purchase batch of 25 pieces (Opening stock); 3 pieces sold on orders are pending allocation", stock() + " | " + formula);
+    await boss.goto(BASE + "/orders?status=nostock");
+    await boss.locator("main:visible [data-orders]").waitFor();
+    const waiting = await flat(boss.locator("main:visible [data-orders] tbody"));
+    check("delete batch: the order not sent out yet waits for stock; the one sent out does not", waiting.includes("FO972") && !waiting.includes("FO971"), waiting);
+    // the next stock covers the pending pieces first
+    await boss.goto(BASE + "/inventory/" + tee);
+    await boss.locator("main:visible [data-stock-formula]").waitFor();
+    await boss.locator('main:visible button:has-text("Add batch")').click();
+    const dialog = boss.locator("[role=dialog]:visible");
+    await dialog.locator('input[aria-label="S"]').fill("10");
+    await dialog.locator('button:has-text("Save batch")').click();
+    await dialog.waitFor({ state: "detached" });
+    await boss.locator("main:visible [data-pending-allocation]").waitFor({ state: "detached" });
+    check("delete batch: stock added afterwards covers the pending pieces first", stock() === "L 0, M 0, S 7" && (await flat(boss.locator("main:visible [data-stock-formula]"))).includes("= 7 available") && (await boss.locator("main:visible [data-formula-pending]").count()) === 0, stock());
+    // a batch nothing was sold from is asked about, and deleted, as before
+    await lots.filter({ hasText: "Stock received" }).click();
+    await dialog.locator('button[aria-label="Delete this batch"]').click();
+    await asked.waitFor();
+    const plain = await flat(asked);
+    await asked.locator("[data-ask-no]").click();
+    await asked.waitFor({ state: "detached" });
+    check("delete batch: from the pop-up too; cancelling the question changes nothing", plain.includes("Delete this batch? Its 10 pieces go out of stock. 3 of them were already sold on orders") && stock() === "L 0, M 0, S 7" && (await dialog.count()) === 1, plain);
+    await dialog.locator('button:has-text("Cancel")').click();
+    await dialog.waitFor({ state: "detached" });
+    sql(`delete from audit_log where product_id = '${tee}' or order_id in (select id from orders where tracking_number in ('FO971', 'FO972'))`);
+    sql("delete from orders where tracking_number in ('FO971', 'FO972')");
+    sql(`delete from products where id = '${tee}'`);
+  }
+
   check("no problems recorded on the server", sql("select count(*) from error_log where at > now() - interval '10 minutes'") === "0", sql("select message from error_log order by at desc limit 1"));
   check("no browser errors", errors.length === 0, errors.slice(0, 4).join(" | "));
   await browser.close();

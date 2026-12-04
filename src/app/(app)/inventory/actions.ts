@@ -10,6 +10,7 @@ import {
   products,
   stockCountLines,
   stockCounts,
+  stockMovements,
   stockPurchaseLines,
   stockPurchases,
   variants,
@@ -1056,69 +1057,172 @@ async function addOptions(tx: Tx, productId: string, added: Added) {
     .returning({ id: variants.id, size: variants.size, color: variants.color, cost: variants.cost });
 }
 
-// Deleting a batch takes its pieces back out of stock. (An old money-only
-// record has no pieces to take out.)
+// What deleting a batch does to each size and color it brought in.
+//
+// Its pieces go out of stock. Pieces of it that were already sold on orders
+// can't go: the stock of that size then goes below zero by those, which is
+// what "pending allocation" means. The next stock that comes in covers them
+// first (10 received on -2 leave 8).
+//
+// Only orders can leave a size below zero. Pieces that were written off
+// (damaged, or corrected by a count) from stock that is no longer on record
+// stop counting: `dropped` are those.
+async function batchRemoval(
+  tx: Tx,
+  productId: string,
+  lines: { variantId: string; quantity: number }[],
+  lock: boolean,
+) {
+  if (lines.length === 0) return [];
+  const ids = lines.map((line) => line.variantId);
+  const query = tx
+    .select({ id: variants.id, stock: variants.stock })
+    .from(variants)
+    .where(eq(variants.productId, productId));
+  const items = lock ? await query.for("update") : await query;
+  const sold = await tx
+    .select({
+      variantId: stockMovements.variantId,
+      pieces: sql<number>`(-sum(${stockMovements.change}))::int`,
+    })
+    .from(stockMovements)
+    .where(
+      and(
+        inArray(stockMovements.variantId, ids),
+        inArray(stockMovements.reason, ["sale", "return", "cancelled"]),
+      ),
+    )
+    .groupBy(stockMovements.variantId);
+  const held = await shelfHeld({ variantIds: ids });
+  const below = (stock: number) => Math.max(0, -stock);
+  return lines.flatMap((line) => {
+    const item = items.find((one) => one.id === line.variantId);
+    if (!item) return [];
+    // Pieces that went out on orders and did not come back.
+    const out = Math.max(0, sold.find((row) => row.variantId === line.variantId)?.pieces ?? 0);
+    const plain = item.stock - line.quantity;
+    const after = Math.max(plain, Math.min(item.stock, -out));
+    const waiting = held.get(line.variantId) ?? 0;
+    return [
+      {
+        variantId: line.variantId,
+        quantity: line.quantity,
+        dropped: after - plain,
+        // Sold pieces this leaves with no stock behind them.
+        pending: below(after) - below(item.stock),
+        // Of those, the ones on orders that have not been sent out.
+        waiting: Math.min(waiting, below(after)) - Math.min(waiting, below(item.stock)),
+      },
+    ];
+  });
+}
+
+const sumOf = <T,>(rows: T[], pick: (row: T) => number) =>
+  rows.reduce((sum, row) => sum + pick(row), 0);
+
+// What deleting this batch would do, for the question that is asked first.
+// Changes nothing.
+export async function batchDeleteEffect(
+  purchaseId: string,
+): Promise<{ units: number; pending: number; waiting: number; dropped: number } | null> {
+  const user = await requireUser();
+  if (user.role === "staff" || !isUuid(String(purchaseId))) return null;
+  return db.transaction(async (tx) => {
+    const [batch] = await tx
+      .select({ productId: stockPurchases.productId, units: stockPurchases.units })
+      .from(stockPurchases)
+      .where(eq(stockPurchases.id, purchaseId));
+    if (!batch) return null;
+    const lines = await tx
+      .select({
+        variantId: stockPurchaseLines.variantId,
+        quantity: stockPurchaseLines.quantity,
+      })
+      .from(stockPurchaseLines)
+      .where(eq(stockPurchaseLines.purchaseId, purchaseId));
+    const effect = await batchRemoval(tx, batch.productId, lines, false);
+    return {
+      units: batch.units,
+      pending: sumOf(effect, (line) => line.pending),
+      waiting: sumOf(effect, (line) => line.waiting),
+      dropped: sumOf(effect, (line) => line.dropped),
+    };
+  });
+}
+
+// Deleting a batch takes its pieces back out of stock. Pieces of it that
+// were already sold on orders stay as pending allocation: see batchRemoval.
+// (An old money-only record has no pieces to take out.)
 export async function deletePurchase(purchaseId: string): Promise<ActionState> {
   const user = await requireUser();
   if (user.role === "staff") return NOT_FOR_STAFF;
   if (!isUuid(String(purchaseId))) return { error: "That record no longer exists." };
-  let removed: { productId: string; note: string | null; units: number } | null = null;
-  try {
-    await db.transaction(async (tx) => {
-      const [batch] = await tx
-        .select({
-          id: stockPurchases.id,
-          note: stockPurchases.note,
-          productId: stockPurchases.productId,
-          units: stockPurchases.units,
-        })
-        .from(stockPurchases)
-        .where(eq(stockPurchases.id, purchaseId))
-        .for("update");
-      if (!batch) return;
-      removed = { productId: batch.productId, note: batch.note, units: batch.units };
-      const lines = await tx
-        .select({
-          variantId: stockPurchaseLines.variantId,
-          quantity: stockPurchaseLines.quantity,
-        })
-        .from(stockPurchaseLines)
-        .where(eq(stockPurchaseLines.purchaseId, batch.id));
-      for (const line of lines) {
-        try {
-          await changeStock(tx, {
-            variantId: line.variantId,
-            change: -line.quantity,
-            reason: "purchase",
-            note: `Batch deleted${batch.note ? `: ${batch.note}` : ""}`,
-            userId: user.id,
-          });
-        } catch (err) {
-          if (!(err instanceof StockError)) throw err;
-          throw new StockError(
-            `${err.message} Some of this batch was already sold or taken off, so it can't be deleted. Lower its numbers instead.`,
-          );
-        }
-      }
-      await tx.delete(stockPurchases).where(eq(stockPurchases.id, batch.id));
-      await recost(tx, batch.productId);
-    });
-  } catch (err) {
-    if (err instanceof StockError) return { error: err.message };
-    throw err;
-  }
-  const batchGone = removed as { productId: string; note: string | null; units: number } | null;
+  type Removed = { productId: string; note: string | null; units: number; pending: number };
+  let removed: Removed | null = null;
+  await db.transaction(async (tx) => {
+    const [batch] = await tx
+      .select({
+        id: stockPurchases.id,
+        note: stockPurchases.note,
+        productId: stockPurchases.productId,
+        units: stockPurchases.units,
+      })
+      .from(stockPurchases)
+      .where(eq(stockPurchases.id, purchaseId))
+      .for("update");
+    if (!batch) return;
+    const lines = await tx
+      .select({
+        variantId: stockPurchaseLines.variantId,
+        quantity: stockPurchaseLines.quantity,
+      })
+      .from(stockPurchaseLines)
+      .where(eq(stockPurchaseLines.purchaseId, batch.id));
+    const effect = await batchRemoval(tx, batch.productId, lines, true);
+    const name = batch.note ? `: ${batch.note}` : "";
+    for (const line of effect) {
+      await changeStock(tx, {
+        variantId: line.variantId,
+        change: -line.quantity,
+        reason: "purchase",
+        note: `Batch deleted${name}`,
+        userId: user.id,
+        short: true,
+      });
+      await changeStock(tx, {
+        variantId: line.variantId,
+        change: line.dropped,
+        reason: "adjustment",
+        note: `Batch deleted${name}: pieces written off from it no longer count`,
+        userId: user.id,
+      });
+    }
+    await tx.delete(stockPurchases).where(eq(stockPurchases.id, batch.id));
+    await recost(tx, batch.productId);
+    removed = {
+      productId: batch.productId,
+      note: batch.note,
+      units: batch.units,
+      pending: sumOf(effect, (line) => line.pending),
+    };
+  });
+  const batchGone = removed as Removed | null;
+  const left = batchGone?.pending
+    ? `${batchGone.pending} ${batchGone.pending === 1 ? "piece" : "pieces"} sold on orders ${batchGone.pending === 1 ? "is" : "are"} pending allocation`
+    : null;
   if (batchGone) {
     await audit(user, {
       area: "stock",
       action: "stock.batch_deleted",
       subject: await productSubject(batchGone.productId),
-      summary: `Deleted a purchase batch of ${batchGone.units} pieces${batchGone.note ? ` (${batchGone.note})` : ""}`,
+      summary:
+        `Deleted a purchase batch of ${batchGone.units} pieces${batchGone.note ? ` (${batchGone.note})` : ""}` +
+        (left ? `; ${left}` : ""),
       productId: batchGone.productId,
     });
   }
   pagesChanged();
-  return { ok: "Batch deleted." };
+  return { ok: left ? `Batch deleted. ${left[0].toUpperCase()}${left.slice(1)}.` : "Batch deleted." };
 }
 
 /* ---------- Fresh counts (snapshots) ---------- */
