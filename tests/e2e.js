@@ -768,7 +768,7 @@ const waMessage = (id, text) => ({
   await page.fill('[name=phone2]', "+971 50 765 4321");
   // instruction: saved lines to pick from, or type your own
   const instructionBox = page.locator('input[name=instruction]:visible');
-  check("instruction: 'Open to Check Allowed' is already filled in on a new order", (await instructionBox.inputValue()) === "Open to Check Allowed");
+  check("instruction: the box is empty when a new order is started", (await instructionBox.inputValue()) === "");
   await instructionBox.click();
   const savedLines = (await page.locator("#instruction-options [role=option]").allInnerTexts()).join("|");
   await page.locator('#instruction-options [role=option]:has-text("Open to Check Allowed")').click();
@@ -3138,7 +3138,7 @@ const waMessage = (id, text) => ({
   await adminEdit.waitFor({ state: "detached" });
   await adminPage.locator("[data-order-side] >> text=0559991234").waitFor();
   const cardTimeline = (await adminPage.locator("[data-order-timeline]").innerText()).replace(/\s+/g, " ");
-  check("customer card: the pen fixes a wrong mobile number or a missing instruction", (await adminPage.locator("[data-order-side]").innerText()).includes("Leave with security") && cardTimeline.includes("Edited: mobile 1 0559990000 → 0559991234; instruction Open to Check Allowed → Leave with security"), cardTimeline);
+  check("customer card: the pen fixes a wrong mobile number or a missing instruction", (await adminPage.locator("[data-order-side]").innerText()).includes("Leave with security") && cardTimeline.includes("Edited: mobile 1 0559990000 → 0559991234; instruction empty → Leave with security"), cardTimeline);
   await adminPage.locator('button[aria-label="Edit this order"]').click();
   await adminEdit.locator('button:has-text("Delete Order")').click();
   const deleteBox = admin.locator("[data-delete-order]:visible");

@@ -115,9 +115,9 @@ export default async function NewOrderPage({
     sizes: sortSizes(product.sizes),
   }));
 
-  // The one saved instruction: filled in on every new order, and the only
-  // line in the dropdown. Anything else typed on an order stays on that
-  // order and is not added to the list.
+  // The one saved instruction: the only line in the dropdown (the box
+  // starts empty). Anything else typed on an order stays on that order and
+  // is not added to the list.
   const instructions = ["Open to Check Allowed"];
   const nextRef = await nextRefNumber(user.id);
 

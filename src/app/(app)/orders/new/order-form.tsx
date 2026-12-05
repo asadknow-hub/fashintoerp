@@ -680,7 +680,7 @@ type Props = {
   products: OrderProduct[];
   currency: string;
   timezone: string;
-  // Lines offered under "Instruction". The first one is filled in to begin with.
+  // Lines offered under "Instruction". The box itself starts empty.
   instructions: string[];
   // The next FO number, which the form starts with.
   nextRef: string;
@@ -822,9 +822,8 @@ function Editor({
   const [orderDate, setOrderDate] = useState(draft?.orderDate ?? "");
   const [shippingFee, setShippingFee] = useState(draft?.shippingFee ?? "");
   const [cod, setCod] = useState(draft?.cod ?? defaults.cod);
-  // The usual instruction is already in the box; it can be changed or emptied.
-  const usualInstruction = instructions[0] ?? "";
-  const [instruction, setInstruction] = useState(draft?.instruction ?? usualInstruction);
+  // Empty to begin with: a saved line can be picked, or anything typed.
+  const [instruction, setInstruction] = useState(draft?.instruction ?? "");
   // The description writes itself from the items until someone types their own.
   const [notes, setNotes] = useState(draft?.notes ?? "");
   const [notesAuto, setNotesAuto] = useState(draft ? draft.notesAuto !== false : true);
@@ -845,7 +844,7 @@ function Editor({
       customer.street ||
       (shipperRef && !refAuto) ||
       (notes && !notesAuto) ||
-      instruction !== usualInstruction
+      instruction
     );
 
   // Keep a copy of everything typed, so a refresh doesn't lose it.
@@ -953,7 +952,7 @@ function Editor({
     setOrderDate("");
     setShippingFee("");
     setCod(defaults.cod);
-    setInstruction(usualInstruction);
+    setInstruction("");
     setNotes("");
     setNotesAuto(true);
     setExisting(null);
