@@ -13,7 +13,7 @@ import {
   orders,
 } from "@/db/schema";
 import { audit } from "@/lib/audit";
-import { isOurUrl, removeFile } from "@/lib/media";
+import { inFolder, isOurUrl, removeFile } from "@/lib/media";
 import { paidOnFirstOrderIs, undoExchange } from "@/lib/held-pieces";
 import { requireUser } from "@/lib/auth";
 import { formatMoney, isUuid } from "@/lib/format";
@@ -571,7 +571,9 @@ export async function setReceiptPaid(
   // A proof is a file in our own storage, or none; left out, the one that
   // is there stays.
   const proof = details?.proofUrl;
-  if (typeof proof === "string" && !isOurUrl(proof)) return { error: "Unknown file." };
+  if (typeof proof === "string" && (!isOurUrl(proof) || !inFolder(proof, "receipts"))) {
+    return { error: "Unknown file." };
+  }
 
   const [before] = await db
     .select({ proofUrl: deliveryReceipts.proofUrl })

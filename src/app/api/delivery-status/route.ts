@@ -71,7 +71,7 @@ export async function POST(request: Request) {
     companyId: company.id,
     fileName: file.name || "Excel file",
     timezone,
-    user: { id: user.id, name: user.name },
+    user: { id: user.id, name: user.name, role: user.role },
     apply: !act && form.get("apply") === "1",
     act,
   });

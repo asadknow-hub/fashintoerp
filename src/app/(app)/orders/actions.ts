@@ -1,6 +1,6 @@
 "use server";
 
-import { type AnyColumn, and, count, eq, gt, inArray, ne, or, sql } from "drizzle-orm";
+import { type AnyColumn, and, count, eq, gt, inArray, isNotNull, ne, or, sql } from "drizzle-orm";
 import { pagesChanged } from "@/lib/changed";
 import type { ActionState } from "@/components/action-form";
 import { db } from "@/db";
@@ -8,6 +8,8 @@ import {
   conversations,
   customers,
   deliveryCompanies,
+  deliveryReceiptLines,
+  deliveryReceipts,
   orderItems,
   orderNotes,
   orders,
@@ -530,6 +532,9 @@ function stamps(status: Status) {
   };
 }
 const closed = ["cancelled", "returned"];
+// An order that is moved by hand is no part of an AWB export that waits to
+// be confirmed: put back to New later, it is a plain New order.
+const notInExport = { awbExportedAt: null, awbExportedByName: null, awbCompanyId: null };
 
 // "Add Note" on the order page. Notes work like the replies on a ticket: each
 // one is kept, with who wrote it and when.
@@ -800,7 +805,10 @@ export async function deleteOrder(
       }
       // What this order's return or exchange had asked to come back from
       // earlier orders is with the customer again.
-      if (order.exchangeOfId) {
+      // (A cancelled exchange already did that when it was cancelled: the
+      // order it replaced may have a new exchange or a return by now, whose
+      // marks are not this order's to wipe.)
+      if (order.exchangeOfId && order.status !== "cancelled") {
         await releasePieces(tx, { for: orderId, asReturn: true }, order.exchangeOfId);
         await undoExchange(tx, orderId, order.exchangeOfId);
       }
@@ -1023,6 +1031,7 @@ export async function notDuplicates(orderIds: string[]): Promise<ActionState> {
       summary: `Looked at ${marked.map((order) => orderName(order.ref, order.number)).join(", ")} and said they are different orders, not one entered twice`,
     });
   }
+  pagesChanged();
   return { ok: "Saved." };
 }
 
@@ -1378,6 +1387,18 @@ export async function setOrderProgress(
               : "Pieces of this order have already come back, so it has to stay delivered.",
           );
         }
+        // The delivery company already paid for it on an accepted statement.
+        const [paid] = await tx
+          .select({ invoiceNo: deliveryReceipts.invoiceNo })
+          .from(deliveryReceiptLines)
+          .innerJoin(deliveryReceipts, eq(deliveryReceipts.id, deliveryReceiptLines.receiptId))
+          .where(and(eq(deliveryReceiptLines.orderId, orderId), isNotNull(deliveryReceipts.acceptedAt)))
+          .limit(1);
+        if (paid) {
+          throw new StockError(
+            `This order is settled on the accepted statement ${paid.invoiceNo}, so it has to stay delivered.`,
+          );
+        }
       }
       let companyName: string | null = null;
       if (portal) {
@@ -1401,6 +1422,8 @@ export async function setOrderProgress(
           ...stamps(status),
           deliveryCompanyId: portal ? companyId : null,
           deliveryCharge: charge,
+          // Moved on by hand: it no longer waits in an AWB export.
+          ...(status === "new" ? {} : notInExport),
         })
         .where(eq(orders.id, orderId));
     });
@@ -1512,7 +1535,7 @@ export async function cancelOrder(
       }
       await tx
         .update(orders)
-        .set({ status: "cancelled", cancelledAt: sql`now()`, cancelFee: fee })
+        .set({ status: "cancelled", cancelledAt: sql`now()`, cancelFee: fee, ...notInExport })
         .where(eq(orders.id, orderId));
       await forgetKept(tx, orderId);
       // A cancelled exchange brings nothing back from the order it replaced.
@@ -2183,6 +2206,7 @@ export async function correctJourney(
         .update(orders)
         .set({
           status: journeyStatus[target],
+          ...notInExport,
           // Cancelled before it was sent out: whether it had reached the
           // portal stays as it was recorded.
           ...(target === "cancelled" && !sentOut
@@ -2311,7 +2335,10 @@ export async function editOrderItems(
       // stock, discarded, not coming back). A size and color that stays on
       // the order keeps how it was settled; one that is added is awaited
       // back like the rest.
-      const settledAs = new Map<string, { state: (typeof before)[number]["backState"]; at: Date | null }>();
+      const settledAs = new Map<
+        string,
+        { state: (typeof before)[number]["backState"]; at: Date | null; backFor: string | null; backReturn: boolean }
+      >();
       for (const item of before) {
         const known = settledAs.get(item.variantId);
         if (known && known.state !== item.backState) {
@@ -2319,7 +2346,12 @@ export async function editOrderItems(
             "The same item is on this order twice, settled in two different ways. Its items can't be changed here.",
           );
         }
-        settledAs.set(item.variantId, { state: item.backState, at: item.backAt });
+        settledAs.set(item.variantId, {
+          state: item.backState,
+          at: item.backAt,
+          backFor: known?.backFor ?? item.backFor,
+          backReturn: known?.backReturn ?? item.backReturn,
+        });
       }
 
       // How many of each item the order takes now, against what it took.
@@ -2394,6 +2426,8 @@ export async function editOrderItems(
           ...pricesOf(line),
           backState: settledAs.get(line.variantId)?.state ?? null,
           backAt: settledAs.get(line.variantId)?.at ?? null,
+          backFor: settledAs.get(line.variantId)?.backFor ?? null,
+          backReturn: settledAs.get(line.variantId)?.backReturn ?? false,
           unitCost: costWas.has(line.variantId)
             ? costWas.get(line.variantId)
             : Number(costNow.get(line.variantId)) > 0

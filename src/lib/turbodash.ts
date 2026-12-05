@@ -83,7 +83,7 @@ const headings: [RegExp, Column][] = [
 const middle = (piece: Piece) => piece.x + piece.width / 2;
 const number = (text: string) => {
   const value = Number(text.replace(/,/g, ""));
-  return Number.isFinite(value) ? value : null;
+  return text.trim() !== "" && Number.isFinite(value) ? value : null;
 };
 const two = (value: string) => value.padStart(2, "0");
 
@@ -128,7 +128,7 @@ export async function readTurboDash(bytes: Uint8Array): Promise<Statement | { er
   if (!invoiceNo) return unreadable;
   const period = /Settlement Period\s*:\s*(\S+)\s*to\s*(\S+)/i.exec(everything);
   const stated =
-    number(/Net Total\s*:\s*([\d,.]+)/i.exec(everything)?.[1] ?? "") ??
+    number(/Net Total\s*:\s*(-?[\d,.]+)/i.exec(everything)?.[1] ?? "") ??
     number(/Settlement Amount\s*:\s*(-?[\d,.]+)/i.exec(everything)?.[1] ?? "");
   const shipments = number(/Total Shipments\s*:\s*(\d+)/i.exec(everything)?.[1] ?? "");
   if (stated === null) return unreadable;

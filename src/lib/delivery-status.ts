@@ -99,7 +99,8 @@ type Found = {
 type Company = { id: string; name: string; rate: string; openedFee: string };
 type Moved = { order: Found; their: Shipment; kind: CourierKind };
 type Fix = Moved & { to: StatusMove };
-type By = { company: Company; timezone: string; user: { id: string; name: string } };
+type Who = { id: string; name: string; role?: string };
+type By = { company: Company; timezone: string; user: Who };
 
 // What a button of the upload pop-up asks for, on one of its lines:
 //   fix      – "Mark as …": the order is put where their file has it
@@ -128,7 +129,7 @@ export async function updateFromFile(
     companyId: string;
     fileName: string;
     timezone: string;
-    user: { id: string; name: string };
+    user: Who;
     apply: boolean;
     act?: Act;
   },
@@ -146,7 +147,10 @@ export async function updateFromFile(
         .where(eq(deliveryCompanies.id, input.companyId));
       if (!company) return { error: "That delivery company no longer exists." };
       const by: By = { company, timezone: input.timezone, user: input.user };
-      const file = { shipments, fileName: input.fileName };
+      // Correcting a journey (opening a cancelled order again, or calling a
+      // delivered one cancelled) is the System Admin's alone, here as on
+      // the order page.
+      const file = { shipments, fileName: input.fileName, admin: input.user.role === "admin" };
 
       const act = input.act;
       if (act) {
@@ -214,7 +218,7 @@ type Keyed = { note: NoteKey; subject: string; said: string; line: PlanLine; ord
 // Sets the file against the orders as they are right now.
 async function study(
   tx: Tx,
-  file: { shipments: Shipment[]; fileName: string },
+  file: { shipments: Shipment[]; fileName: string; admin: boolean },
   company: Company,
   lock: boolean,
 ) {
@@ -373,7 +377,16 @@ async function study(
     // settled, nor back out of a cancelled exchange: those are put right on
     // the order itself.)
     const conflict = (text: string, to?: StatusMove | false) =>
-      note("conflict", order.id, word, line(text), order.id, to ? { ...moved, to } : undefined);
+      note(
+        "conflict",
+        order.id,
+        word,
+        line(text),
+        order.id,
+        to && !order.settled ? { ...moved, to } : undefined,
+      );
+    // A cancelled order opened again, or a delivered one called cancelled.
+    const corrects = file.admin;
 
     if (kind === "waiting") {
       if (order.status === "new") move("portal");
@@ -394,8 +407,7 @@ async function study(
       else {
         conflict(
           `You have it as ${stageName[order.status]}, they say “${their.status}”. Not changed.`,
-          (order.status === "delivered" && !order.settled) ||
-            (order.status === "cancelled" && !order.exchangeOfId)
+          order.status === "delivered" || (order.status === "cancelled" && !order.exchangeOfId && corrects)
             ? "dispatched"
             : false,
         );
@@ -407,7 +419,7 @@ async function study(
       else {
         conflict(
           `You have it as Cancelled, they say “${their.status}”. Not changed.`,
-          !order.exchangeOfId && "delivered",
+          !order.exchangeOfId && corrects && "delivered",
         );
       }
     } else {
@@ -422,7 +434,7 @@ async function study(
       else {
         conflict(
           `You have it as Delivered, they say “${their.status}”. Not changed: if the customer is sending it back, create a return on the order.`,
-          !order.settled && kind,
+          corrects && kind,
         );
       }
     }

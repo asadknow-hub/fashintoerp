@@ -18,7 +18,7 @@ import {
 import { audit, productSubject } from "@/lib/audit";
 import { requireUser } from "@/lib/auth";
 import { amount, isUuid, optional, text, variantLabel, wholeNumber } from "@/lib/format";
-import { isOurUrl, removeFile, sameStore } from "@/lib/media";
+import { inFolder, isOurUrl, removeFile, sameStore } from "@/lib/media";
 import { shelfHeld } from "@/lib/shelf";
 import { cleanTag } from "@/lib/media-rules";
 import { offerTotal } from "@/lib/offer";
@@ -237,6 +237,9 @@ export async function createProduct(
       await tx
         .insert(stockPurchaseLines)
         .values(opening.map((line) => ({ ...line, purchaseId: batch.id })));
+      // One cost rule from the first day: what was paid for the batch,
+      // spread over its pieces.
+      if (totalPaid !== null) await recost(tx, product.id);
     }
     if (media.length) {
       await tx.insert(productMedia).values(
@@ -275,6 +278,8 @@ export async function discardUpload(url: string, thumbUrl?: string | null): Prom
   // Neither address may belong to a product, as its file or as its preview.
   const both = thumbUrl ? [url, thumbUrl] : [url];
   if (!sameStore(both, await knownFile())) return { error: "Unknown file." };
+  // (Only a product's photo: never a payment proof or a backup.)
+  if (!both.every((one) => inFolder(one, "products"))) return { error: "Unknown file." };
   const [attached] = await db
     .select({ id: productMedia.id })
     .from(productMedia)
@@ -671,8 +676,8 @@ export async function updateVariants(
     changes.push({
       id: row.id,
       sku,
-      size: optional(form, `size:${row.id}`),
-      color: optional(form, `color:${row.id}`),
+      size: optional(form, `size:${row.id}`)?.replace(/\s+/g, " ").slice(0, 40) ?? null,
+      color: optional(form, `color:${row.id}`)?.replace(/\s+/g, " ").slice(0, 40) ?? null,
       price,
       cost,
       lowStockAt,
@@ -680,6 +685,13 @@ export async function updateVariants(
   }
   if (new Set(changes.map((c) => c.sku.toLowerCase())).size !== changes.length) {
     return { error: "Two rows have the same SKU." };
+  }
+  // Two rows with the same size and color would be one box in the stock
+  // grid: the stock of the second could no longer be seen or changed.
+  const pair = (c: { size: string | null; color: string | null }) =>
+    `${(c.color ?? "").toLowerCase()}\u0000${(c.size ?? "").toLowerCase()}`;
+  if (new Set(changes.map(pair)).size !== changes.length) {
+    return { error: "Two rows have the same size and color. Each row needs its own." };
   }
 
   try {
@@ -729,6 +741,7 @@ export async function adjustStockGrid(
         .select({ id: variants.id })
         .from(variants)
         .where(eq(variants.productId, productId))
+        .orderBy(variants.id)
         .for("update");
       let count = 0;
       for (const row of rows) {
@@ -836,6 +849,7 @@ export async function saveBatch(
         .select({ id: variants.id, cost: variants.cost })
         .from(variants)
         .where(eq(variants.productId, productId))
+        .orderBy(variants.id)
         .for("update");
       // The pieces of a size or color that is new with this batch: they are
       // made first (a new size for every color, a new color for every
@@ -887,8 +901,16 @@ export async function saveBatch(
       const lines: { variantId: string; quantity: number }[] = [];
       for (const item of items) {
         const typed = text(form, `qty:${item.id}`);
+        // A size the pop-up did not show (added to the batch by someone
+        // else while it was open) keeps what the batch has of it.
+        const unseen = batch && !form.has(`qty:${item.id}`) && form.get("shown") === "all";
         const quantity =
-          arrived.get(item.id) ?? (typed === "" ? 0 : wholeNumber(form, `qty:${item.id}`));
+          arrived.get(item.id) ??
+          (unseen
+            ? (before.find((line) => line.variantId === item.id)?.quantity ?? 0)
+            : typed === ""
+              ? 0
+              : wholeNumber(form, `qty:${item.id}`));
         if (!(quantity >= 0) || quantity > 1_000_000) {
           throw new StockError("Use whole numbers, 0 or more.");
         }
@@ -1064,9 +1086,11 @@ async function addOptions(tx: Tx, productId: string, added: Added) {
 // what "pending allocation" means. The next stock that comes in covers them
 // first (10 received on -2 leave 8).
 //
-// Only orders can leave a size below zero. Pieces that were written off
-// (damaged, or corrected by a count) from stock that is no longer on record
-// stop counting: `dropped` are those.
+// Only orders can leave a size below zero, and only by the pieces that no
+// other stock on record covers: 10 sold with another batch of 10 still on
+// record leave nothing pending. Pieces that were written off (damaged, or
+// corrected by a count) from stock that is no longer on record stop
+// counting: `dropped` are those.
 async function batchRemoval(
   tx: Tx,
   productId: string,
@@ -1079,19 +1103,17 @@ async function batchRemoval(
     .select({ id: variants.id, stock: variants.stock })
     .from(variants)
     .where(eq(variants.productId, productId));
-  const items = lock ? await query.for("update") : await query;
+  const items = lock ? await query.orderBy(variants.id).for("update") : await query;
+  // For each size: the pieces that went out on orders and did not come back,
+  // and every piece that was ever brought in (this batch among them).
   const sold = await tx
     .select({
       variantId: stockMovements.variantId,
-      pieces: sql<number>`(-sum(${stockMovements.change}))::int`,
+      pieces: sql<number>`coalesce(-sum(${stockMovements.change}) filter (where ${stockMovements.reason} in ('sale', 'return', 'cancelled')), 0)::int`,
+      cameIn: sql<number>`coalesce(sum(${stockMovements.change}) filter (where ${stockMovements.reason} in ('opening', 'purchase')), 0)::int`,
     })
     .from(stockMovements)
-    .where(
-      and(
-        inArray(stockMovements.variantId, ids),
-        inArray(stockMovements.reason, ["sale", "return", "cancelled"]),
-      ),
-    )
+    .where(inArray(stockMovements.variantId, ids))
     .groupBy(stockMovements.variantId);
   const held = await shelfHeld({ variantIds: ids });
   const below = (stock: number) => Math.max(0, -stock);
@@ -1099,9 +1121,12 @@ async function batchRemoval(
     const item = items.find((one) => one.id === line.variantId);
     if (!item) return [];
     // Pieces that went out on orders and did not come back.
-    const out = Math.max(0, sold.find((row) => row.variantId === line.variantId)?.pieces ?? 0);
+    const moved = sold.find((row) => row.variantId === line.variantId);
+    const out = Math.max(0, moved?.pieces ?? 0);
+    // What is still on record once this batch is gone.
+    const otherIn = Math.max(0, (moved?.cameIn ?? 0) - line.quantity);
     const plain = item.stock - line.quantity;
-    const after = Math.max(plain, Math.min(item.stock, -out));
+    const after = Math.max(plain, Math.min(item.stock, -Math.max(0, out - otherIn)));
     const waiting = held.get(line.variantId) ?? 0;
     return [
       {
@@ -1389,6 +1414,7 @@ export async function applyCount(countId: string): Promise<ActionState> {
         .from(stockCountLines)
         .innerJoin(variants, eq(variants.id, stockCountLines.variantId))
         .where(eq(stockCountLines.countId, countId))
+        .orderBy(variants.id)
         .for("update", { of: variants });
       const heldNow = await shelfHeld({ variantIds: lines.map((line) => line.variantId) });
       let total = 0;
@@ -1488,6 +1514,7 @@ export async function fixBatchFromCount(
         .select({ id: variants.id, stock: variants.stock, size: variants.size, color: variants.color })
         .from(variants)
         .where(eq(variants.productId, productId))
+        .orderBy(variants.id)
         .for("update");
       const [batch] = await tx
         .select({
@@ -1523,7 +1550,7 @@ export async function fixBatchFromCount(
           .for("update");
         if (!count) throw new StockError("That count no longer exists.");
         if (count.appliedAt) throw new StockError("That count was already used.");
-        if (!typed && Date.now() - count.createdAt.getTime() > COUNT_DAYS * 24 * 60 * 60 * 1000) {
+        if (Date.now() - count.createdAt.getTime() > COUNT_DAYS * 24 * 60 * 60 * 1000) {
           throw new StockError(
             `This count is more than ${COUNT_DAYS} days old. Count again and use the new count.`,
           );

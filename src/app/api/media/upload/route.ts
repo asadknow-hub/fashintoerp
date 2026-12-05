@@ -20,6 +20,11 @@ export async function POST(request: Request) {
         if (user.role === "staff") {
           throw new Error("Only an Owner or the System Admin can add photos.");
         }
+        // Only into the folders of photos and of payment proofs: never among
+        // the backups.
+        if (!/^(products|receipts)\/[^/]/.test(pathname) || /(^|\/)\.\.(\/|$)/.test(pathname)) {
+          throw new Error("Unknown file.");
+        }
         // A picture's name says it is one: then only pictures, at their size.
         const picture = /\.(jpe?g|png|webp|gif|avif)$/i.test(pathname);
         return {

@@ -11,6 +11,7 @@ import {
 import type { ActionState } from "@/components/action-form";
 import { Block } from "@/components/ui";
 import { colorDot } from "@/lib/colors";
+import { plainNumber } from "@/lib/format";
 import {
   adjustStockGrid,
   applyCount,
@@ -80,7 +81,8 @@ export type CountSnapshot = {
   applied: string | null;
   // The purchase batch it was used to put right, if that is how it was used.
   batch: string | null;
-  lines: { variantId: string; counted: number; system: number }[];
+  // `system` is shown (never below zero); `raw` is the number as recorded.
+  lines: { variantId: string; counted: number; system: number; raw: number }[];
 };
 
 const modes = {
@@ -189,7 +191,8 @@ export function StockGrid({
   };
 
   const typedNumber = (v: GridVariant) => {
-    const raw = typed[v.id]?.trim();
+    // (Read the way the server reads it: "1,000" and Arabic digits too.)
+    const raw = plainNumber(typed[v.id] ?? "");
     const n = Number(raw);
     return raw && Number.isInteger(n) && n >= 0 ? n : null;
   };
@@ -266,7 +269,7 @@ export function StockGrid({
       .map((v) => ({
         variantId: v.id,
         counted: typedNumber(v)!,
-        expected: editing?.lines.find((line) => line.variantId === v.id)?.system ?? v.stock + v.held,
+        expected: editing?.lines.find((line) => line.variantId === v.id)?.raw ?? v.stock + v.held,
       }));
   const fixBatch = (batchId: string, shown: Record<string, number>) => {
     if (!fixing) return;
@@ -674,7 +677,7 @@ export function StockGrid({
                                 lines: count.lines.map((line) => ({
                                   variantId: line.variantId,
                                   counted: line.counted,
-                                  expected: line.system,
+                                  expected: line.raw,
                                 })),
                                 countId: count.id,
                                 typed: false,

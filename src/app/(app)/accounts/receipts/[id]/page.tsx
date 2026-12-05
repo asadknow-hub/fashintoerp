@@ -131,7 +131,7 @@ export default async function ReceiptPage({ params }: PageProps<"/accounts/recei
         // A line that never found its order can still be given one.
         link:
           verdict === "missing" || line.linkedRef
-            ? { stated: line.ref, byHand: !!line.linkedRef, open: verdict === "missing", canClear: false }
+            ? { stated: line.ref, byHand: !!line.linkedRef, open: verdict === "missing", canClear: false, final: true }
             : undefined,
       };
     }

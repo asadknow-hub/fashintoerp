@@ -229,7 +229,16 @@ export function digitsApart(a: string, b: string, limit = 2) {
 // What was typed in a search box, as a pattern for the database: at most 80
 // characters, and with the characters that mean "anything" taken literally.
 export function likeTerm(q: string) {
-  return "%" + q.trim().slice(0, 80).replace(/[\\%_]/g, "\\$&") + "%";
+  return (
+    "%" +
+    q
+      // (No control characters: the database refuses them in text.)
+      .replace(/[\u0000-\u001f]/g, " ")
+      .trim()
+      .slice(0, 80)
+      .replace(/[\\%_]/g, "\\$&") +
+    "%"
+  );
 }
 
 // Phone numbers are stored as plain digits ("+971501234567"). A search typed

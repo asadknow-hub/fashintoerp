@@ -213,7 +213,7 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
     db
       .select({
         pending: sql<number>`(select count(*)::int from delivery_receipts where received_at is null)`,
-        received: sql<string>`(select coalesce(sum(stated_total), 0) from delivery_receipts where received_at is not null)`,
+        received: sql<string>`(select coalesce(sum(coalesce(received_amount, stated_total)), 0) from delivery_receipts where received_at is not null)`,
         delivered: sql<number>`(count(*) filter (where ${unpaidDelivered}))::int`,
         deliveredAll: sql<number>`(count(*) filter (where ${orders.status} = 'delivered'))::int`,
       })

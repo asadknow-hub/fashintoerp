@@ -49,7 +49,7 @@ export default async function CustomersPage({
       .leftJoin(orders, eq(orders.customerId, customers.id))
       .where(where)
       .groupBy(customers.id)
-      .orderBy(desc(customers.createdAt))
+      .orderBy(desc(customers.createdAt), customers.id)
       .limit(PAGE_SIZE)
       .offset((page - 1) * PAGE_SIZE),
   ]);

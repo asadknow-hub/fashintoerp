@@ -8,7 +8,7 @@ import type { ActionState } from "@/components/action-form";
 import { Modal } from "@/components/modal";
 import { Block } from "@/components/ui";
 import { colorDot } from "@/lib/colors";
-import { formatMoney } from "@/lib/format";
+import { formatMoney, plainNumber } from "@/lib/format";
 import { batchDeleteEffect, deletePurchase, saveBatch } from "../actions";
 
 export type Batch = {
@@ -267,9 +267,11 @@ export function PurchaseBatches({
   );
 }
 
+// A typed number, read the way the server reads it ("1,250" and "12,5" too).
 const number = (text: string) => {
-  const value = Number(text.trim());
-  return text.trim() !== "" && Number.isFinite(value) && value >= 0 ? value : null;
+  const plain = plainNumber(text);
+  const value = Number(plain);
+  return plain !== "" && Number.isFinite(value) && value >= 0 ? value : null;
 };
 
 // The pop-up for one batch: who it came from, what one piece cost, and how
@@ -400,9 +402,12 @@ function BatchModal({
           : (typedCost * pieces).toFixed(2),
     );
     if (recordOnly) data.set("units", plainUnits.trim());
+    // Every box that was shown is sent, an empty one as 0: a size that is
+    // missing was not on the screen, and is left alone.
+    data.set("shown", "all");
     for (const v of variants) {
       const raw = (typed[v.id] ?? "").trim();
-      if (raw) data.set(`qty:${v.id}`, raw);
+      data.set(`qty:${v.id}`, raw || "0");
     }
     if (moreSizes.length || moreColors.length) {
       data.set(

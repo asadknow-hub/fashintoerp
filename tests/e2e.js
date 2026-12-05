@@ -2439,6 +2439,8 @@ const waMessage = (id, text) => ({
       const foot = await flatText(mix.locator("[data-mix-grid] tfoot"));
       await page.reload();
       await mix.waitFor();
+      // (what was chosen is read back once the page has woken up)
+      await mix.locator('[data-mix-mode] button[aria-label="Show the numbers of pieces"][aria-pressed="true"]').waitFor({ timeout: 5000 }).catch(() => {});
       const kept = await mix.locator('[data-mix-mode] button[aria-label="Show the numbers of pieces"]').getAttribute("aria-pressed");
       await mix.locator('[data-mix-mode] button[aria-label="Show shares (percent)"]').click();
       const back = await mix.locator('[data-mix="size"] [data-mix-row]').first().innerText();
@@ -3545,8 +3547,12 @@ const waMessage = (id, text) => ({
     // after accepting, a line that found no order can still be given one: it is settled there and then
     await lineOf("n/a").locator("[data-link-order]").click();
     await sheet.locator("[data-link-form] input").fill("FO555");
+    let lateAsk = "";
+    onceAsk(books, (dialog) => { lateAsk = dialog.message(); dialog.accept(); });
     await sheet.locator('[data-link-form] button[aria-label="Link this order"]').click();
+    await answerAsk(books);
     await lineOf("FO555").waitFor();
+    check("receipts: after accepting, linking a line asks first, as it can't be taken back", lateAsk.includes("Give this line the order FO555?") && lateAsk.includes("already accepted"), lateAsk);
     const lateLink = await flatText(lineOf("FO555"));
     check("receipts: after accepting, giving a line its order marks and settles that order at once", stateOf("FO555") === "delivered|0.00|18.00|-|t|t" && (await lineOf("FO555").getAttribute("data-tone")) === "blue" && lateLink.includes("linked by hand · statement says n/a") && lateLink.includes("Was marked") && (await lineOf("FO555").locator("[data-link-order]").count()) === 0 && one("select outcome from delivery_receipt_lines where linked_ref = 'FO555'") === "mark", lateLink + " | " + stateOf("FO555"));
     // an order that is put right afterwards: Check again settles its line

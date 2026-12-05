@@ -64,6 +64,18 @@ export function isOurUrl(url: string) {
 // Our file store has one address. Files already attached to products show
 // which one it is: a new file must live at the same place, not in somebody
 // else's store. (With nothing attached yet there is nothing to compare with.)
+// Is this file of ours in that folder of the storage ("products",
+// "receipts")? So that one kind of file can never be handed in, and later
+// removed, as another. (Files kept on this computer have no folders.)
+export function inFolder(url: string, folder: string) {
+  if (mediaMode() !== "blob") return true;
+  try {
+    return new URL(url).pathname.startsWith(`/${folder}/`);
+  } catch {
+    return false;
+  }
+}
+
 export function sameStore(urls: string[], known: string | null | undefined) {
   if (mediaMode() !== "blob" || !known) return true;
   try {

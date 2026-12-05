@@ -1241,6 +1241,22 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     const noteOf = (plan, key, ref) => (plan.notes.find((one) => one.key === key)?.lines ?? []).find((one) => one.order === ref);
     check("delivery status: 'Future Delivery' and 'Out for Delivery' are parcels on their way, not delivered", second.changed === 0 && second.same === 2 && state("FO972").startsWith("shipped|") && noteOf(second, "conflict", "FO970")?.fix === "dispatched", JSON.stringify([second.changed, second.same, second.notes.map((one) => one.key + ":" + one.lines.map((l) => l.order + ">" + (l.fix ?? "-")).join(","))]));
     check("delivery status: an order a statement has settled is not offered a 'Mark as'; a line ignored comes back when their file says something new", noteOf(second, "conflict", "FO963") !== undefined && noteOf(second, "conflict", "FO963").fix === undefined && noteOf(second, "twice", "FO971") !== undefined && second.ignored.length === 0, JSON.stringify(second.ignored));
+    // an order an accepted statement has paid for stays delivered
+    await boss.goto(BASE + "/orders/" + sql("select id from orders where tracking_number = 'FO963'"));
+    await boss.locator('main:visible button:has-text("Change the steps")').click();
+    const paidSteps = boss.locator("[role=dialog]:visible");
+    await paidSteps.locator("label:has-text('Delivered')").click();
+    await paidSteps.locator('button:has-text("Save")').click();
+    await paidSteps.locator('[role=alert]:has-text("This order is settled on the accepted statement STATUS-TEST-1, so it has to stay delivered.")').waitFor();
+    check("delivery status: an order an accepted statement has settled can't be un-delivered by hand", state("FO963").startsWith("delivered|"), state("FO963"));
+    await paidSteps.locator('button:has-text("Close")').click();
+    await boss.goto(BASE + "/delivery-status");
+    // an Owner puts parcels right, but opening a cancelled order again is the System Admin's, like "Correct journey"
+    sql(`update users set role = 'owner' where id = '${staffId}'`);
+    const asOwner = await (await staff.request.post(BASE + "/api/delivery-status", { multipart: { file: { ...asFile, buffer: makeXlsx([head, ...later]) } } })).json();
+    const ownerTry = await (await staff.request.post(BASE + "/api/delivery-status", { multipart: { file: { ...asFile, buffer: makeXlsx([head, ...later]) }, fix: neverLeft, to: "delivered" } })).json();
+    sql(`update users set role = 'staff' where id = '${staffId}'`);
+    check("delivery status: an Owner is offered the plain corrections, not the one that opens a cancelled order again", noteOf(asOwner, "conflict", "FO970")?.fix === "dispatched" && noteOf(asOwner, "conflict", "FO966") !== undefined && noteOf(asOwner, "conflict", "FO966").fix === undefined && typeof ownerTry.error === "string" && state("FO966").startsWith("cancelled|"), JSON.stringify([asOwner.error, ownerTry.error, state("FO966")]));
     // cancelled here, delivered there: the order is open again and its pieces come out of stock again
     const wrongAsk = await ask(later, { fix: neverLeft, to: "dispatched" });
     const asStaffAgain = await staff.request.post(BASE + "/api/delivery-status", { multipart: { file: asFile, ignore: "notOurs:TD00009999/FO9999" } });
@@ -1423,6 +1439,42 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await dialog.waitFor({ state: "detached" });
     sql(`delete from audit_log where product_id = '${tee}' or order_id in (select id from orders where tracking_number in ('FO971', 'FO972'))`);
     sql("delete from orders where tracking_number in ('FO971', 'FO972')");
+    sql(`delete from products where id = '${tee}'`);
+  }
+
+  // Deleting one of two batches: what the other batch still covers is not pending.
+  {
+    const tee = sql("insert into products (name) values ('Cover Tee') returning id").split("\n")[0];
+    const small = sql(`insert into variants (product_id, sku, size, price) values ('${tee}', 'CT-S', 'S', 50) returning id`).split("\n")[0];
+    const move = (change, reason, order = "null") => sql(`with m as (insert into stock_movements (variant_id, change, reason, order_id) values ('${small}', ${change}, '${reason}', ${order})) update variants set stock = stock + (${change}) where id = '${small}'`);
+    const lot = (note, n) => {
+      const id = sql(`insert into stock_purchases (product_id, units, note) values ('${tee}', ${n}, '${note}') returning id`).split("\n")[0];
+      sql(`insert into stock_purchase_lines (purchase_id, variant_id, quantity) values ('${id}', '${small}', ${n})`);
+    };
+    lot("First lot", 10);
+    move(10, "opening");
+    sql("select pg_sleep(0.05)");
+    lot("Second lot", 10);
+    move(10, "purchase");
+    // 15 went out to customers, 5 were damaged: nothing is left
+    const someone = sql("select id from customers order by created_at limit 1");
+    const sent = sql(`insert into orders (customer_id, status, payment, total, cod_amount, tracking_number, dispatched_at) values ('${someone}', 'shipped', 'cod', 750, 750, 'FO973', now()) returning id`).split("\n")[0];
+    sql(`insert into order_items (order_id, variant_id, quantity, unit_price) values ('${sent}', '${small}', 15, 50)`);
+    move(-15, "sale", `'${sent}'`);
+    move(-5, "damage");
+    const stock = () => sql(`select stock from variants where id = '${small}'`);
+    await boss.goto(BASE + "/inventory/" + tee);
+    await boss.locator("main:visible [data-stock-formula]").waitFor();
+    const asked = boss.locator("[role=alertdialog]");
+    await boss.locator("main:visible [data-purchase]").filter({ hasText: "First lot" }).locator("[data-delete-batch]").click();
+    await asked.waitFor();
+    const question = await flat(asked);
+    await asked.locator("[data-ask-yes]").click();
+    await boss.locator("main:visible [data-pending-allocation]").waitFor();
+    const left = await flat(boss.locator("main:visible [data-pending-allocation]"));
+    check("delete batch: pieces the other batch still covers are not pending allocation", stock() === "-5" && question.includes("Its 10 pieces go out of stock. 5 of them were already sold on orders") && question.includes("5 pieces written off as damaged or corrected will no longer count.") && left.startsWith("5 pieces pending allocation."), stock() + " | " + question + " | " + left);
+    sql(`delete from audit_log where product_id = '${tee}' or order_id = '${sent}'`);
+    sql(`delete from orders where id = '${sent}'`);
     sql(`delete from products where id = '${tee}'`);
   }
 

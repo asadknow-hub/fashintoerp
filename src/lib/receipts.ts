@@ -13,7 +13,8 @@ export type Kind = "delivered" | "cancelled" | "returned" | "other";
 export function kindOf(status: string): Kind {
   if (/cancel/i.test(status)) return "cancelled";
   if (/return|\brto\b/i.test(status)) return "returned";
-  if (/deliver/i.test(status) && !/un-?deliver|not\s+deliver/i.test(status)) return "delivered";
+  // "Delivered", and only that: "Delivery Failed" or "Out for Delivery" is not.
+  if (/\bdelivered\b/i.test(status) && !/un-?delivered|not\s+delivered/i.test(status)) return "delivered";
   return "other";
 }
 

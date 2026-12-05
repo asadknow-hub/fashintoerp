@@ -57,7 +57,11 @@ const dayWords = (day: string) =>
 // read and thrown away.
 export function UploadStatus({ companies }: { companies: { id: string; name: string }[] }) {
   const [open, setOpen] = useState(false);
-  const [companyId, setCompanyId] = useState(companies.length === 1 ? companies[0].id : "");
+  // The company picked by hand ("" = work it out from the file). The one a
+  // file was worked out to be from is in the plan, and is not carried over
+  // to the next file.
+  const onlyCompany = companies.length === 1 ? companies[0].id : "";
+  const [companyId, setCompanyId] = useState(onlyCompany);
   const [file, setFile] = useState<File | null>(null);
   const [plan, setPlan] = useState<Answer | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -85,9 +89,14 @@ export function UploadStatus({ companies }: { companies: { id: string; name: str
         }
         if (ask.type === "ignore" || ask.type === "unignore") body.set(ask.type, ask.line.key ?? "");
         const response = await fetch("/api/delivery-status", { method: "POST", body });
-        const answer = await response.json();
-        if (!response.ok || answer.error) {
-          setError(answer.error ?? "The file could not be read.");
+        const answer = await response.json().catch(() => null);
+        if (!response.ok || !answer || answer.error) {
+          setError(
+            answer?.error ??
+              (ask.type === "read"
+                ? "The file could not be read."
+                : "That could not be done. Nothing was changed: choose the file again and have another look."),
+          );
           return;
         }
         const now = answer as Answer;
@@ -98,7 +107,6 @@ export function UploadStatus({ companies }: { companies: { id: string; name: str
             ? { ...before, notes: now.notes, ignored: now.ignored }
             : now,
         );
-        setCompanyId(now.companyId);
         if (ask.type === "fix" && ask.line.fix) {
           setSaid(`${ask.line.order} is now ${moveLooks[ask.line.fix].title}.`);
         }
@@ -154,7 +162,10 @@ export function UploadStatus({ companies }: { companies: { id: string; name: str
     ) : null;
 
   const close = () => {
+    // Not while the orders are being changed: that can't be called off.
+    if (working && doing !== "read") return;
     setOpen(false);
+    setCompanyId(onlyCompany);
     setFile(null);
     setPlan(null);
     setError(null);
@@ -181,7 +192,7 @@ export function UploadStatus({ companies }: { companies: { id: string; name: str
                 <span className="mb-1 block text-xs font-semibold text-stone-700">Delivery company</span>
                 <select
                   aria-label="Delivery company"
-                  value={companyId}
+                  value={companyId || plan?.companyId || ""}
                   disabled={working || plan?.applied}
                   onChange={(event) => {
                     setCompanyId(event.target.value);
@@ -335,7 +346,12 @@ export function UploadStatus({ companies }: { companies: { id: string; name: str
                 Nothing has been changed yet. Each order&apos;s history will say it came from this file.
               </p>
             )}
-            <button type="button" onClick={close} className="btn-secondary">
+            <button
+              type="button"
+              onClick={close}
+              disabled={working && doing !== "read"}
+              className="btn-secondary"
+            >
               {plan?.applied ? "Close" : "Cancel"}
             </button>
             {plan && !plan.applied && file && (

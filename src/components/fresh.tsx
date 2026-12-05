@@ -19,6 +19,10 @@ import { startTransition, useEffect } from "react";
 const OLD = 20_000;
 // Coming back to the tab after a while: the same.
 const OLD_ON_RETURN = 30_000;
+// A page left open on the screen (the Order Board on a packing desk): what
+// other people did shows up by itself, about once a minute.
+const OLD_ON_SCREEN = 60_000;
+const LOOK_EVERY = 30_000;
 // Never more often than this.
 const PAUSE = 1_500;
 
@@ -65,7 +69,14 @@ export function Fresh({ at }: { at: number }) {
     const back = () => check(OLD_ON_RETURN);
     document.addEventListener("visibilitychange", back);
     window.addEventListener("focus", back);
+    // (Not under someone's fingers: a box being typed in is left alone.)
+    const timer = window.setInterval(() => {
+      const busy = document.activeElement;
+      if (busy instanceof HTMLElement && busy.matches("input, textarea, select, [contenteditable]")) return;
+      check(OLD_ON_SCREEN);
+    }, LOOK_EVERY);
     return () => {
+      window.clearInterval(timer);
       document.removeEventListener("visibilitychange", back);
       window.removeEventListener("focus", back);
     };

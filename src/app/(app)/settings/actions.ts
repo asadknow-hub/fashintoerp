@@ -1,11 +1,11 @@
 "use server";
 
 import { randomBytes } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { pagesChanged } from "@/lib/changed";
 import type { ActionState } from "@/components/action-form";
 import { db } from "@/db";
-import { deliveryCompanies, orders, settings, users } from "@/db/schema";
+import { deliveryCompanies, deliveryReceipts, orders, settings, users } from "@/db/schema";
 import { audit } from "@/lib/audit";
 import { endOtherSessions, hashPassword, requireOwner, requireUser, verifyPassword } from "@/lib/auth";
 import { amount, isTimeZone, isUuid, text } from "@/lib/format";
@@ -116,7 +116,20 @@ export async function addCompany(_state: ActionState, form: FormData): Promise<A
   const me = await requireOwner();
   const values = readCompany(form);
   if ("error" in values) return { error: values.error };
-  await db.insert(deliveryCompanies).values(values);
+  // Two companies of one name can't be told apart on an order. One that was
+  // taken off the list earlier comes back as it was, with its orders.
+  const [same] = await db
+    .select({ id: deliveryCompanies.id, active: deliveryCompanies.active })
+    .from(deliveryCompanies)
+    .where(sql`lower(${deliveryCompanies.name}) = lower(${values.name})`)
+    .orderBy(sql`${deliveryCompanies.active} desc`)
+    .limit(1);
+  if (same?.active) return { error: `${values.name} is already on the list.` };
+  if (same) {
+    await db.update(deliveryCompanies).set({ ...values, active: true }).where(eq(deliveryCompanies.id, same.id));
+  } else {
+    await db.insert(deliveryCompanies).values(values);
+  }
   await audit(me, {
     area: "settings",
     action: "company.added",
@@ -136,6 +149,18 @@ export async function updateCompany(
   if (!isUuid(companyId)) return { error: "That company no longer exists." };
   const values = readCompany(form);
   if ("error" in values) return { error: values.error };
+  const [same] = await db
+    .select({ id: deliveryCompanies.id })
+    .from(deliveryCompanies)
+    .where(
+      and(
+        ne(deliveryCompanies.id, companyId),
+        eq(deliveryCompanies.active, true),
+        sql`lower(${deliveryCompanies.name}) = lower(${values.name})`,
+      ),
+    )
+    .limit(1);
+  if (same) return { error: `Another company on the list is already called ${values.name}.` };
   await db.update(deliveryCompanies).set(values).where(eq(deliveryCompanies.id, companyId));
   await audit(me, {
     area: "settings",
@@ -152,11 +177,18 @@ export async function updateCompany(
 export async function removeCompany(companyId: string): Promise<ActionState> {
   const me = await requireOwner();
   if (!isUuid(companyId)) return { error: "That company no longer exists." };
-  const [used] = await db
+  const [withOrders] = await db
     .select({ id: orders.id })
     .from(orders)
     .where(eq(orders.deliveryCompanyId, companyId))
     .limit(1);
+  // (Its statements are kept as well.)
+  const [withStatements] = await db
+    .select({ id: deliveryReceipts.id })
+    .from(deliveryReceipts)
+    .where(eq(deliveryReceipts.companyId, companyId))
+    .limit(1);
+  const used = withOrders ?? withStatements;
   if (used) {
     await db
       .update(deliveryCompanies)
@@ -169,7 +201,7 @@ export async function removeCompany(companyId: string): Promise<ActionState> {
     area: "settings",
     action: "company.removed",
     subject: "Delivery company",
-    summary: used ? "Took a delivery company off the list (orders keep its name)" : "Deleted a delivery company",
+    summary: used ? "Took a delivery company off the list (its orders and statements keep its name)" : "Deleted a delivery company",
   });
   pagesChanged();
   return null;

@@ -47,7 +47,10 @@ export async function ReturnsTab({ range, currency }: { range: ReportRange; curr
         coalesce(sum(i.quantity) filter (where i.back_state = 'discarded'), 0)::int as discarded,
         coalesce(sum(i.quantity * i.unit_cost) filter (where i.back_state = 'discarded'), 0) as discarded_cost
       from order_items i
-      where i.back_state in ('stock', 'discarded') and ${within(sql`i.back_at`, since, until)}`),
+      join orders o on o.id = i.order_id
+      where i.back_state in ('stock', 'discarded') and ${within(sql`i.back_at`, since, until)}
+        -- (an order cancelled before it was sent out never left the shelf)
+        and (o.dispatched_at is not null or o.status = 'returned')`),
     // Pieces on their way back right now, whatever the period.
     db.execute<{ units: number; cost: string; orders: number }>(sql`
       select coalesce(sum(i.quantity), 0)::int as units,

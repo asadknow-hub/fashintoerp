@@ -167,6 +167,8 @@ export default async function ProductPage({
         // Shown never below zero: a size the system had below zero with
         // nothing waiting to go out should simply have been empty.
         system: sql<number>`greatest(${stockCountLines.systemStock}, 0)::int`,
+        // (As it was recorded: what setting the count against a batch works from.)
+        raw: stockCountLines.systemStock,
       })
       .from(stockCountLines)
       .innerJoin(stockCounts, eq(stockCounts.id, stockCountLines.countId))
@@ -463,7 +465,7 @@ export default async function ProductPage({
               batch: count.appliedBatch,
               lines: countLines
                 .filter((line) => line.countId === count.id)
-                .map(({ variantId, counted, system }) => ({ variantId, counted, system })),
+                .map(({ variantId, counted, system, raw }) => ({ variantId, counted, system, raw })),
             }))}
           />
           <SalesMix

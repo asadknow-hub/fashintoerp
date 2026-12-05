@@ -30,7 +30,9 @@ export type SettleRow = {
   // A statement line whose order can be given by hand: what the statement
   // printed, whether a hand-given number is on it now, whether it can still
   // be changed, and whether it can be taken off again.
-  link?: { stated: string; byHand: boolean; open: boolean; canClear: boolean };
+  // (`final`: the statement is accepted, so the order is settled there and
+  // then, and the line keeps it.)
+  link?: { stated: string; byHand: boolean; open: boolean; canClear: boolean; final?: boolean };
   // A statement line and its money: what there is to ask the company for,
   // and what can be said about it ("their figure is right", "they paid it
   // back"), with who said so.
@@ -64,12 +66,26 @@ function LinkOrder({ row }: { row: SettleRow }) {
   const [error, setError] = useState<string | null>(null);
   const [working, start] = useTransition();
   const link = row.link!;
-  const send = (ref: string) =>
+  // (The question is asked before the saving starts: a pop-up opened from
+  // inside it would only be drawn once the saving is over.)
+  const send = async (ref: string) => {
+    const typed = ref.trim().toUpperCase();
+    if (
+      link.final &&
+      typed !== "" &&
+      !(await confirmBox(
+        `Give this line the order ${typed}?\nThis statement is already accepted: the order is marked and settled at once, and the line then keeps it.`,
+        { title: "Link the order", yes: "Yes, link it" },
+      ))
+    ) {
+      return;
+    }
     start(async () => {
       const result = await linkReceiptLine(row.key, ref);
       setError(result?.error ?? null);
       if (!result?.error) setEditing(false);
     });
+  };
 
   if (!editing) {
     return (

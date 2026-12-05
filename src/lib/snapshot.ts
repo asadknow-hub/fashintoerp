@@ -63,6 +63,14 @@ const wanted = {
   attempts: ["deliveryattempts"],
 } as const;
 
+// A day written out ("2026-12-03 10:15"), when it is a real one of our time.
+function writtenDay(text: string) {
+  const day = /^\d{4}-\d{2}-\d{2}/.exec(text)?.[0];
+  if (!day || day < "2000-01-01" || day > "2100-01-01") return null;
+  const real = new Date(day + "T00:00:00Z");
+  return !Number.isNaN(real.getTime()) && real.toISOString().slice(0, 10) === day ? day : null;
+}
+
 export function readSnapshot(bytes: Uint8Array): Shipment[] | { error: string } {
   const unreadable = {
     error:
@@ -87,7 +95,8 @@ export function readSnapshot(bytes: Uint8Array): Shipment[] | { error: string } 
   const cell = (row: string[], index: number) => (index >= 0 ? (row[index] ?? "").trim() : "");
   const shipments: Shipment[] = [];
   for (const row of rows.slice(head + 1)) {
-    const status = cell(row, at.status);
+    // (No control characters: the database refuses them in text.)
+    const status = cell(row, at.status).replace(/[\u0000-\u001f]/g, " ").trim();
     const tracking = cell(row, at.tracking);
     let ref = cell(row, at.ref).toUpperCase().replace(/\s+/g, "");
     if (!ref && !tracking && !status) continue;
@@ -110,7 +119,7 @@ export function readSnapshot(bytes: Uint8Array): Shipment[] | { error: string } 
       status: status || "—",
       kind: theirKind(status),
       cod: cell(row, at.cod) !== "" && Number.isFinite(amount) ? amount : null,
-      day: excelDay(cell(row, at.day)) ?? (/^\d{4}-\d{2}-\d{2}/.exec(cell(row, at.day))?.[0] ?? null),
+      day: excelDay(cell(row, at.day)) ?? writtenDay(cell(row, at.day)),
       name: cell(row, at.name),
       charge: figure(cell(row, at.charge)),
       attempts: figure(cell(row, at.attempts)),
@@ -196,7 +205,8 @@ export async function compareSnapshot(shipments: Shipment[]): Promise<SnapshotRe
 
   const byNumber = new Map<string, Shipment[]>();
   for (const one of shipments) {
-    if (one.number === null) continue;
+    // A line that says nothing about where the parcel is tells us nothing.
+    if (one.number === null || one.status === "—") continue;
     byNumber.set(one.number, [...(byNumber.get(one.number) ?? []), one]);
   }
   const groups: Record<GroupKey, SnapshotRow[]> = {
