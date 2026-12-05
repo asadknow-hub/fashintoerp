@@ -1180,9 +1180,78 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await box.locator("[data-upload-summary]").waitFor();
     const again = await flat(box.locator("[data-upload-summary]"));
     check("delivery status: the same file again finds nothing left to change", again === "11 orders of yours in this file. None needs changing; 8 are already right. 5 lines need a look." && (await box.locator('[data-upload-group="delivered"]').count()) === 0, again);
+
+    // the buttons on the lines that need a look: "Mark as …" and "Ignore"
+    const lineOf = (key, ref) => group(key).locator(`[data-upload-line="${ref}"]`);
+    const buttonsOf = async (key, ref) => (await lineOf(key, ref).locator("button").allInnerTexts()).map((one) => one.trim()).join("+");
+    const offered = [await buttonsOf("conflict", "FO968"), await buttonsOf("conflict", "FO971"), await buttonsOf("notPicked", "FO969"), await buttonsOf("twice", "FO971"), await buttonsOf("notOurs", "FO9999")].join(" | ");
+    check("delivery status: a line that needs a look has its buttons: what it can be marked as, and Ignore", offered === "Mark as Return+Ignore | Mark as Return+Ignore | Mark as Created in delivery system+Ignore | Ignore | Ignore", offered);
+    const said = box.locator("[data-upload-said]");
+    const summary = () => flat(box.locator("[data-upload-summary]"));
+    await lineOf("notOurs", "FO9999").locator("[data-upload-ignore]").click();
+    await said.waitFor();
+    const ignoredOne = sql("select note || '|' || subject || '|' || ignored_by_name from delivery_status_ignored");
+    check("delivery status: 'Ignore' takes a shipment that is not ours off the list, and keeps it at the bottom", (await flat(said)) === "FO9999 is ignored. It will not be listed again." && (await summary()).endsWith("4 lines need a look.") && (await group("notOurs").count()) === 0 && (await buttonsOf("ignored", "FO9999")) === "Stop ignoring" && ignoredOne.startsWith("notOurs|TD00009999/FO9999|"), (await summary()) + " / " + ignoredOne);
+    // dispatched here, not picked up there: back to "Created in delivery system", after asking
+    await lineOf("notPicked", "FO969").locator("[data-upload-fix]").click();
+    const asked = await flat(boss.locator("[data-ask-text]"));
+    await boss.locator("[data-ask-no]").click();
+    await boss.locator("[data-ask]").waitFor({ state: "detached" });
+    const untouched = state("FO969");
+    await lineOf("notPicked", "FO969").locator("[data-upload-fix]").click();
+    await boss.locator("[data-ask-yes]").click();
+    await box.locator('[data-upload-said]:has-text("FO969 is now")').waitFor();
+    const backToPortal = sql("select status || '|' || (dispatched_at is null) || '|' || (portal_at is not null) || '|' || courier_status from orders where tracking_number = 'FO969'");
+    check("delivery status: 'Mark as' asks first, then puts the order where their file has it", asked.includes("Mark FO969 as Created in delivery system?") && asked.includes(`You have it as Dispatched. ${companyName} says “To be Picked Up”.`) && untouched.startsWith("shipped|") && backToPortal === "confirmed|true|true|To be Picked Up" && (await flat(said)) === "FO969 is now Created in delivery system." && (await group("notPicked").count()) === 0 && sql("select summary from audit_log where order_id = (select id from orders where tracking_number = 'FO969') and action = 'order.steps_undone'") === `Moved back from Dispatched to In portal, as ${companyName}'s Excel says “To be Picked Up” on 2026-01-15`, asked + " / " + untouched + " / " + backToPortal);
+    // delivered here, coming back there: it never reached the customer
+    await lineOf("conflict", "FO968").locator('[data-upload-fix="returned"]').click();
+    await boss.locator("[data-ask-yes]").click();
+    await box.locator('[data-upload-said]:has-text("FO968 is now")').waitFor();
+    const cameBack = sql("select status || '|' || (delivered_at is null) || '|' || coalesce(delivery_charge::text, '-') || '|' || (cancelled_at::date between '2026-01-14' and '2026-01-16') || '|' || courier_kind from orders where tracking_number = 'FO968'");
+    check("delivery status: a delivered order they are bringing back can be marked as Return: cancelled, its pieces awaited", cameBack === "cancelled|true|-|true|returned" && sql("select summary from audit_log where order_id = (select id from orders where tracking_number = 'FO968') and action = 'order.corrected'") === `Corrected the journey: Delivered → Cancelled; its pieces are on their way back, as ${companyName}'s Excel says “Return to Origin” on 2026-01-15`, cameBack);
+    // twice in their file with different statuses: decided by hand
+    await lineOf("conflict", "FO971").locator("[data-upload-fix]").click();
+    await boss.locator("[data-ask-yes]").click();
+    await box.locator('[data-upload-said]:has-text("FO971 is now")').waitFor();
+    await lineOf("twice", "FO971").locator("[data-upload-ignore]").click();
+    await box.locator('[data-upload-said]:has-text("FO971 is ignored")').waitFor();
+    const allClear = await summary();
+    check("delivery status: with every line marked or ignored, nothing is left to look at", allClear === "11 orders of yours in this file. None needs changing; 11 are already right." && state("FO971").startsWith("cancelled|Return to Origin|returned") && (await box.locator('[data-upload-group]').evaluateAll((els) => els.map((el) => el.dataset.uploadGroup).join("+"))) === "ignored" && (await box.locator('[data-upload-group="ignored"] [data-upload-line]').count()) === 2, allClear);
     await boss.locator('[role=dialog]:visible button:has-text("Cancel")').last().click();
     await boss.locator("[data-status-upload]").waitFor({ state: "detached" });
 
+    // the next upload: what was ignored stays ignored, and can be brought back
+    await boss.locator("main:visible [data-upload-status]").click();
+    await box.locator("input[type=file]").setInputFiles(asFile);
+    await box.locator("[data-upload-summary]").waitFor();
+    const nextTime = (await summary()) + " / " + (await box.locator('[data-upload-group]').evaluateAll((els) => els.map((el) => el.dataset.uploadGroup).join("+")));
+    await lineOf("ignored", "FO9999").locator("[data-upload-unignore]").click();
+    await box.locator('[data-upload-said]:has-text("listed again")').waitFor();
+    check("delivery status: an ignored line stays ignored on the next upload, until 'Stop ignoring'", nextTime === "11 orders of yours in this file. None needs changing; 11 are already right. / ignored" && (await buttonsOf("notOurs", "FO9999")) === "Ignore" && (await summary()).endsWith("1 line needs a look.") && sql("select count(*) from delivery_status_ignored") === "1", nextTime);
+    await boss.locator('[role=dialog]:visible button:has-text("Cancel")').last().click();
+    await boss.locator("[data-status-upload]").waitFor({ state: "detached" });
+
+    // their wording: only "Delivered" is delivered; an ignored line comes back when they say something new
+    put("FO972", "shipped");
+    const paid = sql(`insert into delivery_receipts (company_id, invoice_no, stated_total, uploaded_by_name, accepted_at) values ('${company}', 'STATUS-TEST-1', 82, 'Test', now()) returning id`).split("\n")[0];
+    sql(`insert into delivery_receipt_lines (receipt_id, sr, ref, status, cod, charges, to_settle, order_id) select '${paid}', 1, 'FO963', 'Delivered', 100, 18, 82, id from orders where tracking_number = 'FO963'`);
+    const ask = async (rows, more = {}) => (await boss.request.post(BASE + "/api/delivery-status", { multipart: { file: { ...asFile, buffer: makeXlsx([head, ...rows]) }, ...more } })).json();
+    const later = [line("FO972", "Future Delivery"), line("FO970", "Out for Delivery"), line("FO963", "In OPS"), line("FO966", "Delivered", 1, 46039, 21), line("FO971", "Return to Origin"), line("FO971", "Return to Origin"), line("FO971", "Return to Origin")];
+    const second = await ask(later);
+    const noteOf = (plan, key, ref) => (plan.notes.find((one) => one.key === key)?.lines ?? []).find((one) => one.order === ref);
+    check("delivery status: 'Future Delivery' and 'Out for Delivery' are parcels on their way, not delivered", second.changed === 0 && second.same === 2 && state("FO972").startsWith("shipped|") && noteOf(second, "conflict", "FO970")?.fix === "dispatched", JSON.stringify([second.changed, second.same, second.notes.map((one) => one.key + ":" + one.lines.map((l) => l.order + ">" + (l.fix ?? "-")).join(","))]));
+    check("delivery status: an order a statement has settled is not offered a 'Mark as'; a line ignored comes back when their file says something new", noteOf(second, "conflict", "FO963") !== undefined && noteOf(second, "conflict", "FO963").fix === undefined && noteOf(second, "twice", "FO971") !== undefined && second.ignored.length === 0, JSON.stringify(second.ignored));
+    // cancelled here, delivered there: the order is open again and its pieces come out of stock again
+    const wrongAsk = await ask(later, { fix: neverLeft, to: "dispatched" });
+    const asStaffAgain = await staff.request.post(BASE + "/api/delivery-status", { multipart: { file: asFile, ignore: "notOurs:TD00009999/FO9999" } });
+    const stockCancelled = Number(stockNow());
+    const reopened = await ask(later, { fix: neverLeft, to: noteOf(second, "conflict", "FO966")?.fix ?? "" });
+    const openAgain = sql("select status || '|' || delivery_charge || '|' || (cancelled_at is null) || '|' || (delivered_at::date between '2026-01-16' and '2026-01-18') || '|' || courier_status from orders where tracking_number = 'FO966'");
+    check("delivery status: an order cancelled here that they delivered can be marked as Delivered: its pieces come out of stock again", noteOf(second, "conflict", "FO966")?.fix === "delivered" && wrongAsk.error === "That order has changed since the file was read. Have a look at it again." && asStaffAgain.status() === 403 && stockCancelled === stockBefore + 2 && Number(stockNow()) === stockBefore && openAgain === "delivered|21.00|true|true|Delivered" && sql(`select coalesce(back_state, '-') from order_items where order_id = '${neverLeft}'`) === "-" && noteOf(reopened, "conflict", "FO966") === undefined && reopened.applied === false && sql(`select summary from audit_log where order_id = '${neverLeft}' and action = 'order.corrected'`) === `Corrected the journey: Cancelled → Delivered: delivery charge AED 21.00; 2 pieces taken out of stock again, as ${companyName}'s Excel says “Delivered” on 2026-01-17`, [wrongAsk.error, asStaffAgain.status(), stockCancelled, stockNow(), openAgain].join(" / "));
+
+    sql(`delete from delivery_receipts where id = '${paid}'`);
+    sql("delete from delivery_status_ignored");
+    sql("delete from audit_log where action in ('order.status_ignored', 'order.status_not_ignored')");
     sql(`delete from audit_log where order_id in (select id from orders where customer_id = '${buyer}') or action = 'orders.delivery_status_upload'`);
     sql(`delete from stock_movements where order_id = '${neverLeft}'`);
     sql(`update variants set stock = ${stockBefore} + 2 where id = '${piece}'`);

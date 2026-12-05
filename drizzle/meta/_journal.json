@@ -288,6 +288,13 @@
       "when": 1796425532126,
       "tag": "0040_delivery_status",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1796459388246,
+      "tag": "0041_delivery_status_ignored",
+      "breakpoints": true
     }
   ]
 }

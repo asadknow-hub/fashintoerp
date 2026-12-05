@@ -1,13 +1,20 @@
 import "server-only";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import { db, type Tx } from "@/db";
-import { auditLog, deliveryCompanies, deliveryStatusUploads, orderItems, orders } from "@/db/schema";
+import {
+  auditLog,
+  deliveryCompanies,
+  deliveryStatusIgnored,
+  deliveryStatusUploads,
+  orderItems,
+  orders,
+} from "@/db/schema";
 import type { NoteKey, PlanLine, StatusMove, StatusPlan } from "@/lib/delivery-stages";
 import type { DeliveryStage } from "@/lib/delivery-stages";
 import { formatMoney, orderName } from "@/lib/format";
 import { forgetKept, undoExchange } from "@/lib/held-pieces";
 import { type Shipment, theirKind } from "@/lib/snapshot";
-import { changeStock } from "@/lib/stock";
+import { changeStock, piecesShort, StockError } from "@/lib/stock";
 
 // "Delivery Status": the delivery company's own export of every shipment it
 // has for us (an Excel file) is uploaded, and the orders are brought up to
@@ -85,16 +92,36 @@ type Found = {
   courierStatus: string | null;
   courierKind: string | null;
   courierDay: string | null;
+  // An accepted statement of the delivery company covers it.
+  settled: boolean;
 };
+
+type Company = { id: string; name: string; rate: string; openedFee: string };
+type Moved = { order: Found; their: Shipment; kind: CourierKind };
+type Fix = Moved & { to: StatusMove };
+type By = { company: Company; timezone: string; user: { id: string; name: string } };
+
+// What a button of the upload pop-up asks for, on one of its lines:
+//   fix      – "Mark as …": the order is put where their file has it
+//   ignore   – "Ignore": the line is not listed any more
+//   unignore – "Stop ignoring"
+export type Act =
+  | { type: "fix"; orderId: string; to: string }
+  | { type: "ignore"; key: string }
+  | { type: "unignore"; key: string };
 
 const chunks = <T,>(rows: T[], size = 400) =>
   Array.from({ length: Math.ceil(rows.length / size) }, (_, index) =>
     rows.slice(index * size, (index + 1) * size),
   );
 
+const moveOrder: StatusMove[] = ["portal", "dispatched", "delivered", "cancelled", "opened", "returned"];
+const noteOrder: NoteKey[] = ["conflict", "notPicked", "twice", "notOurs"];
+
 // Sets the file against the orders and says what it would do. With `apply`
 // it also does it, in one go: either every order is brought up to date or
-// (if anything fails) none is.
+// (if anything fails) none is. With `act`, one button of the pop-up is
+// carried out instead, and the answer is how things stand after it.
 export async function updateFromFile(
   shipments: Shipment[],
   input: {
@@ -103,51 +130,438 @@ export async function updateFromFile(
     timezone: string;
     user: { id: string; name: string };
     apply: boolean;
+    act?: Act;
   },
 ): Promise<StatusPlan | { error: string }> {
-  return db.transaction(async (tx) => {
-    const [company] = await tx
-      .select({
-        id: deliveryCompanies.id,
-        name: deliveryCompanies.name,
-        rate: deliveryCompanies.rate,
-        openedFee: deliveryCompanies.openedFee,
-      })
-      .from(deliveryCompanies)
-      .where(eq(deliveryCompanies.id, input.companyId));
-    if (!company) return { error: "That delivery company no longer exists." };
+  try {
+    return await db.transaction(async (tx) => {
+      const [company] = await tx
+        .select({
+          id: deliveryCompanies.id,
+          name: deliveryCompanies.name,
+          rate: deliveryCompanies.rate,
+          openedFee: deliveryCompanies.openedFee,
+        })
+        .from(deliveryCompanies)
+        .where(eq(deliveryCompanies.id, input.companyId));
+      if (!company) return { error: "That delivery company no longer exists." };
+      const by: By = { company, timezone: input.timezone, user: input.user };
+      const file = { shipments, fileName: input.fileName };
 
-    // A line that says nothing about where the parcel is tells us nothing.
-    const lines = shipments.filter((one) => one.status.trim() !== "" && one.status !== "—");
-    const numbers = [...new Set(lines.flatMap((one) => one.number ?? []))];
-    const found = numbers.length
-      ? [
-          ...(await tx.execute<Found>(sql`
-            select o.id, o.number, o.tracking_number as ref, o.status,
-              (substring(o.tracking_number from 3)::numeric)::text as n,
-              c.name as customer, o.exchange_of_id as "exchangeOfId",
-              o.dispatched_at::text as "dispatchedAt",
-              o.courier_status as "courierStatus", o.courier_kind as "courierKind",
-              o.courier_day::text as "courierDay"
-            from orders o
-            join customers c on c.id = o.customer_id
-            where o.tracking_number ~* '^FO[0-9]{1,12}$'
-              and substring(o.tracking_number from 3)::numeric in (${sql.join(
-                numbers.map((n) => sql`${n}::numeric`),
-                sql`, `,
-              )})
-            order by o.id
-            ${input.apply ? sql`for update of o` : sql``}`)),
-        ]
-      : [];
+      const act = input.act;
+      if (act) {
+        const before = await study(tx, file, company, act.type === "fix");
+        if (act.type === "fix") {
+          const fix = before.fixes.get(act.orderId);
+          if (!fix || fix.to !== act.to) {
+            return { error: "That order has changed since the file was read. Have a look at it again." };
+          }
+          await applyFix(tx, fix, by);
+          await keepTheirWord(tx, [fix]);
+        } else {
+          const line = before.keyed.get(act.key);
+          if (!line) return { error: "That line is no longer in the file. Choose the file again." };
+          await setIgnored(tx, line, act.type === "ignore", by);
+        }
+        return (await study(tx, file, company, false)).plan;
+      }
 
-    const byNumber = new Map<string, Shipment[]>();
-    for (const one of lines) {
-      if (one.number === null) continue;
-      byNumber.set(one.number, [...(byNumber.get(one.number) ?? []), one]);
+      const { plan, moves, seen } = await study(tx, file, company, input.apply);
+      if (!input.apply) return plan;
+
+      await applyMoves(tx, moves, by);
+      // Every order in the file keeps what they said about it.
+      await keepTheirWord(tx, seen);
+
+      await tx.insert(deliveryStatusUploads).values({
+        companyId: company.id,
+        companyName: company.name,
+        fileName: input.fileName.slice(0, 200),
+        shipments: shipments.length,
+        matched: plan.matched,
+        changed: plan.changed,
+        uploadedBy: input.user.id,
+        uploadedByName: input.user.name,
+      });
+      const said = plan.moves
+        .map((group) => `${group.lines.length} ${group.key === "portal" ? "created in delivery system" : group.key === "opened" ? "open and cancel" : group.key === "returned" ? "return" : group.key}`)
+        .join(", ");
+      await tx.insert(auditLog).values({
+        userId: input.user.id,
+        userName: input.user.name,
+        area: "orders",
+        action: "orders.delivery_status_upload",
+        subject: "Delivery Status",
+        summary: (
+          `Uploaded ${company.name}'s Excel (${input.fileName}): ${shipments.length} shipments, ${plan.matched} matched to orders, ` +
+          (plan.changed
+            ? `${plan.changed} ${plan.changed === 1 ? "order" : "orders"} brought up to date (${said})`
+            : "no order needed changing")
+        ).slice(0, 1000),
+      });
+      return { ...plan, applied: true };
+    });
+  } catch (err) {
+    // An order that can't be marked as asked says why.
+    if (err instanceof StockError) return { error: err.message };
+    throw err;
+  }
+}
+
+// A line that needs a look, with what it is ignored by.
+type Keyed = { note: NoteKey; subject: string; said: string; line: PlanLine; orderId: string | null };
+
+// Sets the file against the orders as they are right now.
+async function study(
+  tx: Tx,
+  file: { shipments: Shipment[]; fileName: string },
+  company: Company,
+  lock: boolean,
+) {
+  // A line that says nothing about where the parcel is tells us nothing.
+  const lines = file.shipments.filter((one) => one.status.trim() !== "" && one.status !== "—");
+  const numbers = [...new Set(lines.flatMap((one) => one.number ?? []))];
+  const found = numbers.length
+    ? [
+        ...(await tx.execute<Found>(sql`
+          select o.id, o.number, o.tracking_number as ref, o.status,
+            (substring(o.tracking_number from 3)::numeric)::text as n,
+            c.name as customer, o.exchange_of_id as "exchangeOfId",
+            o.dispatched_at::text as "dispatchedAt",
+            o.courier_status as "courierStatus", o.courier_kind as "courierKind",
+            o.courier_day::text as "courierDay",
+            exists (
+              select 1 from delivery_receipt_lines l
+              join delivery_receipts r on r.id = l.receipt_id
+              where l.order_id = o.id and r.accepted_at is not null
+            ) as settled
+          from orders o
+          join customers c on c.id = o.customer_id
+          where o.tracking_number ~* '^FO[0-9]{1,12}$'
+            and substring(o.tracking_number from 3)::numeric in (${sql.join(
+              numbers.map((n) => sql`${n}::numeric`),
+              sql`, `,
+            )})
+          order by o.id
+          ${lock ? sql`for update of o` : sql``}`)),
+      ]
+    : [];
+  // What someone chose not to be told about again.
+  const ignoredNow = new Map(
+    (
+      await tx
+        .select({
+          subject: deliveryStatusIgnored.subject,
+          note: deliveryStatusIgnored.note,
+          said: deliveryStatusIgnored.said,
+        })
+        .from(deliveryStatusIgnored)
+        .where(eq(deliveryStatusIgnored.companyId, company.id))
+    ).map((row) => [`${row.note}:${row.subject}`, row.said]),
+  );
+
+  const byNumber = new Map<string, Shipment[]>();
+  for (const one of lines) {
+    if (one.number === null) continue;
+    byNumber.set(one.number, [...(byNumber.get(one.number) ?? []), one]);
+  }
+
+  const moves: Record<StatusMove, Moved[]> = {
+    portal: [],
+    dispatched: [],
+    delivered: [],
+    cancelled: [],
+    opened: [],
+    returned: [],
+  };
+  const planned: Record<StatusMove, PlanLine[]> = {
+    portal: [],
+    dispatched: [],
+    delivered: [],
+    cancelled: [],
+    opened: [],
+    returned: [],
+  };
+  const notes: Record<NoteKey, PlanLine[]> = { conflict: [], notPicked: [], twice: [], notOurs: [] };
+  const ignored: PlanLine[] = [];
+  const keyed = new Map<string, Keyed>();
+  const fixes = new Map<string, Fix>();
+  // What they said about every order of ours in the file, changed or not.
+  const seen: Moved[] = [];
+  let same = 0;
+  const matched = new Set<string>();
+
+  // A line that needs a look: listed, unless it was ignored while their
+  // file said this very thing. (A shipment that is not ours stays ignored
+  // whatever they say about it.)
+  const note = (
+    key: NoteKey,
+    subject: string,
+    said: string,
+    line: PlanLine,
+    orderId: string | null,
+    fix?: Fix,
+  ) => {
+    const name = `${key}:${subject}`;
+    line.key = name;
+    keyed.set(name, { note: key, subject, said, line, orderId });
+    const before = ignoredNow.get(name);
+    if (before !== undefined && (key === "notOurs" || before === said)) {
+      ignored.push(line);
+      return;
     }
+    if (fix) {
+      line.fix = fix.to;
+      fixes.set(fix.order.id, fix);
+    }
+    notes[key].push(line);
+  };
 
-    const moves: Record<StatusMove, { order: Found; their: Shipment; kind: CourierKind; line: PlanLine }[]> = {
+  // (Locked in one fixed order; shown by order number.)
+  found.sort((a, b) => a.number - b.number);
+  for (const order of found) {
+    const rows = byNumber.get(order.n) ?? [];
+    if (rows.length === 0) continue;
+    matched.add(order.n);
+    const name = orderName(order.ref, order.number);
+    // The furthest any of their lines has got is what counts. (A shipment
+    // they cancelled and booked again is the one they booked again.)
+    const rank: Record<CourierKind, number> = {
+      cancelled: 0,
+      waiting: 1,
+      out: 2,
+      returned: 3,
+      opened: 3,
+      delivered: 4,
+    };
+    const their = [...rows].sort((a, b) => rank[courierKind(b.status)] - rank[courierKind(a.status)])[0];
+    const kind = courierKind(their.status);
+    // Several lines that do not say the same thing: an order is never
+    // cancelled on the word of one of them.
+    const said = [...new Set(rows.map((row) => row.status))];
+    const mixed = new Set(rows.map((row) => courierKind(row.status))).size > 1;
+    // Everything their file says about the order: a line that was ignored
+    // comes back when this changes.
+    const word = [...said].sort().join(" | ");
+    const line = (text?: string): PlanLine => ({
+      order: name,
+      orderId: order.id,
+      customer: order.customer,
+      was: stageName[order.status] ?? order.status,
+      their: their.status,
+      day: their.day,
+      note: text,
+    });
+    const moved: Moved = { order, their, kind };
+    if (rows.length > 1) {
+      note(
+        "twice",
+        order.id,
+        String(rows.length),
+        line(`${name} is in their file ${rows.length} times. Ask them to remove the extra one, so it is not delivered or charged twice.`),
+        order.id,
+      );
+    }
+    seen.push(moved);
+    const open = order.status === "new" || order.status === "confirmed" || order.status === "packed";
+    const move = (key: StatusMove) => {
+      moves[key].push(moved);
+      planned[key].push(line());
+    };
+    // The two sides disagree: what the order can be marked as on their
+    // word, where that is a plain step. (Not for an order a statement has
+    // settled, nor back out of a cancelled exchange: those are put right on
+    // the order itself.)
+    const conflict = (text: string, to?: StatusMove | false) =>
+      note("conflict", order.id, word, line(text), order.id, to ? { ...moved, to } : undefined);
+
+    if (kind === "waiting") {
+      if (order.status === "new") move("portal");
+      else if (order.status === "shipped") {
+        note(
+          "notPicked",
+          order.id,
+          word,
+          line("You have it as Dispatched, but they have not picked it up yet. Not changed."),
+          order.id,
+          { ...moved, to: "portal" },
+        );
+      } else if (open) same++;
+      else conflict(`You have it as ${stageName[order.status]}, they say “${their.status}”. Not changed.`);
+    } else if (kind === "out") {
+      if (open) move("dispatched");
+      else if (order.status === "shipped") same++;
+      else {
+        conflict(
+          `You have it as ${stageName[order.status]}, they say “${their.status}”. Not changed.`,
+          (order.status === "delivered" && !order.settled) ||
+            (order.status === "cancelled" && !order.exchangeOfId)
+            ? "dispatched"
+            : false,
+        );
+      }
+    } else if (kind === "delivered") {
+      if (open || order.status === "shipped") move("delivered");
+      // (Returned: it was delivered first, and came back afterwards.)
+      else if (order.status === "delivered" || order.status === "returned") same++;
+      else {
+        conflict(
+          `You have it as Cancelled, they say “${their.status}”. Not changed.`,
+          !order.exchangeOfId && "delivered",
+        );
+      }
+    } else {
+      // Cancelled with them, refused at the door, or on its way back.
+      if ((open || order.status === "shipped") && mixed) {
+        conflict(
+          `${name} is in their file with different statuses (${said.map((one) => `“${one}”`).join(", ")}). Not changed: open the order and decide.`,
+          kind,
+        );
+      } else if (open || order.status === "shipped") move(kind);
+      else if (order.status === "cancelled" || order.status === "returned") same++;
+      else {
+        conflict(
+          `You have it as Delivered, they say “${their.status}”. Not changed: if the customer is sending it back, create a return on the order.`,
+          !order.settled && kind,
+        );
+      }
+    }
+  }
+
+  // Shipments of theirs that no order answers to.
+  for (const one of lines) {
+    if (one.number !== null && matched.has(one.number)) continue;
+    const subject = [one.tracking, one.ref].filter(Boolean).join("/");
+    const line: PlanLine = {
+      order: one.ref || one.tracking || "no FO number",
+      orderId: null,
+      customer: one.name,
+      was: "—",
+      their: one.status,
+      day: one.day,
+      note:
+        one.number === null
+          ? "Their file gives this shipment no FO number, so it can't be matched to an order."
+          : `${one.ref} is not an order in the system.`,
+    };
+    if (subject) note("notOurs", subject, "", line, null);
+    else notes.notOurs.push(line);
+  }
+
+  const changed = Object.values(moves).reduce((sum, list) => sum + list.length, 0);
+  const plan: StatusPlan = {
+    company: company.name,
+    fileName: file.fileName,
+    shipments: file.shipments.length,
+    matched: matched.size,
+    same,
+    moves: moveOrder.map((key) => ({ key, lines: planned[key] })).filter((group) => group.lines.length > 0),
+    changed,
+    notes: noteOrder.map((key) => ({ key, lines: notes[key] })).filter((group) => group.lines.length > 0),
+    ignored,
+    applied: false,
+  };
+  return { plan, moves, seen, fixes, keyed };
+}
+
+// Every order keeps what their file said about it, and the day they give.
+async function keepTheirWord(tx: Tx, seen: Moved[]) {
+  for (const part of chunks(seen)) {
+    await tx.execute(sql`
+      update orders o set
+        courier_status = v.status, courier_kind = v.kind, courier_day = v.day::date, courier_at = now()
+      from (values ${sql.join(
+        part.map(
+          (one) =>
+            sql`(${one.order.id}::uuid, ${one.their.status.slice(0, 120)}::text, ${one.kind}::text, ${one.their.day}::text)`,
+        ),
+        sql`, `,
+      )}) as v(id, status, kind, day)
+      where o.id = v.id`);
+  }
+}
+
+// "Ignore" on a line of the pop-up, and "Stop ignoring".
+async function setIgnored(tx: Tx, line: Keyed, ignore: boolean, by: By) {
+  const { company, user } = by;
+  if (ignore) {
+    await tx
+      .insert(deliveryStatusIgnored)
+      .values({
+        companyId: company.id,
+        subject: line.subject,
+        note: line.note,
+        said: line.said,
+        ignoredBy: user.id,
+        ignoredByName: user.name,
+      })
+      .onConflictDoUpdate({
+        target: [deliveryStatusIgnored.companyId, deliveryStatusIgnored.subject, deliveryStatusIgnored.note],
+        set: { said: line.said, ignoredBy: user.id, ignoredByName: user.name, createdAt: sql`now()` },
+      });
+  } else {
+    await tx
+      .delete(deliveryStatusIgnored)
+      .where(
+        and(
+          eq(deliveryStatusIgnored.companyId, company.id),
+          eq(deliveryStatusIgnored.subject, line.subject),
+          eq(deliveryStatusIgnored.note, line.note),
+        ),
+      );
+  }
+  const what =
+    line.note === "notOurs"
+      ? `the shipment ${line.line.order} in ${company.name}'s Excel, which no order answers to`
+      : line.note === "twice"
+        ? `that it is in ${company.name}'s Excel ${line.said} times`
+        : `that ${company.name}'s Excel says “${line.line.their}” while it is ${line.line.was} here`;
+  await tx.insert(auditLog).values({
+    userId: user.id,
+    userName: user.name,
+    area: "orders",
+    action: ignore ? "order.status_ignored" : "order.status_not_ignored",
+    subject: line.orderId ? `Order ${line.line.order}` : "Delivery Status",
+    summary: `${ignore ? "Chose to ignore" : "No longer ignores"} ${what}`.slice(0, 1000),
+    orderId: line.orderId,
+  });
+}
+
+// The name of the order that replaced this one in an exchange, if there is
+// one that was not cancelled.
+async function liveExchange(tx: Tx, orderId: string) {
+  const [next] = await tx
+    .select({ number: orders.number, ref: orders.trackingNumber })
+    .from(orders)
+    .where(and(eq(orders.exchangeOfId, orderId), ne(orders.status, "cancelled")))
+    .limit(1);
+  return next ? orderName(next.ref, next.number) : null;
+}
+
+// "Mark as …" on a line where the two sides disagree: the order is put
+// where their file has it, the way correcting it on the order page would.
+async function applyFix(tx: Tx, fix: Fix, by: By) {
+  const { company, timezone, user } = by;
+  const { order, their, to } = fix;
+  const name = orderName(order.ref, order.number);
+  const dated = (day: string | null) =>
+    sql`least(now(), greatest(${orders.createdAt}, coalesce((${day}::date + time '12:00') at time zone ${timezone}, now())))`;
+  const word = `as ${company.name}'s Excel says “${their.status}”${their.day ? ` on ${their.day}` : ""}`;
+  const record = (action: string, summary: string) =>
+    tx.insert(auditLog).values({
+      userId: user.id,
+      userName: user.name,
+      area: "orders",
+      action,
+      subject: `Order ${name}`,
+      summary: `${summary}, ${word}`.slice(0, 1000),
+      orderId: order.id,
+    });
+  const cancels = to === "cancelled" || to === "opened" || to === "returned";
+
+  // Not delivered yet: cancelled like any other order their file cancels.
+  if (cancels && order.status !== "delivered") {
+    const one: Record<StatusMove, Moved[]> = {
       portal: [],
       dispatched: [],
       delivered: [],
@@ -155,176 +569,120 @@ export async function updateFromFile(
       opened: [],
       returned: [],
     };
-    const notes: Record<NoteKey, PlanLine[]> = { conflict: [], notPicked: [], twice: [], notOurs: [] };
-    // What they said about every order of ours in the file, changed or not.
-    const seen: { order: Found; their: Shipment; kind: CourierKind }[] = [];
-    let same = 0;
-    const matched = new Set<string>();
+    one[to].push(fix);
+    await applyMoves(tx, one, by);
+    return;
+  }
 
-    // (Locked in one fixed order; shown by order number.)
-    found.sort((a, b) => a.number - b.number);
-    for (const order of found) {
-      const rows = byNumber.get(order.n) ?? [];
-      if (rows.length === 0) continue;
-      matched.add(order.n);
-      const name = orderName(order.ref, order.number);
-      // The furthest any of their lines has got is what counts. (A shipment
-      // they cancelled and booked again is the one they booked again.)
-      const rank: Record<CourierKind, number> = {
-        cancelled: 0,
-        waiting: 1,
-        out: 2,
-        returned: 3,
-        opened: 3,
-        delivered: 4,
-      };
-      const their = [...rows].sort((a, b) => rank[courierKind(b.status)] - rank[courierKind(a.status)])[0];
-      const kind = courierKind(their.status);
-      // Several lines that do not say the same thing: an order is never
-      // cancelled on the word of one of them.
-      const said = [...new Set(rows.map((row) => row.status))];
-      const mixed = new Set(rows.map((row) => courierKind(row.status))).size > 1;
-      const line = (note?: string): PlanLine => ({
-        order: name,
-        orderId: order.id,
-        customer: order.customer,
-        was: stageName[order.status] ?? order.status,
-        their: their.status,
-        day: their.day,
-        note,
-      });
-      if (rows.length > 1) {
-        notes.twice.push(
-          line(`${name} is in their file ${rows.length} times. Ask them to remove the extra one, so it is not delivered or charged twice.`),
-        );
-      }
-      seen.push({ order, their, kind });
-      const open = order.status === "new" || order.status === "confirmed" || order.status === "packed";
-      const move = (key: StatusMove) => moves[key].push({ order, their, kind, line: line() });
+  if (to === "portal") {
+    // Dispatched here, still to be picked up there.
+    await tx.update(orders).set({ status: "confirmed", dispatchedAt: null }).where(eq(orders.id, order.id));
+    await record("order.steps_undone", "Moved back from Dispatched to In portal");
+    return;
+  }
 
-      if (kind === "waiting") {
-        if (order.status === "new") move("portal");
-        else if (order.status === "shipped") {
-          notes.notPicked.push(line("You have it as Dispatched, but they have not picked it up yet. Not changed."));
-        } else if (open) same++;
-        else notes.conflict.push(line(`You have it as ${stageName[order.status]}, they say “${their.status}”. Not changed.`));
-      } else if (kind === "out") {
-        if (open) move("dispatched");
-        else if (order.status === "shipped") same++;
-        else notes.conflict.push(line(`You have it as ${stageName[order.status]}, they say “${their.status}”. Not changed.`));
-      } else if (kind === "delivered") {
-        if (open || order.status === "shipped") move("delivered");
-        // (Returned: it was delivered first, and came back afterwards.)
-        else if (order.status === "delivered" || order.status === "returned") same++;
-        else notes.conflict.push(line(`You have it as Cancelled, they say “${their.status}”. Not changed.`));
-      } else {
-        // Cancelled with them, refused at the door, or on its way back.
-        if ((open || order.status === "shipped") && mixed) {
-          notes.conflict.push(
-            line(
-              `${name} is in their file with different statuses (${said.map((one) => `“${one}”`).join(", ")}). Not changed: open the order and decide.`,
-            ),
-          );
-        } else if (open || order.status === "shipped") move(kind);
-        else if (order.status === "cancelled" || order.status === "returned") same++;
-        else {
-          notes.conflict.push(
-            line(
-              `You have it as Delivered, they say “${their.status}”. Not changed: if the customer is sending it back, create a return on the order.`,
-            ),
-          );
-        }
-      }
+  if (order.status === "delivered") {
+    // A delivered order that was exchanged, or whose pieces have started
+    // coming back, stays delivered: its money and stock are settled.
+    const swapped = await liveExchange(tx, order.id);
+    const [settledItem] = await tx
+      .select({ id: orderItems.id })
+      .from(orderItems)
+      .where(and(eq(orderItems.orderId, order.id), inArray(orderItems.backState, ["stock", "discarded"])))
+      .limit(1);
+    if (swapped || settledItem) {
+      throw new StockError(
+        swapped
+          ? `${name} was exchanged with ${swapped}, so it has to stay delivered.`
+          : `Pieces of ${name} have already come back, so it has to stay delivered.`,
+      );
     }
-
-    // Shipments of theirs that no order answers to.
-    for (const one of lines) {
-      if (one.number !== null && matched.has(one.number)) continue;
-      notes.notOurs.push({
-        order: one.ref || one.tracking || "no FO number",
-        orderId: null,
-        customer: one.name,
-        was: "—",
-        their: one.status,
-        day: one.day,
-        note:
-          one.number === null
-            ? "Their file gives this shipment no FO number, so it can't be matched to an order."
-            : `${one.ref} is not an order in the system.`,
-      });
+    await forgetKept(tx, order.id);
+    if (cancels) {
+      // In truth it never reached the customer: it is on its way back.
+      const fee = to === "opened" ? company.openedFee : null;
+      await tx
+        .update(orders)
+        .set({
+          status: "cancelled",
+          cancelledAt: dated(their.day),
+          cancelFee: fee,
+          deliveredAt: null,
+          deliveryCharge: null,
+          deliveryCompanyId: sql`coalesce(${orders.deliveryCompanyId}, ${company.id}::uuid)`,
+        })
+        .where(eq(orders.id, order.id));
+      // A cancelled exchange brings nothing back from the order it replaced.
+      if (order.exchangeOfId) await undoExchange(tx, order.id, order.exchangeOfId);
+      await record(
+        "order.corrected",
+        "Corrected the journey: Delivered → Cancelled" +
+          (fee && Number(fee) > 0 ? `, ${formatMoney(fee)} charged for the opened parcel` : "") +
+          "; its pieces are on their way back",
+      );
+    } else {
+      await tx
+        .update(orders)
+        .set({ status: "shipped", deliveredAt: null, deliveryCharge: null })
+        .where(eq(orders.id, order.id));
+      await record("order.steps_undone", "Moved back from Delivered to Dispatched");
     }
+    return;
+  }
 
-    const changed = Object.values(moves).reduce((sum, list) => sum + list.length, 0);
-    const moveOrder: StatusMove[] = ["portal", "dispatched", "delivered", "cancelled", "opened", "returned"];
-    const noteOrder: NoteKey[] = ["conflict", "notPicked", "twice", "notOurs"];
-    const plan: StatusPlan = {
-      company: company.name,
-      fileName: input.fileName,
-      shipments: shipments.length,
-      matched: matched.size,
-      same,
-      moves: moveOrder
-        .map((key) => ({ key, lines: moves[key].map((one) => one.line) }))
-        .filter((group) => group.lines.length > 0),
-      changed,
-      notes: noteOrder.map((key) => ({ key, lines: notes[key] })).filter((group) => group.lines.length > 0),
-      applied: input.apply,
-    };
-    if (!input.apply) return plan;
-
-    await applyMoves(tx, moves, { company, timezone: input.timezone, user: input.user });
-
-    // Every order in the file keeps what they said about it.
-    for (const part of chunks(seen)) {
-      await tx.execute(sql`
-        update orders o set
-          courier_status = v.status, courier_kind = v.kind, courier_day = v.day::date, courier_at = now()
-        from (values ${sql.join(
-          part.map(
-            (one) =>
-              sql`(${one.order.id}::uuid, ${one.their.status.slice(0, 120)}::text, ${one.kind}::text, ${one.their.day}::text)`,
-          ),
-          sql`, `,
-        )}) as v(id, status, kind, day)
-        where o.id = v.id`);
-    }
-
-    await tx.insert(deliveryStatusUploads).values({
-      companyId: company.id,
-      companyName: company.name,
-      fileName: input.fileName.slice(0, 200),
-      shipments: shipments.length,
-      matched: matched.size,
-      changed,
-      uploadedBy: input.user.id,
-      uploadedByName: input.user.name,
+  // Cancelled here, but the parcel is with them (or with the customer): the
+  // order is open again, and the pieces put back into stock for it come out
+  // again. Like a new order, it may be for pieces that are no longer there:
+  // the stock then goes below zero by those.
+  const items = await tx.select().from(orderItems).where(eq(orderItems.orderId, order.id)).for("update");
+  let takenOut = 0;
+  let notThere = 0;
+  for (const item of [...items].sort((a, b) => a.variantId.localeCompare(b.variantId) || a.id.localeCompare(b.id))) {
+    if (item.backState !== "stock") continue;
+    const after = await changeStock(tx, {
+      variantId: item.variantId,
+      change: -item.quantity,
+      reason: "sale",
+      note: `Order ${name}: journey corrected`,
+      orderId: order.id,
+      userId: user.id,
+      short: true,
     });
-    const said = plan.moves
-      .map((group) => `${group.lines.length} ${group.key === "portal" ? "created in delivery system" : group.key === "opened" ? "open and cancel" : group.key === "returned" ? "return" : group.key}`)
-      .join(", ");
-    await tx.insert(auditLog).values({
-      userId: input.user.id,
-      userName: input.user.name,
-      area: "orders",
-      action: "orders.delivery_status_upload",
-      subject: "Delivery Status",
-      summary: (
-        `Uploaded ${company.name}'s Excel (${input.fileName}): ${shipments.length} shipments, ${matched.size} matched to orders, ` +
-        (changed ? `${changed} ${changed === 1 ? "order" : "orders"} brought up to date (${said})` : "no order needed changing")
-      ).slice(0, 1000),
-    });
-    return plan;
-  });
+    notThere += piecesShort(item.quantity, after);
+    takenOut += item.quantity;
+  }
+  await tx
+    .update(orderItems)
+    .set({ backState: null, backAt: null, backFor: null, backReturn: false })
+    .where(eq(orderItems.orderId, order.id));
+  const reached = to === "delivered";
+  // What they charge for it, as their file says; else the agreed rate.
+  const charge = (their.charge ?? Number(company.rate)).toFixed(2);
+  await tx
+    .update(orders)
+    .set({
+      status: reached ? "delivered" : "shipped",
+      cancelledAt: null,
+      cancelFee: null,
+      portalAt: sql`coalesce(${orders.portalAt}, ${dated(their.day)})`,
+      dispatchedAt: sql`coalesce(${orders.dispatchedAt}, ${dated(their.day)})`,
+      deliveredAt: reached ? dated(their.day) : null,
+      deliveryCompanyId: company.id,
+      deliveryCharge: reached ? charge : null,
+      refundSentAt: null,
+    })
+    .where(eq(orders.id, order.id));
+  await record(
+    "order.corrected",
+    `Corrected the journey: Cancelled → ${reached ? `Delivered: delivery charge ${formatMoney(charge)}` : "Dispatched"}` +
+      (takenOut > 0
+        ? `; ${takenOut} ${takenOut === 1 ? "piece" : "pieces"} taken out of stock again` +
+          (notThere > 0 ? ` (${notThere} of them not in stock)` : "")
+        : ""),
+  );
 }
 
-type Company = { id: string; name: string; rate: string; openedFee: string };
-type Moved = { order: Found; their: Shipment; kind: CourierKind };
-
-async function applyMoves(
-  tx: Tx,
-  moves: Record<StatusMove, Moved[]>,
-  by: { company: Company; timezone: string; user: { id: string; name: string } },
-) {
+async function applyMoves(tx: Tx, moves: Record<StatusMove, Moved[]>, by: By) {
   const { company, timezone, user } = by;
   // The day a step is dated: the day in their file (at noon, in the
   // business's time zone), never before the order was taken or after now.

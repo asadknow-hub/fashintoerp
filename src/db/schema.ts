@@ -764,6 +764,31 @@ export const deliveryStatusUploads = pgTable(
   (t) => [index("delivery_status_uploads_at_idx").on(t.createdAt)],
 ).enableRLS();
 
+// A line of a delivery company's Excel that someone chose to ignore on the
+// Delivery Status upload ("we know, nothing to do"): it is not listed again
+// on the next upload, as long as the file still says the same about it.
+//   subject – the order's id, or their own tracking number and reference
+//             for a shipment no order answers to
+//   note    – what kind of line it was ("conflict", "notPicked", "twice",
+//             "notOurs")
+//   said    – what their file said at the time
+export const deliveryStatusIgnored = pgTable(
+  "delivery_status_ignored",
+  {
+    id: id(),
+    companyId: uuid("company_id")
+      .notNull()
+      .references(() => deliveryCompanies.id, { onDelete: "cascade" }),
+    subject: text("subject").notNull(),
+    note: text("note").notNull(),
+    said: text("said").notNull().default(""),
+    ignoredBy: uuid("ignored_by").references(() => users.id, { onDelete: "set null" }),
+    ignoredByName: text("ignored_by_name"),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("delivery_status_ignored_one_idx").on(t.companyId, t.subject, t.note)],
+).enableRLS();
+
 // The record of who did what and when: every change made in the system
 // writes one line here. Lines are never edited or removed by the app. The
 // person's name is kept on the line itself, so it still reads right after

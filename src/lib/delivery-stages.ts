@@ -40,6 +40,10 @@ export type PlanLine = {
   their: string;
   day: string | null;
   note?: string;
+  // For a line that needs a look: the name it is ignored (and no longer
+  // ignored) by, and what the order can be marked as, on their word.
+  key?: string;
+  fix?: StatusMove;
 };
 
 export type NoteKey = "conflict" | "notPicked" | "twice" | "notOurs";
@@ -57,6 +61,9 @@ export type StatusPlan = {
   changed: number;
   // What is not changed, and needs a look.
   notes: { key: NoteKey; lines: PlanLine[] }[];
+  // Lines like those that someone chose to ignore: not counted, kept at the
+  // bottom so they can be brought back.
+  ignored: PlanLine[];
   // True once the orders were changed (not just looked at).
   applied: boolean;
 };

@@ -1,7 +1,8 @@
 "use client";
 
 import { Check, FileSpreadsheet, LoaderCircle, Upload } from "lucide-react";
-import { useRef, useState, useTransition } from "react";
+import { type ReactNode, useRef, useState, useTransition } from "react";
+import { confirmBox } from "@/components/ask";
 import { IntentLink as Link } from "@/components/intent-link";
 import { Modal } from "@/components/modal";
 import type { NoteKey, PlanLine, StatusMove, StatusPlan } from "@/lib/delivery-stages";
@@ -19,7 +20,7 @@ const moveLooks: Record<StatusMove, { title: string; look: string }> = {
 const noteLooks: Record<NoteKey, { title: string; hint: string }> = {
   conflict: {
     title: "The two sides disagree",
-    hint: "Not changed. Open each one and decide what is right.",
+    hint: "Not changed. Mark each one as what is right, or ignore it.",
   },
   notPicked: {
     title: "Not picked up yet",
@@ -36,14 +37,24 @@ const noteLooks: Record<NoteKey, { title: string; hint: string }> = {
 };
 
 type Answer = StatusPlan & { companyId: string };
+// What is asked of the file: read it, bring the orders up to date with it,
+// or one button on one of its lines.
+type Ask =
+  | { type: "read" }
+  | { type: "apply" }
+  | { type: "fix"; line: PlanLine }
+  | { type: "ignore"; line: PlanLine }
+  | { type: "unignore"; line: PlanLine };
 
 const dayWords = (day: string) =>
   new Date(day + "T00:00:00Z").toLocaleDateString("en-US", { timeZone: "UTC", day: "numeric", month: "short" });
 
 // "Upload Excel" on the Delivery Status page. The delivery company's own
 // export is chosen; the pop-up first says what it would do to the orders,
-// and "Update the orders" then does it, everywhere in the system. The file
-// is read and thrown away.
+// and "Update the orders" then does it, everywhere in the system. A line
+// the two sides disagree about has its own buttons: "Mark as …" puts the
+// order where their file has it, "Ignore" stops listing it. The file is
+// read and thrown away.
 export function UploadStatus({ companies }: { companies: { id: string; name: string }[] }) {
   const [open, setOpen] = useState(false);
   const [companyId, setCompanyId] = useState(companies.length === 1 ? companies[0].id : "");
@@ -53,35 +64,101 @@ export function UploadStatus({ companies }: { companies: { id: string; name: str
   const [working, work] = useTransition();
   const input = useRef<HTMLInputElement>(null);
 
-  const send = (chosen: File, company: string, apply: boolean) =>
+  const [doing, setDoing] = useState<Ask["type"]>("read");
+  // What the last button did, in words.
+  const [said, setSaid] = useState<string | null>(null);
+
+  const send = (chosen: File, company: string, ask: Ask) =>
     work(async () => {
       setError(null);
-      if (!apply) setPlan(null);
+      setSaid(null);
+      setDoing(ask.type);
+      if (ask.type === "read") setPlan(null);
       try {
         const body = new FormData();
         body.set("file", chosen);
         if (company) body.set("companyId", company);
-        if (apply) body.set("apply", "1");
+        if (ask.type === "apply") body.set("apply", "1");
+        if (ask.type === "fix") {
+          body.set("fix", ask.line.orderId ?? "");
+          body.set("to", ask.line.fix ?? "");
+        }
+        if (ask.type === "ignore" || ask.type === "unignore") body.set(ask.type, ask.line.key ?? "");
         const response = await fetch("/api/delivery-status", { method: "POST", body });
         const answer = await response.json();
         if (!response.ok || answer.error) {
           setError(answer.error ?? "The file could not be read.");
           return;
         }
-        setPlan(answer as Answer);
-        setCompanyId((answer as Answer).companyId);
+        const now = answer as Answer;
+        // After the orders were brought up to date, a button on a line only
+        // changes the lines that need a look.
+        setPlan((before) =>
+          before?.applied && ask.type !== "read" && ask.type !== "apply"
+            ? { ...before, notes: now.notes, ignored: now.ignored }
+            : now,
+        );
+        setCompanyId(now.companyId);
+        if (ask.type === "fix" && ask.line.fix) {
+          setSaid(`${ask.line.order} is now ${moveLooks[ask.line.fix].title}.`);
+        }
+        if (ask.type === "ignore") setSaid(`${ask.line.order} is ignored. It will not be listed again.`);
+        if (ask.type === "unignore") setSaid(`${ask.line.order} is listed again.`);
         // The orders changed: every page is put together again.
-        if (apply) await ordersBroughtUpToDate();
+        if (ask.type === "apply" || ask.type === "fix") await ordersBroughtUpToDate();
       } catch {
         setError("The file could not be sent. Check the connection and try again.");
       }
     });
+
+  // "Mark as …": asked first, since it changes the order.
+  const fix = async (line: PlanLine) => {
+    if (!file || !plan || !line.fix) return;
+    const title = moveLooks[line.fix].title;
+    const more =
+      line.was === "Cancelled"
+        ? " The order is opened again, and pieces put back into stock for it are taken out again."
+        : line.fix === "cancelled" || line.fix === "opened" || line.fix === "returned"
+          ? " The order is cancelled, and its pieces are awaited back."
+          : "";
+    const sure = await confirmBox(
+      `Mark ${line.order} as ${title}?\nYou have it as ${line.was}. ${plan.company} says “${line.their}”.${more}`,
+      { title: `Mark as ${title}`, yes: `Mark as ${title}` },
+    );
+    if (sure) send(file, plan.companyId, { type: "fix", line });
+  };
+  const buttons = (line: PlanLine) =>
+    line.key && file && plan ? (
+      <>
+        {line.fix && (
+          <button
+            type="button"
+            data-upload-fix={line.fix}
+            disabled={working}
+            onClick={() => fix(line)}
+            className="btn-secondary btn-sm border-brand-200 text-brand-700"
+          >
+            Mark as {moveLooks[line.fix].title}
+          </button>
+        )}
+        <button
+          type="button"
+          data-upload-ignore
+          disabled={working}
+          onClick={() => send(file, plan.companyId, { type: "ignore", line })}
+          className="btn-secondary btn-sm"
+        >
+          Ignore
+        </button>
+      </>
+    ) : null;
 
   const close = () => {
     setOpen(false);
     setFile(null);
     setPlan(null);
     setError(null);
+    setSaid(null);
   };
   const few = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
   const lookAt = plan ? plan.notes.reduce((sum, group) => sum + group.lines.length, 0) : 0;
@@ -108,7 +185,7 @@ export function UploadStatus({ companies }: { companies: { id: string; name: str
                   disabled={working || plan?.applied}
                   onChange={(event) => {
                     setCompanyId(event.target.value);
-                    if (file && !plan?.applied) send(file, event.target.value, false);
+                    if (file && !plan?.applied) send(file, event.target.value, { type: "read" });
                   }}
                   className="input w-full"
                 >
@@ -146,7 +223,7 @@ export function UploadStatus({ companies }: { companies: { id: string; name: str
                     const chosen = event.target.files?.[0];
                     if (chosen) {
                       setFile(chosen);
-                      send(chosen, companyId, false);
+                      send(chosen, companyId, { type: "read" });
                     }
                     event.target.value = "";
                   }}
@@ -167,12 +244,18 @@ export function UploadStatus({ companies }: { companies: { id: string; name: str
             {working && (
               <p className="flex items-center gap-2 py-3 text-stone-600">
                 <LoaderCircle className="size-4 animate-spin" />
-                {plan && !plan.applied ? "Updating the orders…" : "Reading the file…"}
+                {doing === "apply" ? "Updating the orders…" : doing === "read" ? "Reading the file…" : "Saving…"}
               </p>
             )}
             {error && (
               <p role="alert" className="font-semibold text-rose-700">
                 {error}
+              </p>
+            )}
+
+            {said && !working && (
+              <p role="status" data-upload-said className="flex items-center gap-1.5 font-semibold text-emerald-800">
+                <Check className="size-4" /> {said}
               </p>
             )}
 
@@ -220,8 +303,31 @@ export function UploadStatus({ companies }: { companies: { id: string; name: str
                 hint={noteLooks[group.key].hint}
                 look="bg-amber-100 text-amber-900"
                 lines={group.lines}
+                actions={buttons}
               />
             ))}
+            {plan && plan.ignored.length > 0 && (
+              <Group
+                name="ignored"
+                title={`Ignored (${plan.ignored.length})`}
+                hint="You chose to ignore these. They are not counted, and stay ignored on the next upload."
+                look="bg-stone-200 text-stone-700"
+                lines={plan.ignored}
+                actions={(line) =>
+                  file && (
+                    <button
+                      type="button"
+                      data-upload-unignore
+                      disabled={working}
+                      onClick={() => send(file, plan.companyId, { type: "unignore", line })}
+                      className="btn-secondary btn-sm"
+                    >
+                      Stop ignoring
+                    </button>
+                  )
+                }
+              />
+            )}
           </div>
           <footer className="flex flex-wrap items-center justify-end gap-2 border-t border-stone-200 bg-stone-50 px-4 py-3">
             {plan && !plan.applied && plan.changed > 0 && (
@@ -237,7 +343,7 @@ export function UploadStatus({ companies }: { companies: { id: string; name: str
                 type="button"
                 data-upload-apply
                 disabled={working}
-                onClick={() => send(file, plan.companyId, true)}
+                onClick={() => send(file, plan.companyId, { type: "apply" })}
                 className="btn"
               >
                 {plan.changed > 0 ? `Update ${few(plan.changed, "order", "orders")}` : "Save what they say"}
@@ -256,12 +362,15 @@ function Group({
   hint,
   look,
   lines,
+  actions,
 }: {
   name: string;
   title: string;
   hint?: string;
   look: string;
   lines: PlanLine[];
+  // The buttons on the right of a line.
+  actions?: (line: PlanLine) => ReactNode;
 }) {
   return (
     <section data-upload-group={name} className="overflow-hidden rounded-xl border border-stone-200">
@@ -269,27 +378,33 @@ function Group({
         <span className={"rounded-full px-2 py-0.5 text-[11px] font-bold " + look}>{title}</span>
         {hint && <span className="min-w-0 flex-1 text-xs text-stone-600">{hint}</span>}
       </header>
-      <ul className="max-h-56 divide-y divide-stone-100 overflow-y-auto">
-        {lines.map((line, index) => (
-          <li
-            key={line.order + index}
-            data-upload-line={line.order}
-            className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 px-3 py-1.5 text-xs"
-          >
-            {line.orderId ? (
-              <Link href={`/orders/${line.orderId}`} target="_blank" className="font-bold text-brand hover:underline">
-                {line.order}
-              </Link>
-            ) : (
-              <b>{line.order}</b>
-            )}
-            <span className="text-stone-600">{line.customer}</span>
-            <span className="text-stone-500">
-              {line.orderId ? `${line.was} → ` : ""}“{line.their}”{line.day ? ` · ${dayWords(line.day)}` : ""}
-            </span>
-            {line.note && <span className="basis-full text-amber-800">{line.note}</span>}
-          </li>
-        ))}
+      <ul className="max-h-72 divide-y divide-stone-100 overflow-y-auto">
+        {lines.map((line, index) => {
+          const buttons = actions?.(line);
+          return (
+            <li
+              key={line.order + index}
+              data-upload-line={line.order}
+              className="flex flex-col gap-1.5 px-3 py-1.5 text-xs md:flex-row md:items-center md:gap-3"
+            >
+              <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                {line.orderId ? (
+                  <Link href={`/orders/${line.orderId}`} target="_blank" className="font-bold text-brand hover:underline">
+                    {line.order}
+                  </Link>
+                ) : (
+                  <b>{line.order}</b>
+                )}
+                <span className="text-stone-600">{line.customer}</span>
+                <span className="text-stone-500">
+                  {line.orderId ? `${line.was} → ` : ""}“{line.their}”{line.day ? ` · ${dayWords(line.day)}` : ""}
+                </span>
+                {line.note && <span className="basis-full text-amber-800">{line.note}</span>}
+              </div>
+              {buttons && <div className="flex shrink-0 flex-wrap gap-1.5">{buttons}</div>}
+            </li>
+          );
+        })}
       </ul>
     </section>
   );

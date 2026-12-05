@@ -29,7 +29,9 @@ export function theirKind(status: string): TheirKind {
   if (/open/i.test(status) && /cancel/i.test(status)) return "back";
   if (/cancel/i.test(status)) return "cancelled";
   if (/return|\brto\b/i.test(status)) return "back";
-  if (/deliver/i.test(status) && !/un-?deliver|not\s+deliver/i.test(status)) return "delivered";
+  // "Delivered", and only that: "Future Delivery" or "Out for Delivery" is a
+  // parcel still on its way.
+  if (/\bdelivered\b/i.test(status) && !/un-?delivered|not\s+delivered/i.test(status)) return "delivered";
   return "out";
 }
 

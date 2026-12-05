@@ -2,7 +2,7 @@ import { asc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { deliveryCompanies } from "@/db/schema";
 import { getUser } from "@/lib/auth";
-import { guessCompany, updateFromFile } from "@/lib/delivery-status";
+import { type Act, guessCompany, updateFromFile } from "@/lib/delivery-status";
 import { isUuid } from "@/lib/format";
 import { getPrefs } from "@/lib/settings";
 import { readSnapshot } from "@/lib/snapshot";
@@ -15,8 +15,10 @@ const refuse = (error: string, status = 200, more: object = {}) =>
 
 // "Upload Excel" on the Delivery Status page: takes the delivery company's
 // Excel export and answers with what it would do to the orders; sent again
-// with `apply`, it does it. The file is not kept. Owners and the System
-// Admin only.
+// with `apply`, it does it. Sent with `fix`, `ignore` or `unignore`, one
+// button of the pop-up is carried out on one line, and the answer is how
+// things stand after it. The file is not kept. Owners and the System Admin
+// only.
 export async function POST(request: Request) {
   const user = await getUser();
   if (!user) return refuse("Please sign in again.", 401);
@@ -55,13 +57,23 @@ export async function POST(request: Request) {
       { chooseCompany: true },
     );
   }
+  // One button of the pop-up, on one of its lines.
+  const said = (field: string) => String(form.get(field) ?? "").slice(0, 300);
+  const act: Act | undefined = isUuid(said("fix"))
+    ? { type: "fix", orderId: said("fix"), to: said("to") }
+    : said("ignore")
+      ? { type: "ignore", key: said("ignore") }
+      : said("unignore")
+        ? { type: "unignore", key: said("unignore") }
+        : undefined;
   const { timezone } = await getPrefs();
   const plan = await updateFromFile(shipments, {
     companyId: company.id,
     fileName: file.name || "Excel file",
     timezone,
     user: { id: user.id, name: user.name },
-    apply: form.get("apply") === "1",
+    apply: !act && form.get("apply") === "1",
+    act,
   });
   if ("error" in plan) return refuse(plan.error);
   return Response.json({ ...plan, companyId: company.id }, { headers: { "Cache-Control": "no-store" } });
