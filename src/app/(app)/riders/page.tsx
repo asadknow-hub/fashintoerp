@@ -44,6 +44,8 @@ export default async function RidersPage() {
       out: number;
       failed: number;
       today: number;
+      fee: string | null;
+      worth: string;
       collected: string;
       handed: string;
       waiting: string;
@@ -54,6 +56,9 @@ export default async function RidersPage() {
         (select count(*) from orders o where o.rider_id = u.id and o.status = 'shipped' and o.rider_failed_at is not null)::int as failed,
         (select count(*) from orders o where o.rider_id = u.id and o.status = 'delivered'
           and (o.delivered_at at time zone ${timezone})::date = (now() at time zone ${timezone})::date)::int as today,
+        u.rider_fee as fee,
+        coalesce((select sum(case when o.payment = 'cod' or o.exchange_of_id is not null then o.cod_amount else 0 end)
+          from orders o where o.rider_id = u.id and o.status in ('confirmed', 'packed', 'shipped')), 0) as worth,
         cash.collected, cash.handed, cash.waiting
       from users u
       join (${riderCashSql}) cash on cash.id = u.id
@@ -119,6 +124,14 @@ export default async function RidersPage() {
           <div className="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3" data-riders>
             {riders.map((row) => {
               const holds = held(row);
+              // The orders in hand: what they are worth (the cash to take at
+              // the door), and what is left of it after the rider's fee for
+              // each of them.
+              const inHand = row.to_pick + row.out + row.failed;
+              const worth = Number(row.worth);
+              const fee = Number(row.fee ?? 0);
+              const fees = Math.round(fee * inHand * 100) / 100;
+              const afterFee = Math.round((worth - fees) * 100) / 100;
               return (
                 <section key={row.id} className="card p-4" data-rider-card={row.name}>
                   <header className="flex items-center gap-2.5">
@@ -160,9 +173,38 @@ export default async function RidersPage() {
                       </div>
                     ))}
                   </dl>
+                  <dl className="mt-3 space-y-1 rounded-lg bg-stone-50 px-3 py-2 text-sm" data-rider-money>
+                    <div className="flex items-center justify-between gap-3">
+                      <dt className="text-stone-700">
+                        Orders with the rider{" "}
+                        <span className="text-xs text-stone-500">
+                          ({inHand} {inHand === 1 ? "order" : "orders"})
+                        </span>
+                      </dt>
+                      <dd className="font-bold tabular-nums" data-rider-worth>
+                        {formatMoney(worth, currency)}
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between gap-3 text-xs text-stone-600">
+                      <dt>
+                        {row.fee === null
+                          ? "His fee: not set"
+                          : `His fee (${inHand} × ${formatMoney(fee, currency)})`}
+                      </dt>
+                      <dd className="tabular-nums" data-rider-fees>
+                        − {formatMoney(fees, currency)}
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between gap-3 border-t border-stone-200 pt-1">
+                      <dt className="font-semibold">To collect after his fee</dt>
+                      <dd className="font-extrabold text-brand tabular-nums" data-rider-after-fee>
+                        {formatMoney(afterFee, currency)}
+                      </dd>
+                    </div>
+                  </dl>
                   <div
                     className={
-                      "mt-3 flex items-center justify-between rounded-lg px-3 py-2 text-sm font-bold " +
+                      "mt-2 flex items-center justify-between rounded-lg px-3 py-2 text-sm font-bold " +
                       (holds > 0.004 ? "bg-amber-100 text-amber-900" : holds < -0.004 ? "bg-rose-100 text-rose-800" : "bg-emerald-50 text-emerald-800")
                     }
                   >

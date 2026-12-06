@@ -1674,6 +1674,10 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await staff.locator("main:visible [data-riders]").waitFor();
     const office = await flat(staff.locator("main:visible"));
     const bilalCard = await flat(staff.locator('main:visible [data-rider-card="Bilal Rider"]'));
+    // The card says what the orders in hand are worth, and what is to come in after the rider's fee.
+    const [inHand, worth] = sql("select count(*) || '|' || coalesce(sum(case when payment = 'cod' or exchange_of_id is not null then cod_amount else 0 end), 0) from orders where rider_id = (select id from users where name = 'Bilal Rider') and status in ('confirmed', 'packed', 'shipped')").split("|").map(Number);
+    const bilalMoney = await flat(staff.locator('main:visible [data-rider-card="Bilal Rider"] [data-rider-money]'));
+    check("riders: the card shows what the orders with the rider are worth, and what is to collect after his fee", inHand > 0 && worth > 0 && bilalMoney === `Orders with the rider (${inHand} ${inHand === 1 ? "order" : "orders"}) ${aed(worth)} His fee (${inHand} × AED 10.00) − ${aed(inHand * 10)} To collect after his fee ${aed(worth - inHand * 10)}`, bilalMoney + " | " + inHand + " | " + worth);
     check("riders: the office's Riders page shows each rider's orders, the cash they hold and what was not delivered", bilalCard.includes("1 Not delivered") && bilalCard.includes("1 Delivered today") && bilalCard.includes(aed(due)) && (await flat(staff.locator(`main:visible [data-rider-order="${ref(b)}"]`))).includes("Could not deliver Customer not answering") && (await flat(staff.locator(`main:visible [data-rider-order="${ref(c)}"]`))).includes("Imran Rider") && !office.includes("Add rider"), bilalCard);
     await staff.locator('button[aria-label="Alerts"]:visible').click();
     await staff.locator('a:visible:has-text("order a rider could not deliver")').waitFor();
