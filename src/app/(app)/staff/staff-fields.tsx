@@ -12,6 +12,8 @@ export type StaffJob = {
   payDay: number | null;
   employment: Employment;
   duties: string[];
+  // A rider: what they are paid for each delivery (nothing when on a salary).
+  riderFee?: number | null;
 };
 
 const employmentDot: Record<Employment, string> = {
@@ -47,6 +49,8 @@ export function StaffFields({
   const editing = !!staff;
   const choices = givable(mine);
   const [employment, setEmployment] = useState<Employment>(staff?.employment ?? "active");
+  const [role, setRole] = useState<Role>(staff?.role ?? "staff");
+  const rider = role === "rider";
   return (
     <div className="grid gap-x-4 gap-y-3.5 sm:grid-cols-2">
       <label className="block">
@@ -71,18 +75,25 @@ export function StaffFields({
             />
           </>
         ) : (
-          <select name="role" defaultValue={staff?.role ?? "staff"} className="input">
-            {choices.map((role) => (
-              <option key={role} value={role}>
-                {roleLabel[role]}
+          <select
+            name="role"
+            value={role}
+            onChange={(event) => setRole(event.target.value as Role)}
+            className="input"
+          >
+            {choices.map((one) => (
+              <option key={one} value={one}>
+                {roleLabel[one]}
               </option>
             ))}
           </select>
         )}
-        <span className={hint}>
+        <span className={hint} data-role-hint>
           {self
             ? "You can't change your own role."
-            : mine === "admin"
+            : rider
+              ? "A private delivery rider: signs in on their phone and sees only the orders given to them, nothing else."
+              : mine === "admin"
               ? "An Owner is a partner: they manage staff and settings."
               : "Only the System Admin can add an Owner."}
         </span>
@@ -197,7 +208,30 @@ export function StaffFields({
         </span>
       </label>
 
-      <fieldset className="sm:col-span-2" data-duties>
+      {rider && (
+        <label className="block" data-rider-fee>
+          <Label>Paid per delivery</Label>
+          <span className="flex overflow-hidden rounded-lg border border-stone-200 bg-white focus-within:border-brand focus-within:ring-1 focus-within:ring-brand">
+            <span className="flex items-center bg-stone-100 px-2.5 text-sm font-medium text-stone-600">
+              {currency}
+            </span>
+            <input
+              name="riderFee"
+              inputMode="decimal"
+              defaultValue={staff?.riderFee ?? ""}
+              placeholder="0"
+              aria-label="Paid per delivery"
+              className="min-w-0 flex-1 px-2.5 py-1.5 text-sm tabular-nums outline-none"
+            />
+          </span>
+          <span className={hint}>
+            What each delivery costs you with this rider. Leave empty if they are only on a
+            salary.
+          </span>
+        </label>
+      )}
+
+      <fieldset className={"sm:col-span-2" + (rider ? " hidden" : "")} data-duties>
         <legend className="mb-1 block text-xs font-semibold text-stone-800">Duties</legend>
         <div className="grid gap-2 sm:grid-cols-2">
           {DUTIES.map((duty) => (

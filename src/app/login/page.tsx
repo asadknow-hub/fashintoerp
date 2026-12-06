@@ -7,7 +7,7 @@ import { ActionForm } from "@/components/action-form";
 import { Field } from "@/components/ui";
 import { db } from "@/db";
 import { users } from "@/db/schema";
-import { getUser } from "@/lib/auth";
+import { getRider, getUser } from "@/lib/auth";
 import { Logo } from "@/components/logo";
 
 export default function LoginPage() {
@@ -48,6 +48,7 @@ export default function LoginPage() {
 // or the dashboard if they are already signed in.
 async function Gate() {
   if (await getUser()) redirect("/");
+  if (await getRider()) redirect("/rider");
   const [{ total }] = await db.select({ total: count() }).from(users);
   if (total === 0) redirect("/setup");
   return null;

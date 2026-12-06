@@ -139,7 +139,7 @@ export default async function DeliveryStatusPage({ searchParams }: PageProps<"/d
           ${customers.name} as customer,
           case when ${orders.payment} = 'cod' or ${orders.exchangeOfId} is not null then 'cod' else 'paid' end as payment,
           ${orders.codAmount} as cod,
-          ${deliveryCompanies.name} as company,
+          coalesce(${deliveryCompanies.name}, 'Rider · ' || ${orders.riderName}) as company,
           ${orders.courierStatus} as their,
           (select coalesce(x.tracking_number, '#' || x.number) from orders x where x.id = ${orders.exchangeOfId}) as exchange_of,
           (${orders.status} = 'returned') as back,

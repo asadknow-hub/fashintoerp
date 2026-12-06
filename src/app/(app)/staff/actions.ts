@@ -6,7 +6,7 @@ import { pagesChanged } from "@/lib/changed";
 import { redirect } from "next/navigation";
 import type { ActionState } from "@/components/action-form";
 import { db } from "@/db";
-import { salaryPayments, sessions, users } from "@/db/schema";
+import { orders, riderHandovers, salaryPayments, sessions, users } from "@/db/schema";
 import { hashPassword, requireOwner } from "@/lib/auth";
 import { amount, formatMoney, isUuid, optional, text } from "@/lib/format";
 import { dutyLabels, knownDuties } from "@/lib/duties";
@@ -43,7 +43,18 @@ function readDetails(form: FormData, mine: Role) {
     : "active";
   // The duties ticked for them.
   const duties = knownDuties(form.getAll("duties"));
-  return { name, email, role, password, job: { salary, startDate, payDay, employment, duties } } as const;
+  // A rider: what a delivery costs with them (kept for riders only).
+  const riderFee = role === "rider" && text(form, "riderFee") !== "" ? amount(form, "riderFee") : null;
+  if (role === "rider" && text(form, "riderFee") !== "" && riderFee === null) {
+    return { error: "What they are paid per delivery must be a number, 0 or more." };
+  }
+  return {
+    name,
+    email,
+    role,
+    password,
+    job: { salary, startDate, payDay, employment, duties: role === "rider" ? [] : duties, riderFee },
+  } as const;
 }
 
 const todayIn = (timezone: string) =>
@@ -180,6 +191,22 @@ export async function deleteStaff(staffId: string): Promise<ActionState> {
   if (staffId === me.id) return { error: "You can't delete your own account." };
   const [them] = await db.select({ role: users.role }).from(users).where(eq(users.id, staffId));
   if (them && !canManage(me.role, them.role)) return notYours;
+  // A rider's orders and cash are told apart by their account: it stays.
+  const [carried] = await db
+    .select({ id: orders.id })
+    .from(orders)
+    .where(eq(orders.riderId, staffId))
+    .limit(1);
+  const [handed] = await db
+    .select({ id: riderHandovers.id })
+    .from(riderHandovers)
+    .where(eq(riderHandovers.riderId, staffId))
+    .limit(1);
+  if (carried || handed) {
+    return {
+      error: "This rider has orders or cash on record, so the account is kept. Switch off \"Can sign in\" instead.",
+    };
+  }
   const [gone] = await db
     .delete(users)
     // Still the role it was checked against a moment ago.

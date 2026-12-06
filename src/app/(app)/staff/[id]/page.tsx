@@ -49,6 +49,7 @@ export default async function EditStaffPage({ params }: PageProps<"/staff/[id]">
         payDay: users.payDay,
         employment: users.employment,
         duties: users.duties,
+        riderFee: users.riderFee,
       })
       .from(users)
       .where(eq(users.id, id)),
@@ -103,7 +104,11 @@ export default async function EditStaffPage({ params }: PageProps<"/staff/[id]">
     <FreshOnVisit>
       <Fresh at={builtAt()} />
       <StaffDetails
-        staff={{ ...staff, salary: staff.salary === null ? null : Number(staff.salary) }}
+        staff={{
+          ...staff,
+          salary: staff.salary === null ? null : Number(staff.salary),
+          riderFee: staff.riderFee === null ? null : Number(staff.riderFee),
+        }}
         self={self}
         mine={me.role}
         currency={currency}

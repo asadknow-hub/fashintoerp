@@ -260,9 +260,18 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
   const wasDelivered =
     order.deliveredAt !== null && (order.status === "delivered" || order.status === "returned");
   const payoutLines: { label: string; value: number }[] = [];
+  // (With one of our own riders, the cash they took at the door.)
+  const byRider = order.riderId !== null || order.riderName !== null;
   if (wasDelivered) {
-    payoutLines.push({ label: "COD collected", value: cod });
-    payoutLines.push({ label: "Delivery charge", value: -Number(order.deliveryCharge ?? 0) });
+    payoutLines.push(
+      byRider
+        ? { label: "Cash the rider collected", value: Number(order.riderCash ?? 0) }
+        : { label: "COD collected", value: cod },
+    );
+    payoutLines.push({
+      label: byRider ? "Paid to the rider for the delivery" : "Delivery charge",
+      value: -Number(order.deliveryCharge ?? 0),
+    });
   }
   if (order.status === "returned") {
     payoutLines.push({ label: "Return charge", value: -Number(order.returnCharge ?? 0) });
@@ -314,8 +323,13 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
     paid,
     exchangeOf: replaces ? orderName(replaces.ref, replaces.number) : null,
     missing,
-    company: company?.name ?? null,
+    company: company?.name ?? (order.riderName ? `Rider · ${order.riderName}` : null),
     companyId: order.deliveryCompanyId,
+    riderId: order.riderId,
+    rider: order.riderName,
+    riderCash: order.riderCash === null ? null : Number(order.riderCash),
+    riderNote: order.riderFailedAt ? order.riderNote || "no reason given" : null,
+    codDue: prepaid ? 0 : cod,
     portalAt: when(order.portalAt),
     dispatchedAt: when(order.dispatchedAt),
     deliveredAt: when(order.deliveredAt),
@@ -505,6 +519,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                   openedFee: Number(option.openedFee),
                 }))}
               companyId={order.deliveryCompanyId}
+              rider={order.riderId ? (order.riderName ?? "the rider") : null}
               deliveryCharge={order.deliveryCharge === null ? null : Number(order.deliveryCharge)}
               returnFee={order.returnFee === null ? null : Number(order.returnFee)}
               returnCharge={order.returnCharge === null ? null : Number(order.returnCharge)}
@@ -919,6 +934,19 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                   <dd>{company.name}</dd>
                 </div>
               )}
+              {!company && order.riderName && (
+                <div className={detail} data-order-rider>
+                  <dt className="text-stone-500">Delivery by</dt>
+                  <dd>
+                    Rider · {order.riderName}
+                    {order.riderFailedAt && (
+                      <span className="mt-0.5 block text-xs font-semibold text-rose-700">
+                        Could not deliver ({when(order.riderFailedAt)}): {order.riderNote || "no reason given"}
+                      </span>
+                    )}
+                  </dd>
+                </div>
+              )}
             </dl>
           </section>
 
@@ -1001,10 +1029,11 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
               <header className={cardHead}>
                 <Wallet className="size-5 text-brand" />
                 <div>
-                  <h2 className="text-base font-bold">Delivery Company Payout</h2>
+                  <h2 className="text-base font-bold">{byRider ? "Rider Cash" : "Delivery Company Payout"}</h2>
                   <p className="text-xs text-stone-600">
-                    {company?.name ?? "The delivery company"} collects the money and keeps its
-                    charges.
+                    {byRider
+                      ? `${order.riderName ?? "The rider"} collects the cash and hands it over to the office.`
+                      : `${company?.name ?? "The delivery company"} collects the money and keeps its charges.`}
                   </p>
                 </div>
               </header>

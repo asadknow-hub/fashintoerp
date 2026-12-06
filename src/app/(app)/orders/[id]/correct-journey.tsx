@@ -28,6 +28,7 @@ export function CorrectJourney({
   current,
   companies,
   companyId,
+  rider,
   deliveryCharge,
   returnFee,
   returnCharge,
@@ -49,6 +50,9 @@ export function CorrectJourney({
   current: Target;
   companies: Company[];
   companyId: string | null;
+  // The name of our own rider the order is with, if it is with one: it can
+  // stay with them.
+  rider: string | null;
   // What is recorded on the order now (null where nothing is).
   deliveryCharge: number | null;
   returnFee: number | null;
@@ -74,13 +78,13 @@ export function CorrectJourney({
   }
 
   const [target, setTarget] = useState<Target>(current);
-  const [company, setCompany] = useState(companyId ?? companies[0]?.id ?? "");
+  const [company, setCompany] = useState(rider ? "rider" : (companyId ?? companies[0]?.id ?? ""));
   const [out, setOut] = useState(sentOut);
   const [opened, setOpened] = useState(cancelFee !== null);
   const [fee, setFee] = useState<string | null>(null);
   const start = () => {
     setTarget(current);
-    setCompany(companyId ?? companies[0]?.id ?? "");
+    setCompany(rider ? "rider" : (companyId ?? companies[0]?.id ?? ""));
     setOut(sentOut);
     setOpened(cancelFee !== null);
     setFee(null);
@@ -255,14 +259,15 @@ export function CorrectJourney({
                 {withCompany && (
                   <div className="grid gap-3 sm:grid-cols-2">
                     <label className="block">
-                      <span className="label">Delivery company</span>
+                      <span className="label">{rider ? "Delivered by" : "Delivery company"}</span>
                       <select
                         name="companyId"
                         value={company}
                         onChange={(event) => setCompany(event.target.value)}
                         className="input"
                       >
-                        {companies.length === 0 && <option value="">Add one in Settings first</option>}
+                        {rider && <option value="rider">Rider · {rider}</option>}
+                        {companies.length === 0 && !rider && <option value="">Add one in Settings first</option>}
                         {companies.map((one) => (
                           <option key={one.id} value={one.id}>
                             {one.name}

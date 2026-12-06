@@ -7,7 +7,7 @@ import { redirect } from "next/navigation";
 import { cache } from "react";
 import { db, readAgain } from "@/db";
 import { sessions, users } from "@/db/schema";
-import { manages, type Role } from "@/lib/roles";
+import { manages, type OfficeRole } from "@/lib/roles";
 
 const scryptAsync = promisify(scrypt) as (
   password: string,
@@ -22,8 +22,10 @@ export type CurrentUser = {
   id: string;
   name: string;
   email: string;
-  role: Role;
+  role: OfficeRole;
 };
+// A private delivery rider who is signed in.
+export type CurrentRider = { id: string; name: string; email: string; role: "rider" };
 
 export async function hashPassword(password: string) {
   const salt = randomBytes(16);
@@ -83,8 +85,8 @@ export async function endOtherSessions(userId: string) {
     );
 }
 
-// The signed-in user, or null. Checked once per request.
-export const getUser = cache(async (): Promise<CurrentUser | null> => {
+// Whoever is signed in, of the office or a rider. Checked once per request.
+const signedIn = cache(async () => {
   const token = (await cookies()).get(COOKIE)?.value;
   if (!token) return null;
   // The first thing every page and every save asks: asked again on a new
@@ -111,11 +113,35 @@ export const getUser = cache(async (): Promise<CurrentUser | null> => {
   return row ?? null;
 });
 
+// The signed-in user of the office, or null.
+//
+// A rider is never one: to every page, action and file of the system itself
+// a rider is the same as someone who is not signed in. What a rider may see
+// and do is only what asks for them by name, with getRider.
+export async function getUser(): Promise<CurrentUser | null> {
+  const who = await signedIn();
+  return who && who.role !== "rider" ? { ...who, role: who.role } : null;
+}
+
+// The signed-in rider, or null (someone of the office is not one).
+export async function getRider(): Promise<CurrentRider | null> {
+  const who = await signedIn();
+  return who && who.role === "rider" ? { ...who, role: "rider" } : null;
+}
+
 // Use at the top of every page and action that needs a signed-in user.
 export async function requireUser() {
   const user = await getUser();
-  if (!user) redirect("/login");
+  // (A rider is sent to the one screen that is theirs.)
+  if (!user) redirect((await getRider()) ? "/rider" : "/login");
   return user;
+}
+
+// Use at the top of the rider's own screen and of everything it can do.
+export async function requireRider() {
+  const rider = await getRider();
+  if (!rider) redirect((await getUser()) ? "/" : "/login");
+  return rider;
 }
 
 // For what only an Owner or the System Admin may do.

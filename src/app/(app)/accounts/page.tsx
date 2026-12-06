@@ -1,4 +1,4 @@
-import { asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, ne, sql } from "drizzle-orm";
 import { IntentLink as Link } from "@/components/intent-link";
 import { Empty, PageHeader, pageNumber, Pager } from "@/components/ui";
 import { db } from "@/db";
@@ -138,7 +138,7 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
     db
       .select({ id: users.id, name: users.name })
       .from(users)
-      .where(eq(users.active, true))
+      .where(and(eq(users.active, true), ne(users.role, "rider")))
       .orderBy(asc(users.name)),
     db.execute<{ purpose: string }>(sql`
       select purpose from transactions group by purpose order by count(*) desc, purpose limit 30`),

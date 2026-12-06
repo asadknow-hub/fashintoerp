@@ -12,12 +12,30 @@ import {
   piecesOf,
   piecesPicked,
 } from "@/lib/held";
-import { cancelOrder, createReturn, customerHolds, setOrderProgress } from "./actions";
+import { cancelOrder, createReturn, customerHolds, ridersForOrders, setOrderProgress } from "./actions";
 import { EditInstruction } from "./instruction-edit";
 
 // A delivery company: what it usually charges for a delivery, and for a
 // parcel that was opened and then refused.
 export type Company = { id: string; name: string; rate: number; openedFee: number };
+
+// One of our own riders, and what a delivery costs with them.
+export type RiderChoice = { id: string; name: string; fee: number };
+
+// The riders an order can be given to. Asked for when a pop-up opens, and
+// kept for a minute, so every screen with the pop-up has them without being
+// handed them.
+let ridersAsked: { at: number; list: Promise<RiderChoice[]> } | null = null;
+function ridersNow() {
+  if (!ridersAsked || Date.now() - ridersAsked.at > 60_000) {
+    const list = ridersForOrders().catch(() => {
+      ridersAsked = null;
+      return [] as RiderChoice[];
+    });
+    ridersAsked = { at: Date.now(), list };
+  }
+  return ridersAsked.list;
+}
 
 // The steps an open order moves through.
 export type Stage = "new" | "portal" | "dispatched" | "delivered";
@@ -50,6 +68,15 @@ export type OrderCard = {
   missing: number;
   company: string | null;
   companyId: string | null;
+  // One of our own riders instead of a delivery company: who, the cash they
+  // took at the door (once delivered), and what they said when they could
+  // not deliver.
+  riderId?: string | null;
+  rider?: string | null;
+  riderCash?: number | null;
+  riderNote?: string | null;
+  // What the customer owes at the door (nothing when paid beforehand).
+  codDue?: number;
   // When each step was done; null if not yet.
   portalAt: string | null;
   dispatchedAt: string | null;
@@ -162,7 +189,26 @@ export function StepsModal({
   const [seen, setSeen] = useState({ result, returned, cancelled });
   const [view, setView] = useState<ActionView>(start);
   const rank = { new: 0, portal: 1, dispatched: 2, delivered: 3 };
-  const [portal, setPortal] = useState(preset ? rank[preset] >= 1 : order.portalAt !== null);
+  // The first step goes one of two ways: into a delivery company's portal,
+  // or to one of our own riders.
+  const firstDone = preset ? rank[preset] >= 1 : order.portalAt !== null;
+  const [portal, setPortal] = useState(firstDone && !order.riderId);
+  const [viaRider, setViaRider] = useState(firstDone && !!order.riderId);
+  const [riders, setRiders] = useState<RiderChoice[] | null>(null);
+  const [riderId, setRiderId] = useState(order.riderId ?? "");
+  useEffect(() => {
+    let gone = false;
+    ridersNow().then((list) => {
+      if (!gone) setRiders(list);
+    });
+    return () => {
+      gone = true;
+    };
+  }, []);
+  // The cash the rider took: as recorded, else what the customer owed.
+  const [cash, setCash] = useState<string | null>(
+    order.riderCash == null ? null : order.riderCash.toFixed(2),
+  );
   const [dispatched, setDispatched] = useState(
     preset ? rank[preset] >= 2 : order.dispatchedAt !== null,
   );
@@ -229,8 +275,18 @@ export function StepsModal({
     }
   }
 
-  const company = companies.find((c) => c.id === companyId);
-  const usual = company ? company.rate.toFixed(2) : "";
+  const company = viaRider ? undefined : companies.find((c) => c.id === companyId);
+  // The riders to choose from: the list, and the one the order is with
+  // (there before the list has arrived, or after their access was removed).
+  const riderList =
+    order.riderId && !(riders ?? []).some((one) => one.id === order.riderId)
+      ? [{ id: order.riderId, name: order.rider ?? "The rider", fee: order.deliveryCharge ?? 0 }, ...(riders ?? [])]
+      : (riders ?? []);
+  // (With one rider only, there is nothing to choose.)
+  const riderChosen = riderId || (riderList.length === 1 ? riderList[0].id : "");
+  const rider = riderList.find((one) => one.id === riderChosen);
+  const usual = viaRider ? (rider ? rider.fee.toFixed(2) : "0.00") : company ? company.rate.toFixed(2) : "";
+  const cashShown = cash ?? (order.codDue ?? 0).toFixed(2);
   const chargeShown = charge ?? usual;
   const returnFeeShown = returnFee ?? usual;
   const returnChargeShown = returnCharge ?? usual;
@@ -452,7 +508,7 @@ export function StepsModal({
                 ? "No money is collected and no delivery charge is taken. The parcel comes back with the driver: its items go back into stock when you mark them received on the order."
                 : "No money is collected and no delivery charge is taken. Its items go straight back into stock."}
             </p>
-            {out && (
+            {out && !order.riderId && (
               <div className={row}>
                 <input
                   id={`opened-${order.id}`}
@@ -545,62 +601,126 @@ export function StepsModal({
               add it to the product first, so the numbers stay right.
             </p>
           )}
-          <div className={row}>
-            <input
-              id={`portal-${order.id}`}
-              type="checkbox"
-              name="portal"
-              checked={portal}
-              onChange={(event) => {
-                setPortal(event.target.checked);
-                // Undoing a step undoes the ones after it.
-                if (!event.target.checked) {
-                  setDispatched(false);
-                  setDelivered(false);
-                }
-              }}
-              className={box}
-            />
-            <div className="min-w-0 flex-1">
-              <label htmlFor={`portal-${order.id}`} className="cursor-pointer font-semibold">
-                Created in delivery portal
-                {when(order.portalAt)}
-              </label>
-              {portal && (
-                <div className="mt-2">
-                  <label className="block">
-                    <span className="label">Which company?</span>
-                    <select
-                      name="companyId"
-                      aria-label="Delivery company"
-                      value={companyId}
-                      onChange={(event) => setCompanyId(event.target.value)}
-                      className="input"
-                    >
-                      <option value="">Choose the delivery company</option>
-                      {companies.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name} — {currency} {c.rate.toFixed(2)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  {companies.length === 0 && (
-                    <p className="mt-1.5 text-xs text-amber-800">
-                      No delivery companies yet.{" "}
-                      <Link
-                        href="/settings#delivery-companies"
-                        onClick={onClose}
-                        className="font-semibold underline"
-                      >
-                        Add them in Settings
-                      </Link>{" "}
-                      with their name and delivery charge.
-                    </p>
-                  )}
-                </div>
-              )}
+          {order.riderNote && (
+            <p
+              data-rider-problem
+              className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800"
+            >
+              {order.rider ?? "The rider"} could not deliver it: {order.riderNote}
+            </p>
+          )}
+          {/* The first step goes one of two ways. */}
+          <div data-first-step>
+            <div className="grid grid-cols-2 gap-2">
+              <div className={row + (portal ? " border-brand-300 bg-brand-50/60" : "")}>
+                <input
+                  id={`portal-${order.id}`}
+                  type="checkbox"
+                  name="portal"
+                  checked={portal}
+                  onChange={(event) => {
+                    setPortal(event.target.checked);
+                    if (event.target.checked) setViaRider(false);
+                    // Undoing a step undoes the ones after it.
+                    else {
+                      setDispatched(false);
+                      setDelivered(false);
+                    }
+                  }}
+                  className={box}
+                />
+                <label htmlFor={`portal-${order.id}`} className="min-w-0 cursor-pointer font-semibold">
+                  Created in delivery portal
+                  {!order.riderId && when(order.portalAt)}
+                </label>
+              </div>
+              <div className={row + (viaRider ? " border-brand-300 bg-brand-50/60" : "")}>
+                <input
+                  id={`rider-${order.id}`}
+                  type="checkbox"
+                  name="rider"
+                  checked={viaRider}
+                  onChange={(event) => {
+                    setViaRider(event.target.checked);
+                    if (event.target.checked) setPortal(false);
+                    else {
+                      setDispatched(false);
+                      setDelivered(false);
+                    }
+                  }}
+                  className={box}
+                />
+                <label htmlFor={`rider-${order.id}`} className="min-w-0 cursor-pointer font-semibold">
+                  Assign to private rider
+                  {!!order.riderId && when(order.portalAt)}
+                </label>
+              </div>
             </div>
+            {portal && (
+              <div className="mt-2">
+                <label className="block">
+                  <span className="label">Which company?</span>
+                  <select
+                    name="companyId"
+                    aria-label="Delivery company"
+                    value={companyId}
+                    onChange={(event) => setCompanyId(event.target.value)}
+                    className="input"
+                  >
+                    <option value="">Choose the delivery company</option>
+                    {companies.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} — {currency} {c.rate.toFixed(2)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {companies.length === 0 && (
+                  <p className="mt-1.5 text-xs text-amber-800">
+                    No delivery companies yet.{" "}
+                    <Link
+                      href="/settings#delivery-companies"
+                      onClick={onClose}
+                      className="font-semibold underline"
+                    >
+                      Add them in Settings
+                    </Link>{" "}
+                    with their name and delivery charge.
+                  </p>
+                )}
+              </div>
+            )}
+            {viaRider && (
+              <div className="mt-2">
+                <label className="block">
+                  <span className="label">Which rider?</span>
+                  <select
+                    name="riderId"
+                    aria-label="Rider"
+                    value={riderChosen}
+                    onChange={(event) => setRiderId(event.target.value)}
+                    className="input"
+                  >
+                    <option value="">{riders === null ? "Loading the riders…" : "Choose the rider"}</option>
+                    {riderList.map((one) => (
+                      <option key={one.id} value={one.id}>
+                        {one.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {riders !== null && riderList.length === 0 ? (
+                  <p className="mt-1.5 text-xs text-amber-800" data-no-riders>
+                    No riders yet. An Owner adds them under Staff, with the role Rider.
+                  </p>
+                ) : (
+                  <p className="mt-1.5 text-xs text-stone-500">
+                    The rider sees this order on their phone, marks it picked up and delivered,
+                    and hands over the cash they collect.
+                  </p>
+                )}
+              </div>
+            )}
           </div>
 
           <div className={row}>
@@ -611,7 +731,7 @@ export function StepsModal({
               checked={dispatched}
               onChange={(event) => {
                 setDispatched(event.target.checked);
-                if (event.target.checked) setPortal(true);
+                if (event.target.checked) setPortal(!viaRider);
                 else setDelivered(false);
               }}
               className={box}
@@ -631,7 +751,7 @@ export function StepsModal({
               onChange={(event) => {
                 setDelivered(event.target.checked);
                 if (event.target.checked) {
-                  setPortal(true);
+                  setPortal(!viaRider);
                   setDispatched(true);
                 }
               }}
@@ -642,9 +762,28 @@ export function StepsModal({
                 Delivered
                 {when(order.deliveredAt)}
               </label>
+              {delivered && viaRider && (
+                <label className="mt-2 block">
+                  <span className="label">Cash the rider collected ({currency})</span>
+                  <input
+                    name="riderCash"
+                    aria-label="Cash the rider collected"
+                    inputMode="decimal"
+                    value={cashShown}
+                    onChange={(event) => setCash(event.target.value)}
+                    placeholder="0.00"
+                    className="input max-w-40 tabular-nums"
+                  />
+                  <span className="mt-1 block text-xs text-stone-500">
+                    It is with {rider ? rider.name : "the rider"} until they hand it over.
+                  </span>
+                </label>
+              )}
               {delivered && (
                 <label className="mt-2 block">
-                  <span className="label">Confirm the delivery charge ({currency})</span>
+                  <span className="label">
+                    {viaRider ? `What this delivery costs you (${currency})` : `Confirm the delivery charge (${currency})`}
+                  </span>
                   <input
                     name="deliveryCharge"
                     aria-label="Delivery charge"
@@ -655,9 +794,11 @@ export function StepsModal({
                     className="input max-w-40 tabular-nums"
                   />
                   <span className="mt-1 block text-xs text-stone-500">
-                    {company
-                      ? `${company.name} usually charges ${currency} ${company.rate.toFixed(2)}. Change it if this area cost something else. It comes off the COD they pay you.`
-                      : "What the delivery company keeps from the COD for this order."}
+                    {viaRider
+                      ? `What you pay ${rider ? rider.name : "the rider"} for this delivery. 0 if they are on a salary only.`
+                      : company
+                        ? `${company.name} usually charges ${currency} ${company.rate.toFixed(2)}. Change it if this area cost something else. It comes off the COD they pay you.`
+                        : "What the delivery company keeps from the COD for this order."}
                   </span>
                 </label>
               )}

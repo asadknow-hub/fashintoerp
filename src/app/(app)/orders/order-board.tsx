@@ -96,14 +96,20 @@ export function OrderBoard({
   // no company yet gets the pop-up, to choose one.)
   const handOver = async (card: OrderCard) => {
     if (sending.has(card.id)) return;
-    if (!card.companyId) return setOpened({ id: card.id, preset: "dispatched" });
+    if (!card.companyId && !card.riderId) return setOpened({ id: card.id, preset: "dispatched" });
     setSending((now) => new Set(now).add(card.id));
     try {
       const form = new FormData();
       form.set("was", card.status);
-      form.set("portal", "on");
       form.set("dispatched", "on");
-      form.set("companyId", card.companyId);
+      // (It stays with whoever has it: the company, or our own rider.)
+      if (card.riderId) {
+        form.set("rider", "on");
+        form.set("riderId", card.riderId);
+      } else {
+        form.set("portal", "on");
+        form.set("companyId", card.companyId ?? "");
+      }
       const result = await setOrderProgress(card.id, null, form);
       if (result?.error) {
         await confirmBox(`Order ${card.name} was not moved. ${result.error}`, {
@@ -265,6 +271,22 @@ export function OrderBoard({
                               Exported, to confirm
                             </span>
                           )}
+                          {card.rider && (
+                            <span
+                              data-rider={card.rider}
+                              title={
+                                card.riderNote
+                                  ? `${card.rider} could not deliver it: ${card.riderNote}`
+                                  : `With your own rider, ${card.rider}`
+                              }
+                              className={
+                                "mt-0.5 mr-1 inline-block max-w-full truncate rounded px-1.5 py-0.5 align-bottom text-[11px] font-semibold " +
+                                (card.riderNote ? "bg-rose-100 text-rose-800" : "bg-violet-100 text-violet-800")
+                              }
+                            >
+                              {card.riderNote ? `Not delivered · ${card.rider}` : `Rider · ${card.rider}`}
+                            </span>
+                          )}
                           {card.missing > 0 && card.dispatchedAt === null && (
                             <span
                               data-waiting-stock
@@ -289,7 +311,11 @@ export function OrderBoard({
                           disabled={sending.has(card.id)}
                           onClick={() => handOver(card)}
                           aria-label={`Mark order ${card.name} as dispatched`}
-                          title="Given to the delivery company: mark it Dispatched"
+                          title={
+                            card.rider
+                              ? `Picked up by ${card.rider}: mark it Dispatched`
+                              : "Given to the delivery company: mark it Dispatched"
+                          }
                           className="mr-2 flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-sky-300 bg-sky-50 text-sky-700 transition hover:border-sky-600 hover:bg-sky-600 hover:text-white disabled:cursor-default"
                         >
                           {sending.has(card.id) ? (

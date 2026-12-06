@@ -53,8 +53,9 @@ export const users = pgTable(
     passwordHash: text("password_hash").notNull(),
     // Scrambled one-time code for getting back in after a forgotten password.
     recoveryHash: text("recovery_hash"),
-    // "admin" is the one System Admin, "owner" a partner. See src/lib/roles.ts.
-    role: text("role", { enum: ["admin", "owner", "staff"] }).notNull().default("staff"),
+    // "admin" is the one System Admin, "owner" a partner, "rider" a private
+    // delivery rider (who sees only their own orders). See src/lib/roles.ts.
+    role: text("role", { enum: ["admin", "owner", "staff", "rider"] }).notNull().default("staff"),
     active: boolean("active").notNull().default(true),
     // Their job, for the Staff Details page. All optional: a partner may
     // have no salary at all.
@@ -73,13 +74,17 @@ export const users = pgTable(
     // The duties this person was given (see src/lib/duties.ts), shown to
     // them on their dashboard.
     duties: text("duties").array().notNull().default(sql`'{}'::text[]`),
+    // A rider: what they are paid for each delivery, when they are paid that
+    // way (it becomes the delivery charge of the orders they deliver).
+    riderFee: money("rider_fee"),
     // When their screen last checked in: someone seen in the last couple of
     // minutes is "online". Emptied when they sign out.
     lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
     createdAt: createdAt(),
   },
   (t) => [
-    check("users_role_known", sql`${t.role} IN ('admin', 'owner', 'staff')`),
+    check("users_role_known", sql`${t.role} IN ('admin', 'owner', 'staff', 'rider')`),
+    check("users_rider_fee_not_negative", sql`${t.riderFee} IS NULL OR ${t.riderFee} >= 0`),
     check("users_employment_known", sql`${t.employment} IN ('active', 'on_leave', 'left')`),
     check("users_pay_day_real", sql`${t.payDay} IS NULL OR ${t.payDay} BETWEEN 1 AND 31`),
     check("users_salary_not_negative", sql`${t.salary} IS NULL OR ${t.salary} >= 0`),
@@ -376,6 +381,21 @@ export const orders = pgTable(
     dispatchedAt: timestamp("dispatched_at", { withTimezone: true }),
     deliveredAt: timestamp("delivered_at", { withTimezone: true }),
     deliveryCharge: money("delivery_charge"),
+    // The other way out of the building: one of our own riders instead of a
+    // delivery company (then deliveryCompanyId is empty). The steps are the
+    // same ones: given to the rider (portalAt), picked up by them
+    // (dispatchedAt), delivered. The name is kept as well, so the order
+    // still says who if that account is deleted.
+    //   riderCash: the cash the rider took from the customer at the door.
+    //     It is with the rider until they hand it over (see riderHandovers).
+    //   riderFailedAt, riderNote: the rider went and could not deliver, and
+    //     why. Emptied when the order is delivered after all, or given to
+    //     someone else.
+    riderId: uuid("rider_id").references(() => users.id, { onDelete: "set null" }),
+    riderName: text("rider_name"),
+    riderCash: money("rider_cash"),
+    riderFailedAt: timestamp("rider_failed_at", { withTimezone: true }),
+    riderNote: text("rider_note"),
     // A return (after delivery). The delivery company charges for the trip
     // back (returnCharge), which comes off the payout. The customer gets
     // their money back by bank transfer, less the part of that delivery
@@ -445,6 +465,49 @@ export const orders = pgTable(
     index("orders_exchange_of_idx")
       .on(t.exchangeOfId)
       .where(sql`${t.exchangeOfId} IS NOT NULL`),
+    // A rider's own orders, and what each rider holds.
+    index("orders_rider_idx")
+      .on(t.riderId)
+      .where(sql`${t.riderId} IS NOT NULL`),
+    // An order goes out one way: with a delivery company, or with a rider.
+    check(
+      "orders_one_carrier",
+      sql`${t.riderId} IS NULL OR ${t.deliveryCompanyId} IS NULL`,
+    ),
+    check("orders_rider_cash_not_negative", sql`${t.riderCash} IS NULL OR ${t.riderCash} >= 0`),
+  ],
+).enableRLS();
+
+// Cash a rider gave to someone of the office (usually at the end of the
+// day): how much, to whom, and on which day. The rider writes it down, and
+// it counts as handed over once the person who took it (or an Owner or the
+// System Admin) confirms it; someone of the office can also write it down
+// themselves, and then it is confirmed at once. One that is said not to
+// have been received is deleted (the activity log keeps the story).
+//
+// What a rider still holds is the cash of their delivered orders
+// (orders.riderCash) less these.
+export const riderHandovers = pgTable(
+  "rider_handovers",
+  {
+    id: id(),
+    riderId: uuid("rider_id").references(() => users.id, { onDelete: "set null" }),
+    riderName: text("rider_name").notNull(),
+    amount: money("amount").notNull(),
+    toUserId: uuid("to_user_id").references(() => users.id, { onDelete: "set null" }),
+    toName: text("to_name").notNull(),
+    // The day it was handed over (a calendar day, no time of day).
+    day: date("day", { mode: "string" }).notNull(),
+    note: text("note"),
+    // Who wrote it down (the rider, or someone of the office).
+    createdByName: text("created_by_name").notNull(),
+    confirmedAt: timestamp("confirmed_at", { withTimezone: true }),
+    confirmedByName: text("confirmed_by_name"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("rider_handovers_rider_idx").on(t.riderId, t.createdAt),
+    check("rider_handovers_amount_positive", sql`${t.amount} > 0`),
   ],
 ).enableRLS();
 

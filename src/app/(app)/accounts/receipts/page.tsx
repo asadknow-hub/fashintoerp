@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import {
   Boxes,
   CalendarCheck,
@@ -215,7 +215,9 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
         pending: sql<number>`(select count(*)::int from delivery_receipts where received_at is null)`,
         received: sql<string>`(select coalesce(sum(coalesce(received_amount, stated_total)), 0) from delivery_receipts where received_at is not null)`,
         delivered: sql<number>`(count(*) filter (where ${unpaidDelivered}))::int`,
-        deliveredAll: sql<number>`(count(*) filter (where ${orders.status} = 'delivered'))::int`,
+        // (This page is about the delivery companies: an order that went
+        // out with one of our own riders is not on it.)
+        deliveredAll: sql<number>`(count(*) filter (where ${orders.status} = 'delivered' and ${orders.riderId} is null))::int`,
       })
       .from(orders),
     // The orders the companies have in hand and have not delivered yet.
@@ -224,7 +226,7 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
       .from(orders)
       .innerJoin(customers, eq(customers.id, orders.customerId))
       .leftJoin(deliveryCompanies, eq(deliveryCompanies.id, orders.deliveryCompanyId))
-      .where(inArray(orders.status, ["confirmed", "packed", "shipped"]))
+      .where(and(inArray(orders.status, ["confirmed", "packed", "shipped"]), isNull(orders.riderId)))
       .orderBy(asc(orders.createdAt)),
     // Delivered, as the statements say: the delivered orders an accepted
     // statement has covered, the latest first.
@@ -233,7 +235,13 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
       .from(orders)
       .innerJoin(customers, eq(customers.id, orders.customerId))
       .leftJoin(deliveryCompanies, eq(deliveryCompanies.id, orders.deliveryCompanyId))
-      .where(and(eq(orders.status, "delivered"), sql`not coalesce(${unpaidDelivered}, false)`))
+      .where(
+        and(
+          eq(orders.status, "delivered"),
+          isNull(orders.riderId),
+          sql`not coalesce(${unpaidDelivered}, false)`,
+        ),
+      )
       .orderBy(sql`${orders.deliveredAt} desc nulls last`)
       .limit(BOARD_LIMIT),
     // Marked delivered here, but no statement says so yet: on this board

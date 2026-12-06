@@ -1478,6 +1478,242 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     sql(`delete from products where id = '${tee}'`);
   }
 
+  /* ---------- Private riders ---------- */
+  {
+    const bossName = sql("select name from users where role = 'admin' order by created_at limit 1");
+    const staffName = sql(`select name from users where id = '${staffId}'`);
+    // An Owner or the System Admin adds a rider on the Staff page.
+    await boss.goto(BASE + "/staff/new");
+    await boss.locator("main:visible [name=name]").fill("Bilal Rider");
+    await boss.locator("main:visible [name=email]").fill("bilal.rider@example.com");
+    const feeBefore = await boss.locator("main:visible [data-rider-fee]").count();
+    await boss.locator("main:visible select[name=role]").selectOption("rider");
+    await boss.locator("main:visible [data-rider-fee]").waitFor();
+    const dutiesShown = (await boss.locator("main:visible [data-duties]").isVisible()) ? 1 : 0;
+    await boss.locator("main:visible [name=password]").fill("rider-pass-123");
+    await boss.locator("main:visible [name=riderFee]").fill("10");
+    await boss.locator('main:visible button[type=submit]:has-text("Add")').first().click();
+    await boss.waitForURL(BASE + "/staff");
+    const bilal = sql("select id from users where email = 'bilal.rider@example.com'");
+    check("riders: a rider is added on the Staff page, with what they are paid per delivery", feeBefore === 0 && dutiesShown === 0 && sql(`select role || '|' || rider_fee from users where id = '${bilal}'`) === "rider|10.00", sql(`select role || '|' || rider_fee from users where id = '${bilal}'`));
+    const imran = sql(`insert into users (name, email, password_hash, role) select 'Imran Rider', 'imran.rider@example.com', password_hash, 'rider' from users where id = '${bilal}' returning id`).split("\n")[0];
+
+    // Four new orders.
+    const a = await newOrder(staff, "Rider Customer A", "+971501110001", [["Black", "S", 1]], null);
+    const b = await newOrder(staff, "Rider Customer B", "+971501110002", [["White", "M", 1]], null);
+    const c = await newOrder(staff, "Rider Customer C", "+971501110003", [["Black", "M", 1]], null);
+    const d = await newOrder(staff, "Rider Customer D", "+971501110004", [["Black", "L", 1]], null);
+    const ref = (id) => sql(`select tracking_number from orders where id = '${id}'`);
+    const due = Number(order(a, "cod_amount"));
+
+    // The pop-up: the first step goes one of two ways.
+    await staff.goto(BASE + "/orders?view=board");
+    const openCard = async (id) => {
+      await staff.locator(`[data-board]:visible [data-card] button[aria-label="Open order ${ref(id)}"]`).click();
+      await dialog(staff).locator("[data-first-step]").waitFor();
+    };
+    const save = async () => {
+      await dialog(staff).locator('button[type=submit]').click();
+      await dialog(staff).waitFor({ state: "hidden" });
+    };
+    await openCard(a);
+    await dialog(staff).locator("label:has-text('Created in delivery portal')").click();
+    const companyAsked = await dialog(staff).locator('select[aria-label="Delivery company"]').count();
+    await dialog(staff).locator("label:has-text('Assign to private rider')").click();
+    check("riders: the first step is either the delivery portal or a private rider, never both", companyAsked === 1 && (await dialog(staff).locator('select[aria-label="Delivery company"]').count()) === 0 && (await dialog(staff).locator('select[aria-label="Rider"]').count()) === 1 && !(await dialog(staff).locator("input[name=portal]").isChecked()));
+    await dialog(staff).locator('button[type=submit]').click();
+    await dialog(staff).locator('[role=alert]:has-text("Choose the rider.")').waitFor();
+    const riderNames = (await dialog(staff).locator('select[aria-label="Rider"] option').allInnerTexts()).join("|");
+    await dialog(staff).locator('select[aria-label="Rider"]').selectOption(bilal);
+    await save();
+    check("riders: an order is given to a rider from the pop-up", order(a, "status || '|' || rider_id || '|' || rider_name || '|' || coalesce(delivery_company_id::text, 'no company') || '|' || (portal_at is not null)") === `confirmed|${bilal}|Bilal Rider|no company|true` && riderNames.includes("Bilal Rider") && riderNames.includes("Imran Rider") && !riderNames.includes(staffName), order(a, "status || '|' || rider_name") + " " + riderNames);
+    await staff.locator(`[data-board]:visible [data-card]:has-text("${ref(a)}") [data-rider]`).waitFor();
+    check("riders: the board shows which rider has the order, and the activity log says who gave it", (await flat(staff.locator(`[data-board]:visible [data-card]:has-text("${ref(a)}")`))).includes("Bilal Rider") && sql(`select summary from audit_log where order_id = '${a}' and action = 'order.rider_assigned'`).includes("Bilal Rider"));
+    await openCard(b);
+    await dialog(staff).locator("label:has-text('Assign to private rider')").click();
+    await dialog(staff).locator('select[aria-label="Rider"]').selectOption(bilal);
+    await save();
+    await openCard(c);
+    await dialog(staff).locator("label:has-text('Assign to private rider')").click();
+    await dialog(staff).locator('select[aria-label="Rider"]').selectOption(imran);
+    await save();
+    // The other way still works as before.
+    await openCard(d);
+    await dialog(staff).locator("label:has-text('Created in delivery portal')").click();
+    await dialog(staff).locator('select[aria-label="Delivery company"]').selectOption({ index: 1 });
+    await save();
+    check("riders: the delivery portal way works as before", order(d, "status || '|' || (delivery_company_id is not null) || '|' || coalesce(rider_id::text, 'no rider')") === "confirmed|true|no rider", order(d, "status"));
+
+    // The rider signs in on a phone.
+    const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    const rider = await phone.newPage();
+    rider.on("pageerror", (e) => errors.push(String(e)));
+    rider.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+    await rider.goto(BASE + "/login");
+    await rider.fill("[name=email]", "bilal.rider@example.com");
+    await rider.fill("[name=password]", "rider-pass-123");
+    await rider.click("button[type=submit]");
+    await rider.waitForURL(BASE + "/rider");
+    await rider.locator("[data-rider-screen]").waitFor();
+    const card = (id) => rider.locator(`[data-rider-order="${ref(id)}"]`);
+    const screen = await flat(rider.locator("[data-rider-screen]"));
+    check("riders: a rider signs in to their own screen and sees only the orders given to them", screen.includes("Bilal Rider") && (await card(a).count()) === 1 && (await card(b).count()) === 1 && (await card(c).count()) === 0 && (await card(d).count()) === 0 && !screen.includes("Rider Customer C") && !screen.includes("Rider Customer D"), screen.slice(0, 200));
+    const went = [];
+    for (const path of ["/", "/orders", "/orders/" + c, "/orders/new", "/customers", "/inventory", "/accounts", "/accounts/receipts", "/reports", "/staff", "/riders", "/settings", "/delivery-status", "/search?q=Rider"]) {
+      await rider.goto(BASE + path);
+      await rider.locator("[data-rider-screen]").waitFor();
+      if (new URL(rider.url()).pathname !== "/rider") went.push(path);
+    }
+    check("riders: every office page sends a rider back to their own screen", went.length === 0, went.join(" "));
+    const api = [];
+    for (const path of ["/api/backup", "/api/backup/latest", "/api/presence", "/api/receipts", "/api/snapshot", "/api/delivery-status"]) {
+      const answer = await rider.request.post(BASE + path, { maxRedirects: 0 });
+      if (answer.status() !== 401) api.push(path + " " + answer.status());
+    }
+    check("riders: the office's downloads refuse a rider", api.length === 0, api.join(" "));
+
+    // Picked up, then delivered with the cash.
+    await rider.goto(BASE + "/rider");
+    check("riders: an order to pick up can only be picked up", (await card(a).getAttribute("data-state")) === "waiting" && (await card(a).locator("[data-rider-deliver]").count()) === 0);
+    await card(a).locator("[data-rider-pick]").click();
+    await card(a).locator("[data-rider-deliver]").waitFor();
+    check("riders: 'Picked up' marks the order dispatched", order(a, "status || '|' || (dispatched_at is not null)") === "shipped|true");
+    await card(a).locator("[data-rider-deliver]").click();
+    const typed = await card(a).locator('input[aria-label="Cash you collected"]').inputValue();
+    await card(a).locator("[data-rider-delivered-form] button[type=submit]").click();
+    await rider.locator(`[data-rider-order="${ref(a)}"][data-state="delivered"]`).waitFor();
+    check("riders: 'Delivered' records the cash collected and what the delivery costs", Number(typed) === due && order(a, "status || '|' || rider_cash || '|' || delivery_charge") === `delivered|${due.toFixed(2)}|10.00`, typed + " " + order(a, "status || '|' || rider_cash || '|' || delivery_charge"));
+    check("riders: the cash is with the rider", (await flat(rider.locator("[data-rider-holds]"))) === aed(due), await flat(rider.locator("[data-rider-holds]")));
+
+    // Not delivered: the office is told.
+    await card(b).locator("[data-rider-pick]").click();
+    await card(b).locator("[data-rider-fail]").click();
+    await card(b).locator("[data-rider-failed-form]").waitFor();
+    const needsReason = await card(b).locator("[data-rider-failed-form] button[type=submit]").isDisabled();
+    await card(b).locator('input[aria-label="Why it could not be delivered"]').fill("Customer not answering");
+    await card(b).locator("[data-rider-failed-form] button[type=submit]").click();
+    await card(b).locator("[data-rider-said]").waitFor();
+    check("riders: 'Not delivered' keeps the order with the rider and records why", needsReason && order(b, "status || '|' || (rider_failed_at is not null) || '|' || rider_note") === "shipped|true|Customer not answering", order(b, "status || '|' || rider_note"));
+    await staff.goto(BASE + "/riders");
+    await staff.locator("main:visible [data-riders]").waitFor();
+    const office = await flat(staff.locator("main:visible"));
+    const bilalCard = await flat(staff.locator('main:visible [data-rider-card="Bilal Rider"]'));
+    check("riders: the office's Riders page shows each rider's orders, the cash they hold and what was not delivered", bilalCard.includes("1 Not delivered") && bilalCard.includes("1 Delivered today") && bilalCard.includes(aed(due)) && (await flat(staff.locator(`main:visible [data-rider-order="${ref(b)}"]`))).includes("Could not deliver Customer not answering") && (await flat(staff.locator(`main:visible [data-rider-order="${ref(c)}"]`))).includes("Imran Rider") && !office.includes("Add rider"), bilalCard);
+    await staff.locator('button[aria-label="Alerts"]:visible').click();
+    await staff.locator('a:visible:has-text("order a rider could not deliver")').waitFor();
+    check("riders: the bell tells the office about an order a rider could not deliver", true);
+    await staff.keyboard.press("Escape");
+    await staff.goto(BASE + "/orders/" + b);
+    await main(staff).locator("[data-order-rider]").waitFor();
+    check("riders: the order's page names the rider", (await flat(main(staff).locator("[data-order-rider]"))).includes("Bilal Rider"));
+    // The rider tries again and takes less cash.
+    await card(b).locator("[data-rider-deliver]").click();
+    await card(b).locator('input[aria-label="Cash you collected"]').fill("50");
+    await card(b).locator("[data-rider-delivered-form] button[type=submit]").click();
+    await rider.locator(`[data-rider-order="${ref(b)}"][data-state="delivered"]`).waitFor();
+    const held = due + 50;
+    check("riders: the rider can type another amount; the report of a failed try is cleared", order(b, "status || '|' || rider_cash || '|' || (rider_failed_at is null)") === "delivered|50.00|true" && (await flat(rider.locator("[data-rider-holds]"))) === aed(held), order(b, "status || '|' || rider_cash"));
+
+    // Cash handover at the end of the day.
+    const handovers = () => sql(`select coalesce(string_agg(amount || ':' || to_name || ':' || (confirmed_at is not null), ' ' order by created_at), 'none') from rider_handovers where rider_id = '${bilal}'`);
+    const form = rider.locator("[data-rider-handover-form]");
+    await rider.locator("[data-rider-handover]").click();
+    await form.locator("[name=amount]").fill(String(held + 1));
+    await form.locator("[name=to]").selectOption(staffId);
+    await form.locator("button[type=submit]").click();
+    await form.locator(`[role=alert]:has-text("You only have ${aed(held)} with you.")`).waitFor();
+    const people = (await form.locator("[name=to] option").allInnerTexts()).join("|");
+    const kept = (await form.locator("[name=to]").inputValue()) === staffId;
+    await form.locator("[name=amount]").fill("60");
+    await form.locator("button[type=submit]").click();
+    await rider.locator("[data-rider-handovers]").waitFor();
+    check("riders: a rider hands cash over to someone of the office, never more than they hold", kept && handovers() === `60.00:${staffName}:false` && people.includes(staffName) && people.includes(bossName) && !people.includes("Imran Rider") && (await flat(rider.locator("[data-rider-holds]"))) === aed(held - 60) && (await flat(rider.locator("[data-rider-waiting]"))).includes(aed(60)), handovers() + " " + people);
+    // One written by mistake is taken back by the rider.
+    await rider.locator("[data-rider-handover]").click();
+    await form.locator("[name=amount]").fill("5");
+    await form.locator("[name=to]").selectOption({ label: await form.locator(`[name=to] option:has-text("${bossName}")`).first().innerText() });
+    await form.locator("button[type=submit]").click();
+    await rider.locator('button[aria-label^="Remove the handover"]').nth(1).waitFor();
+    // The staff member the first one went to sees it, and confirms it.
+    await staff.goto(BASE + "/riders");
+    await staff.locator("main:visible [data-handovers]").waitFor();
+    const rows = staff.locator('main:visible [data-handover="Bilal Rider"]');
+    const toStaff = rows.filter({ hasText: aed(60) });
+    const toBoss = rows.filter({ hasText: aed(5) });
+    check("riders: a handover is confirmed by the one the cash went to", (await toStaff.locator("[data-handover-confirm]").count()) === 1 && (await toBoss.locator("button").count()) === 0);
+    await staff.locator('button[aria-label="Alerts"]:visible').click();
+    const mineOnly = await flat(staff.locator('a:visible:has-text("to confirm")'));
+    await staff.keyboard.press("Escape");
+    await rider.locator('button[aria-label^="Remove the handover"]').first().click();
+    await rider.locator("[data-ask-yes]").click();
+    await rider.locator('button[aria-label^="Remove the handover"]').nth(1).waitFor({ state: "detached" });
+    await toStaff.locator("[data-handover-confirm]").click();
+    await staff.locator('main:visible [data-handover="Bilal Rider"][data-confirmed="true"]').waitFor();
+    check("riders: 'Received' confirms it; one written by mistake is removed by the rider", handovers() === `60.00:${staffName}:true` && mineOnly.startsWith("1 rider cash handover to confirm") && sql(`select confirmed_by_name from rider_handovers where rider_id = '${bilal}'`) === staffName && (await staff.locator('main:visible [data-handover="Bilal Rider"] button').count()) === 0, handovers() + " " + mineOnly);
+    await rider.reload();
+    await rider.locator("[data-rider-handovers]").waitFor();
+    check("riders: the rider sees that it was received", (await flat(rider.locator("[data-rider-handovers]"))).includes("Received") && (await rider.locator('button[aria-label^="Remove the handover"]').count()) === 0);
+
+    // The office takes the rest and writes it down itself.
+    await boss.goto(BASE + "/riders");
+    const bossCard = boss.locator('main:visible [data-rider-card="Bilal Rider"]');
+    await bossCard.locator("[data-receive-cash]").click();
+    const receive = boss.locator("[data-receive-form]");
+    const offered = await receive.locator("[name=amount]").inputValue();
+    await receive.locator("[name=amount]").fill(String(held));
+    await receive.locator("button[type=submit]").click();
+    await receive.locator("[role=alert]").waitFor();
+    const tooMuch = await flat(receive.locator("[role=alert]"));
+    await receive.locator("[name=amount]").fill(String(held - 60));
+    await receive.locator("button[type=submit]").click();
+    await receive.waitFor({ state: "detached" });
+    await boss.locator('main:visible [data-rider-card="Bilal Rider"] [data-rider-holds]:has-text("AED 0.00")').waitFor();
+    check("riders: the office can record cash it received; the rider then holds nothing", Number(offered) === held - 60 && tooMuch.includes(aed(held - 60)) && handovers() === `60.00:${staffName}:true ${(held - 60).toFixed(2)}:${bossName}:true` && (await boss.locator('main:visible [data-rider-card="Imran Rider"] [data-receive-cash]').isDisabled()), offered + " " + tooMuch + " " + handovers());
+    // A confirmed one can be taken out again, by an Owner or the System Admin only.
+    await boss.locator('main:visible [data-handover="Bilal Rider"]').filter({ hasText: aed(60) }).locator("[data-handover-reject]").click();
+    await boss.locator("[data-ask-yes]").click();
+    await boss.locator(`main:visible [data-rider-card="Bilal Rider"] [data-rider-holds]:has-text("${aed(60)}")`).waitFor();
+    check("riders: a confirmed handover written by mistake is taken out by an Owner or the System Admin; the cash is with the rider again", handovers() === `${(held - 60).toFixed(2)}:${bossName}:true` && Number(sql(`select count(distinct action) from audit_log where action in ('rider.handover', 'rider.handover_confirmed', 'rider.cash_received', 'rider.handover_removed')`)) === 4, handovers());
+
+    // A rider with history is kept.
+    await boss.goto(BASE + "/staff/" + bilal);
+    await boss.locator('main:visible button:has-text("Delete Staff Member")').click();
+    await boss.locator("[data-ask-yes]").click();
+    await boss.locator("main:visible [data-staff-said][role=alert]").waitFor();
+    check("riders: a rider with orders or cash on record can't be deleted", (await flat(boss.locator("main:visible [data-staff-said]"))).includes("This rider has orders or cash on record") && sql(`select count(*) from users where id = '${bilal}'`) === "1");
+
+    // The other rider sees only their own order; a rider whose access is off sees nothing.
+    const token = `items-imran-${crypto.randomBytes(24).toString("hex")}`;
+    sql(`insert into sessions (token_hash, user_id, expires_at) values ('${crypto.createHash("sha256").update(token).digest("hex")}', '${imran}', now() + interval '1 day')`);
+    const other = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    await other.addCookies([{ name: "session", value: token, url: BASE, httpOnly: true, sameSite: "Lax" }]);
+    const second = await other.newPage();
+    second.on("pageerror", (e) => errors.push(String(e)));
+    await second.goto(BASE + "/rider");
+    await second.locator("[data-rider-screen]").waitFor();
+    const theirs = await flat(second.locator("[data-rider-screen]"));
+    check("riders: another rider sees their own order and none of the first one's", theirs.includes(ref(c)) && !theirs.includes(ref(a)) && !theirs.includes(ref(b)) && (await flat(second.locator("[data-rider-holds]"))) === "AED 0.00", theirs.slice(0, 200));
+    sql(`update users set active = false where id = '${imran}'`);
+    await second.goto(BASE + "/rider");
+    await second.waitForURL(BASE + "/login");
+    check("riders: a rider whose access is switched off is signed out", true);
+    // ...and can no longer be chosen; the order they had stays theirs until it is given to someone else.
+    await staff.goto(BASE + "/orders?view=board");
+    await openCard(c);
+    const still = (await dialog(staff).locator('select[aria-label="Rider"] option').allInnerTexts()).join("|");
+    await dialog(staff).locator('select[aria-label="Rider"]').selectOption(bilal);
+    await save();
+    check("riders: an order can be moved to another rider", still.includes("Imran Rider") && order(c, "rider_name || '|' || status") === "Bilal Rider|confirmed", still + " " + order(c, "rider_name"));
+    // Back to the delivery portal: the rider is taken off.
+    await openCard(c);
+    await dialog(staff).locator("label:has-text('Created in delivery portal')").click();
+    await dialog(staff).locator('select[aria-label="Delivery company"]').selectOption({ index: 1 });
+    await save();
+    check("riders: an order can be moved from a rider to a delivery company", order(c, "coalesce(rider_id::text, 'no rider') || '|' || coalesce(rider_name, 'no name') || '|' || (delivery_company_id is not null)") === "no rider|no name|true", order(c, "rider_name"));
+    await phone.close();
+    await other.close();
+  }
+
   check("no problems recorded on the server", sql("select count(*) from error_log where at > now() - interval '10 minutes'") === "0", sql("select message from error_log order by at desc limit 1"));
   check("no browser errors", errors.length === 0, errors.slice(0, 4).join(" | "));
   await browser.close();

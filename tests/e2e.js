@@ -1197,7 +1197,7 @@ const waMessage = (id, text) => ({
   const steps = page.locator("[role=dialog]:visible");
   await rowOf(1002).locator('button:has-text("Actions")').click();
   const stepNames = (await steps.locator("label[for]").allInnerTexts()).map((x) => x.trim()).join("|");
-  check("actions: the pop-up lists the three steps", (await steps.getAttribute("aria-label")) === "Order FO779" && stepNames === "Created in delivery portal|Dispatched|Delivered" && (await steps.locator('select[aria-label="Delivery company"]').count()) === 0, stepNames);
+  check("actions: the pop-up lists the steps, the first one going two ways", (await steps.getAttribute("aria-label")) === "Order FO779" && stepNames === "Created in delivery portal|Assign to private rider|Dispatched|Delivered" && (await steps.locator('select[aria-label="Rider"]').count()) === 0 && (await steps.locator('select[aria-label="Delivery company"]').count()) === 0, stepNames);
   await steps.locator("label:has-text('Created in delivery portal')").click();
   const offeredCompanies = (await steps.locator('select[aria-label="Delivery company"] option').allInnerTexts()).join("|");
   check("actions: ticking the portal step asks which company", offeredCompanies === "Choose the delivery company|Aramex — AED 18.00" && (await steps.locator('select[aria-label="Delivery company"]').inputValue()) !== "", offeredCompanies);
@@ -3294,7 +3294,7 @@ const waMessage = (id, text) => ({
     await admin.goto(BASE + "/staff/new");
     await admin.locator("main:visible select[name=role]").waitFor();
     const offered = await admin.locator("main:visible [name=role] option").allInnerTexts();
-    check("roles: the System Admin can add Staff or an Owner, never a second System Admin", offered.join(",") === "Staff,Owner", offered.join(","));
+    check("roles: the System Admin can add Staff or an Owner, never a second System Admin", offered.join(",") === "Staff,Rider,Owner", offered.join(","));
     await admin.fill('main:visible [name=name]', "Partner Person");
     await admin.fill('main:visible [name=email]', "partner@example.com");
     await admin.fill('main:visible [name=password]', "partner-pass-123");
@@ -3330,22 +3330,22 @@ const waMessage = (id, text) => ({
     check("roles: an Owner can't open the System Admin's account", (await partner.locator("[name=email]:visible").count()) === 0 && !blockedText.includes("owner@example.com") && /not found|could not be found|404/i.test(blockedText), blockedText.slice(0, 200));
     await partner.goto(BASE + "/staff/" + staffId);
     await partner.locator('main:visible [name=email]').waitFor();
-    check("roles: an Owner opens a Staff account, and can't make them an Owner", (await partner.locator("main:visible select[name=role]").count()) === 0 && (await partner.locator('main:visible input[name=role]').inputValue()) === "staff");
+    check("roles: an Owner opens a Staff account, and can't make them an Owner", (await partner.locator("main:visible select[name=role] option").allInnerTexts()).join(",") === "Staff,Rider" && (await partner.locator('main:visible select[name=role]').inputValue()) === "staff");
     await partner.goto(BASE + "/staff/new");
     await partner.locator('main:visible [name=email]').waitFor();
-    check("roles: an Owner adds Staff only", (await partner.locator("main:visible select[name=role]").count()) === 0 && (await partner.locator('main:visible input[name=role]').inputValue()) === "staff");
+    check("roles: an Owner adds Staff or a Rider only", (await partner.locator("main:visible select[name=role] option").allInnerTexts()).join(",") === "Staff,Rider" && (await partner.locator('main:visible select[name=role]').inputValue()) === "staff");
     await partner.fill('main:visible [name=name]', "Hired By Partner");
     await partner.fill('main:visible [name=email]', "hired@example.com");
     await partner.fill('main:visible [name=password]', "hired-pass-123");
     // even when the form is tampered with to ask for more
-    await partner.locator('main:visible input[name=role]').evaluate((el) => { el.value = "admin"; });
+    await partner.locator('main:visible select[name=role]').evaluate((el) => { el.add(new Option("More", "admin")); el.value = "admin"; });
     await partner.click('main:visible button:has-text("Add staff")');
     await partner.locator('main:visible [role=alert]:has-text("Only the System Admin can add an Owner")').waitFor();
-    await partner.locator('main:visible input[name=role]').evaluate((el) => { el.value = "owner"; });
+    await partner.locator('main:visible select[name=role]').evaluate((el) => { el.add(new Option("More", "owner")); el.value = "owner"; });
     await partner.click('main:visible button:has-text("Add staff")');
     await partner.locator('main:visible [role=alert]:has-text("Only the System Admin can add an Owner")').waitFor();
     check("roles: a tampered form can't make an Owner or a System Admin", sqlOne("select count(*) from users where email = 'hired@example.com'") === "0");
-    await partner.locator('main:visible input[name=role]').evaluate((el) => { el.value = "staff"; });
+    await partner.locator('main:visible select[name=role]').evaluate((el) => { el.value = "staff"; });
     await partner.click('main:visible button:has-text("Add staff")');
     await partner.waitForURL(BASE + "/staff");
     check("roles: an Owner's new account is Staff", sqlOne("select role from users where email = 'hired@example.com'") === "staff");

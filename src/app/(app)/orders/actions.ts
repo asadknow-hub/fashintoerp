@@ -19,6 +19,7 @@ import {
   variants,
 } from "@/db/schema";
 import { audit, orderSubject } from "@/lib/audit";
+import { ridersToChoose } from "@/lib/riders";
 import { requireUser } from "@/lib/auth";
 import {
   amount,
@@ -532,6 +533,12 @@ function stamps(status: Status) {
   };
 }
 const closed = ["cancelled", "returned"];
+// An order that is not (or no longer) with one of our riders.
+const noRider = { riderId: null, riderName: null, riderCash: null, riderFailedAt: null, riderNote: null };
+// What the customer owes at the door: the COD (nothing when it was paid
+// beforehand).
+const codDue = (order: { payment: string; codAmount: string; exchangeOfId: string | null }) =>
+  order.payment === "cod" || order.exchangeOfId ? order.codAmount : "0.00";
 // An order that is moved by hand is no part of an AWB export that waits to
 // be confirmed: put back to New later, it is a plain New order.
 const notInExport = { awbExportedAt: null, awbExportedByName: null, awbCompanyId: null };
@@ -759,6 +766,8 @@ export async function deleteOrder(
           codAmount: orders.codAmount,
           exchangeOfId: orders.exchangeOfId,
           customer: customers.name,
+          riderName: orders.riderName,
+          riderCash: orders.riderCash,
         })
         .from(orders)
         .innerJoin(customers, eq(customers.id, orders.customerId))
@@ -768,6 +777,12 @@ export async function deleteOrder(
       // Whether to put the pieces back was decided looking at an older state.
       if (was && was !== order.status) {
         throw new StaleError();
+      }
+      // The cash a rider took for it is counted from the order itself.
+      if (order.riderCash !== null && Number(order.riderCash) > 0) {
+        throw new StockError(
+          `The rider ${order.riderName ?? ""} collected ${formatMoney(order.riderCash)} for this order, so it is kept: their cash has to add up. If it was not really delivered, un-tick Delivered first.`.replace("  ", " "),
+        );
       }
       // Its old pieces are still coming back through the order that replaced it.
       const swapped = await liveExchange(tx, orderId);
@@ -1342,21 +1357,52 @@ export async function setOrderProgress(
   // A later step means the earlier ones happened too.
   const delivered = form.get("delivered") === "on";
   const dispatched = delivered || form.get("dispatched") === "on";
-  const portal = dispatched || form.get("portal") === "on";
+  // The first step goes one of two ways: into a delivery company's portal,
+  // or to one of our own riders.
+  const withRider = form.get("rider") === "on";
+  if (withRider && form.get("portal") === "on") {
+    return { error: "Choose one way out: the delivery portal, or a private rider." };
+  }
+  const portal = dispatched || withRider || form.get("portal") === "on";
   const companyId = text(form, "companyId");
-  if (portal && !isUuid(companyId)) return { error: "Choose the delivery company." };
+  const riderId = text(form, "riderId");
+  if (withRider) {
+    if (!isUuid(riderId)) return { error: "Choose the rider." };
+  } else if (portal && !isUuid(companyId)) {
+    return { error: "Choose the delivery company." };
+  }
   const charge = delivered ? amount(form, "deliveryCharge") : null;
   if (delivered && (text(form, "deliveryCharge") === "" || charge === null)) {
-    return { error: "Confirm the delivery charge for this order." };
+    return { error: withRider ? "Confirm what this delivery costs with the rider (0 if nothing)." : "Confirm the delivery charge for this order." };
+  }
+  // The cash the rider took at the door, when it is said here.
+  const cashTyped = withRider && delivered ? text(form, "riderCash") : "";
+  const cashSaid = cashTyped === "" ? null : amount(form, "riderCash");
+  if (cashTyped !== "" && cashSaid === null) {
+    return { error: "The cash the rider collected must be a number, 0 or more." };
   }
   // The state the pop-up was opened on.
   const was = text(form, "was");
 
-  let moved: { from: Status; to: Status; company: string | null } | null = null;
+  let moved: {
+    from: Status;
+    to: Status;
+    company: string | null;
+    rider: string | null;
+    newRider: boolean;
+    cash: string | null;
+  } | null = null;
   try {
     await db.transaction(async (tx) => {
       const [order] = await tx
-        .select({ status: orders.status })
+        .select({
+          status: orders.status,
+          riderId: orders.riderId,
+          riderCash: orders.riderCash,
+          payment: orders.payment,
+          codAmount: orders.codAmount,
+          exchangeOfId: orders.exchangeOfId,
+        })
         .from(orders)
         .where(eq(orders.id, orderId))
         .for("update");
@@ -1401,7 +1447,12 @@ export async function setOrderProgress(
         }
       }
       let companyName: string | null = null;
-      if (portal) {
+      let riderName: string | null = null;
+      if (withRider) {
+        const rider = (await ridersToChoose(tx, order.riderId)).find((one) => one.id === riderId);
+        if (!rider) throw new StockError("That rider can no longer be chosen.");
+        riderName = rider.name;
+      } else if (portal) {
         const [company] = await tx
           .select({ id: deliveryCompanies.id, name: deliveryCompanies.name })
           .from(deliveryCompanies)
@@ -1414,13 +1465,31 @@ export async function setOrderProgress(
       if (order.status === "delivered" && !delivered) {
         await forgetKept(tx, orderId);
       }
-      moved = { from: order.status, to: status, company: companyName };
+      // With a rider and delivered: the cash is with the rider. What was
+      // typed, else what the rider said, else what the customer owed.
+      const cash =
+        withRider && delivered ? (cashSaid ?? order.riderCash ?? codDue(order)) : null;
+      const sameRider = withRider && order.riderId === riderId;
+      moved = {
+        from: order.status,
+        to: status,
+        company: companyName,
+        rider: riderName,
+        newRider: withRider && !sameRider,
+        cash: cash !== null && (order.riderCash === null || Number(order.riderCash) !== Number(cash)) ? cash : null,
+      };
       await tx
         .update(orders)
         .set({
           status,
           ...stamps(status),
-          deliveryCompanyId: portal ? companyId : null,
+          deliveryCompanyId: portal && !withRider ? companyId : null,
+          riderId: withRider ? riderId : null,
+          riderName,
+          riderCash: cash,
+          // What a rider reported about a try that failed is past once the
+          // order is delivered, goes another way, or goes back a step.
+          ...(sameRider && status === "shipped" ? {} : { riderFailedAt: null, riderNote: null }),
           deliveryCharge: charge,
           // Moved on by hand: it no longer waits in an AWB export.
           ...(status === "new" ? {} : notInExport),
@@ -1435,7 +1504,14 @@ export async function setOrderProgress(
     throw err;
   }
   // One line per step that was newly reached, so each has its own "by whom".
-  const change = moved as { from: Status; to: Status; company: string | null } | null;
+  const change = moved as {
+    from: Status;
+    to: Status;
+    company: string | null;
+    rider: string | null;
+    newRider: boolean;
+    cash: string | null;
+  } | null;
   if (change) {
     const subject = await orderSubject(orderId);
     const before = steps[change.from] ?? 0;
@@ -1443,27 +1519,40 @@ export async function setOrderProgress(
     const names = ["New", "In portal", "Dispatched", "Delivered"];
     const line = (action: string, summary: string) =>
       audit(user, { area: "orders", action, subject, summary, orderId });
+    const collected = change.cash !== null ? `; the rider collected ${formatMoney(change.cash)}` : "";
     if (after > before) {
       if (before < 1) {
-        await line("order.portal", `Created in the delivery portal${change.company ? ` (${change.company})` : ""}`);
+        if (change.rider) await line("order.rider_assigned", `Assigned to the rider ${change.rider}`);
+        else await line("order.portal", `Created in the delivery portal${change.company ? ` (${change.company})` : ""}`);
+      } else if (change.newRider) {
+        await line("order.rider_assigned", `Assigned to the rider ${change.rider}`);
       }
       if (before < 2 && after >= 2) await line("order.dispatched", "Marked as dispatched");
       if (after >= 3) {
-        await line("order.delivered", `Marked as delivered, delivery charge ${formatMoney(charge)}`);
+        await line("order.delivered", `Marked as delivered, delivery charge ${formatMoney(charge)}${collected}`);
       }
     } else if (after < before) {
       await line("order.steps_undone", `Moved back from ${names[before]} to ${names[after]}`);
+    } else if (change.newRider) {
+      await line("order.rider_assigned", `Assigned to the rider ${change.rider}`);
     } else {
       await line(
         "order.delivery_updated",
         "Updated the delivery details" +
-          (change.company ? `: ${change.company}` : "") +
-          (charge !== null ? `, delivery charge ${formatMoney(charge)}` : ""),
+          (change.company ? `: ${change.company}` : change.rider ? `: rider ${change.rider}` : "") +
+          (charge !== null ? `, delivery charge ${formatMoney(charge)}` : "") +
+          collected,
       );
     }
   }
   pagesChanged();
   return { ok: "Saved." };
+}
+
+// The riders an order can be given to, for the "Actions" pop-up.
+export async function ridersForOrders() {
+  await requireUser();
+  return ridersToChoose();
 }
 
 // The dates set while an order is on its way: is the parcel out of the
@@ -1953,7 +2042,9 @@ export async function correctJourney(
       : target === "dispatched" || target === "delivered" || target === "returned";
   const withCompany = target === "portal" || sentOut;
   const companyId = text(form, "companyId");
-  if (withCompany && !isUuid(companyId)) return { error: "Choose the delivery company." };
+  // An order that is with one of our riders can stay with them.
+  const keepRider = withCompany && companyId === "rider";
+  if (withCompany && !keepRider && !isUuid(companyId)) return { error: "Choose the delivery company." };
   const reached = target === "delivered" || target === "returned";
   const charge = reached ? amount(form, "deliveryCharge") : null;
   if (reached && (text(form, "deliveryCharge") === "" || charge === null)) {
@@ -2015,6 +2106,8 @@ export async function correctJourney(
           exchangeOfId: orders.exchangeOfId,
           refundBase: orders.refundBase,
           returnAmount: orders.returnAmount,
+          riderId: orders.riderId,
+          riderCash: orders.riderCash,
         })
         .from(orders)
         .where(eq(orders.id, orderId))
@@ -2023,6 +2116,7 @@ export async function correctJourney(
       if (was && was !== order.status) {
         throw new StaleError();
       }
+      if (keepRider && !order.riderId) throw new StockError("This order is not with a rider. Choose the delivery company.");
       const name = orderName(order.ref, order.number);
       // What happened next is on the order that replaced this one.
       const swapped = await liveExchange(tx, orderId);
@@ -2049,7 +2143,7 @@ export async function correctJourney(
           );
         }
       }
-      if (withCompany) {
+      if (withCompany && !keepRider) {
         const [company] = await tx
           .select({ id: deliveryCompanies.id })
           .from(deliveryCompanies)
@@ -2214,11 +2308,20 @@ export async function correctJourney(
             : { portalAt: withCompany ? kept(orders.portalAt) : null }),
           dispatchedAt: sentOut ? kept(orders.dispatchedAt) : null,
           deliveredAt: reached ? dated(orders.deliveredAt, days.deliveredOn) : null,
+          // Who carries it: the company chosen, or the rider it is with. The
+          // rider holds its cash only while it counts as delivered to the
+          // customer (delivered, or delivered and then returned).
           ...(withCompany
-            ? { deliveryCompanyId: companyId }
+            ? keepRider
+              ? {
+                  deliveryCompanyId: null,
+                  riderCash: reached ? (order.riderCash ?? codDue(order)) : null,
+                  ...(target === "dispatched" ? {} : { riderFailedAt: null, riderNote: null }),
+                }
+              : { deliveryCompanyId: companyId, ...noRider }
             : target === "new"
-              ? { deliveryCompanyId: null }
-              : {}),
+              ? { deliveryCompanyId: null, ...noRider }
+              : { riderCash: null }),
           deliveryCharge: charge,
           returnedAt: target === "returned" ? dated(orders.returnedAt, days.returnedOn) : null,
           returnFee,

@@ -78,7 +78,17 @@ export default async function StaffPage() {
                 </td>
                 <td data-label="Email" className="td text-stone-600">{person.email}</td>
                 <td data-label="Role" className="td">
-                  <Badge tone={person.role === "admin" ? "purple" : person.role === "owner" ? "blue" : "gray"}>
+                  <Badge
+                    tone={
+                      person.role === "admin"
+                        ? "purple"
+                        : person.role === "owner"
+                          ? "blue"
+                          : person.role === "rider"
+                            ? "amber"
+                            : "gray"
+                    }
+                  >
                     {roleLabel[person.role]}
                   </Badge>
                 </td>

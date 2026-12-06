@@ -242,6 +242,9 @@ async function study(
           from orders o
           join customers c on c.id = o.customer_id
           where o.tracking_number ~* '^FO[0-9]{1,12}$'
+            -- (An order that went out with one of our own riders is no
+            -- delivery company's: their file can't change it.)
+            and o.rider_id is null
             and substring(o.tracking_number from 3)::numeric in (${sql.join(
               numbers.map((n) => sql`${n}::numeric`),
               sql`, `,

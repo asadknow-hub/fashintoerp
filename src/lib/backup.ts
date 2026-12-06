@@ -30,6 +30,7 @@ import {
   stockPurchases,
   marketingSpend,
   marketingSpendLog,
+  riderHandovers,
   salaryPayments,
   transactions,
   users,
@@ -69,6 +70,7 @@ export function readEverything() {
           startDate: users.startDate,
           payDay: users.payDay,
           employment: users.employment,
+          riderFee: users.riderFee,
           createdAt: users.createdAt,
         })
         .from(users),
@@ -81,6 +83,7 @@ export function readEverything() {
       delivery_companies: await tx.select().from(deliveryCompanies),
       transactions: await tx.select().from(transactions),
       salary_payments: await tx.select().from(salaryPayments),
+      rider_handovers: await tx.select().from(riderHandovers),
       marketing_spend: await tx.select().from(marketingSpend),
       marketing_spend_log: await tx.select().from(marketingSpendLog),
       delivery_receipts: await tx.select().from(deliveryReceipts),

@@ -1,4 +1,4 @@
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { users } from "@/db/schema";
 import { after } from "next/server";
@@ -32,7 +32,8 @@ export async function POST() {
       ago: sql<number | null>`extract(epoch from (now() - ${users.lastSeenAt}))::int`,
     })
     .from(users)
-    .where(and(eq(users.active, true)))
+    // (The people of the office: a rider works outside it.)
+    .where(and(eq(users.active, true), ne(users.role, "rider")))
     .orderBy(asc(users.name));
   return Response.json(
     {

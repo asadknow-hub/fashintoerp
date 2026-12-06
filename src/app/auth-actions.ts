@@ -11,6 +11,7 @@ import { audit } from "@/lib/audit";
 import {
   createSession,
   destroySession,
+  getRider,
   getUser,
   hashPassword,
   verifyPassword,
@@ -118,14 +119,15 @@ export async function login(
     subject: user.name,
     summary: "Signed in",
   });
-  redirect("/");
+  // A rider has one screen, and it is not the office's.
+  redirect(user.role === "rider" ? "/rider" : "/");
 }
 
 // Ends the session. The screen then loads the sign-in page from scratch, so
 // nothing the person had open stays behind for whoever signs in next.
 export async function logout() {
   // Gone from "who is online" straight away, not after a couple of minutes.
-  const user = await getUser();
+  const user = (await getUser()) ?? (await getRider());
   if (user) await db.update(users).set({ lastSeenAt: null }).where(eq(users.id, user.id));
   await destroySession();
 }

@@ -1,5 +1,5 @@
-import { and, eq, inArray, lte, sql } from "drizzle-orm";
-import { Bell, ChevronDown, PackageX, Settings, Truck, TriangleAlert, UserCog } from "lucide-react";
+import { and, eq, inArray, isNotNull, isNull, lte, sql } from "drizzle-orm";
+import { Banknote, Bell, Bike, ChevronDown, PackageX, Settings, Truck, TriangleAlert, UserCog } from "lucide-react";
 import { IntentLink as Link } from "@/components/intent-link";
 import { Suspense } from "react";
 import { SignOut } from "@/components/sign-out";
@@ -11,8 +11,9 @@ import { SearchBox } from "@/components/search-box";
 import { Shell } from "@/components/shell";
 import { roleLabel } from "@/components/ui";
 import { db } from "@/db";
-import { orders, products, variants } from "@/db/schema";
+import { orders, products, riderHandovers, variants } from "@/db/schema";
 import { requireUser } from "@/lib/auth";
+import { manages } from "@/lib/roles";
 import { getSettings } from "@/lib/settings";
 import { waitingForStock } from "@/lib/shelf";
 
@@ -76,8 +77,8 @@ async function BusinessName() {
 
 // The bell: things that need someone's attention right now.
 async function Alerts() {
-  await requireUser();
-  const [[stock], [shipping], short] = await Promise.all([
+  const user = await requireUser();
+  const [[stock], [shipping], short, [failed], [cash]] = await Promise.all([
     db
       .select({ low: sql<number>`count(*)::int` })
       .from(variants)
@@ -89,6 +90,22 @@ async function Alerts() {
       .where(inArray(orders.status, ["new", "confirmed", "packed"])),
     // Orders taken for pieces that are not in stock.
     waitingForStock(),
+    // Orders a rider could not deliver: the office decides what happens.
+    db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(orders)
+      .where(and(isNotNull(orders.riderId), eq(orders.status, "shipped"), isNotNull(orders.riderFailedAt))),
+    // Cash a rider says they gave: to the one who took it (an Owner and the
+    // System Admin see all of it).
+    db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(riderHandovers)
+      .where(
+        and(
+          isNull(riderHandovers.confirmedAt),
+          manages(user.role) ? undefined : eq(riderHandovers.toUserId, user.id),
+        ),
+      ),
   ]);
   const items = [
     {
@@ -108,6 +125,18 @@ async function Alerts() {
       href: "/inventory?view=low",
       icon: TriangleAlert,
       text: stock.low === 1 ? "item low or out of stock" : "items low or out of stock",
+    },
+    {
+      count: failed.count,
+      href: "/riders",
+      icon: Bike,
+      text: failed.count === 1 ? "order a rider could not deliver" : "orders a rider could not deliver",
+    },
+    {
+      count: cash.count,
+      href: "/riders",
+      icon: Banknote,
+      text: cash.count === 1 ? "rider cash handover to confirm" : "rider cash handovers to confirm",
     },
   ].filter((item) => item.count > 0);
 
