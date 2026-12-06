@@ -9,7 +9,7 @@ import { Online } from "@/components/online";
 import { Crumbs, Nav } from "@/components/nav";
 import { SearchBox } from "@/components/search-box";
 import { Shell } from "@/components/shell";
-import { roleLabel } from "@/components/ui";
+import { roleName } from "@/lib/roles";
 import { db } from "@/db";
 import { orders, products, riderHandovers, variants } from "@/db/schema";
 import { requireDesk } from "@/lib/auth";
@@ -209,7 +209,7 @@ async function UserMenu() {
           <span className="text-left leading-tight max-sm:hidden">
             <span className="block text-sm font-bold">{user.name}</span>
             <span data-role className="block text-[11px] text-stone-500">
-              {roleLabel[user.role]}
+              {roleName(user.role, user.support)}
             </span>
           </span>
           <ChevronDown className="size-4 text-stone-500 max-sm:hidden" />
@@ -218,7 +218,7 @@ async function UserMenu() {
     >
       <p className="border-b border-stone-200 px-3 py-2 text-xs text-stone-500">
         {user.email}
-        <span className="block font-semibold text-stone-700">{roleLabel[user.role]}</span>
+        <span className="block font-semibold text-stone-700">{roleName(user.role, user.support)}</span>
       </p>
       {user.role !== "logistics" && (
         <Link href="/settings" className={item}>

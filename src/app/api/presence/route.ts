@@ -28,6 +28,7 @@ export async function POST() {
       id: users.id,
       name: users.name,
       role: users.role,
+      support: users.support,
       // How long ago, in seconds, worked out by the database so the answer
       // does not depend on the clock of the person's computer.
       ago: sql<number | null>`extract(epoch from (now() - ${users.lastSeenAt}))::int`,

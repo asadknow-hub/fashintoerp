@@ -60,6 +60,10 @@ export const users = pgTable(
     // "admin" is the one System Admin, "owner" a partner, "rider" a private
     // delivery rider (who sees only their own orders). See src/lib/roles.ts.
     role: text("role", { enum: ["admin", "owner", "staff", "logistics", "rider"] }).notNull().default("staff"),
+    // Someone of the Staff who is called "Customer Support": everything they
+    // may see and do is what Staff may (the role stays "staff"), and they
+    // can be put on the Timetable. See roleName in src/lib/roles.ts.
+    support: boolean("support").notNull().default(false),
     active: boolean("active").notNull().default(true),
     // Their job, for the Staff Details page. All optional: a partner may
     // have no salary at all.
@@ -522,6 +526,40 @@ export const riderHandovers = pgTable(
   (t) => [
     index("rider_handovers_rider_idx").on(t.riderId, t.createdAt),
     check("rider_handovers_amount_positive", sql`${t.amount} > 0`),
+  ],
+).enableRLS();
+
+// The Timetable: when each Customer Support person works, week after week.
+// One line is one shift on one day of the week (0 = Monday … 6 = Sunday).
+// Times are minutes of the day in UAE time (540 = 09:00). A shift whose end
+// is not after its start runs over midnight into the next day (20:00 to
+// 04:00; an end of 0 is midnight). It may have one break, given the same
+// way, which lies inside the shift.
+export const supportShifts = pgTable(
+  "support_shifts",
+  {
+    id: id(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    weekday: integer("weekday").notNull(),
+    startMin: integer("start_min").notNull(),
+    endMin: integer("end_min").notNull(),
+    breakStartMin: integer("break_start_min"),
+    breakEndMin: integer("break_end_min"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("support_shifts_user_idx").on(t.userId),
+    check("support_shifts_weekday_known", sql`${t.weekday} BETWEEN 0 AND 6`),
+    check(
+      "support_shifts_times_known",
+      sql`${t.startMin} BETWEEN 0 AND 1439 AND ${t.endMin} BETWEEN 0 AND 1439 AND ${t.startMin} <> ${t.endMin}`,
+    ),
+    check(
+      "support_shifts_break_whole",
+      sql`(${t.breakStartMin} IS NULL AND ${t.breakEndMin} IS NULL) OR (${t.breakStartMin} BETWEEN 0 AND 1439 AND ${t.breakEndMin} BETWEEN 0 AND 1439 AND ${t.breakStartMin} <> ${t.breakEndMin})`,
+    ),
   ],
 ).enableRLS();
 

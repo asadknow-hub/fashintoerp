@@ -33,6 +33,7 @@ import {
   riderHandovers,
   salaryPayments,
   transactions,
+  supportShifts,
   users,
   variants,
 } from "@/db/schema";
@@ -65,6 +66,7 @@ export function readEverything() {
           name: users.name,
           email: users.email,
           role: users.role,
+          support: users.support,
           active: users.active,
           salary: users.salary,
           startDate: users.startDate,
@@ -84,6 +86,7 @@ export function readEverything() {
       transactions: await tx.select().from(transactions),
       salary_payments: await tx.select().from(salaryPayments),
       rider_handovers: await tx.select().from(riderHandovers),
+      support_shifts: await tx.select().from(supportShifts),
       marketing_spend: await tx.select().from(marketingSpend),
       marketing_spend_log: await tx.select().from(marketingSpendLog),
       delivery_receipts: await tx.select().from(deliveryReceipts),

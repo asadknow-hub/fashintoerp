@@ -12,15 +12,18 @@ import { amount, formatMoney, isUuid, optional, text } from "@/lib/format";
 import { dutyLabels, knownDuties } from "@/lib/duties";
 import { type Employment, employmentLabel, methodLabel, payReference, realDay } from "@/lib/salary";
 import { getPrefs } from "@/lib/settings";
-import { canManage, givable, type Role, roleLabel } from "@/lib/roles";
+import { canManage, givable, type Role, roleName, SUPPORT } from "@/lib/roles";
 
 // `mine` is the role of whoever is filling the form in: they can only hand
 // out the roles below their own (nobody can make a second System Admin).
 function readDetails(form: FormData, mine: Role) {
   const name = text(form, "name");
   const email = text(form, "email").toLowerCase();
-  const asked = text(form, "role") || "staff";
+  // "Customer Support" is Staff by another name: the role is Staff, marked.
+  const chosen = text(form, "role") || "staff";
+  const asked = chosen === SUPPORT ? "staff" : chosen;
   const role = givable(mine).find((one) => one === asked);
+  const support = role === "staff" && chosen === SUPPORT;
   const password = String(form.get("password") ?? "");
   if (!name) return { error: "Enter their name." };
   if (!/^\S+@\S+\.\S+$/.test(email)) return { error: "Enter a valid email." };
@@ -52,6 +55,7 @@ function readDetails(form: FormData, mine: Role) {
     name,
     email,
     role,
+    support,
     password,
     job: { salary, startDate, payDay, employment, duties: role === "rider" || role === "logistics" ? [] : duties, riderFee },
   } as const;
@@ -102,6 +106,7 @@ export async function createStaff(
     name: details.name,
     email: details.email,
     role,
+    support: details.support,
     passwordHash: await hashPassword(details.password),
     ...details.job,
   });
@@ -109,7 +114,7 @@ export async function createStaff(
     area: "staff",
     action: "staff.created",
     subject: details.name,
-    summary: `Added the account ${details.email} as ${roleLabel[role]}`,
+    summary: `Added the account ${details.email} as ${roleName(role, details.support)}`,
   });
   // Every page the browser holds is thrown away: the lists show the change.
   pagesChanged();
@@ -133,6 +138,7 @@ export async function updateStaff(
   // Your own role stays as it is; for anyone else it must be one you can give.
   const role = self ? me.role : details.role;
   if (!role) return { error: "Only the System Admin can make someone an Owner." };
+  const support = role === "staff" && details.support;
   // Your own password is changed in Settings, where the current one is asked.
   const password = self ? "" : details.password;
   if (password && password.length < 8) {
@@ -152,6 +158,7 @@ export async function updateStaff(
       name: details.name,
       email: details.email,
       role,
+      support,
       active,
       ...details.job,
       ...(password && {
@@ -175,7 +182,7 @@ export async function updateStaff(
     action: "staff.edited",
     subject: details.name,
     summary:
-      `Edited the account ${details.email}: ${roleLabel[role]}, access ${active ? "on" : "off"}` +
+      `Edited the account ${details.email}: ${roleName(role, support)}, access ${active ? "on" : "off"}` +
       (password ? ", new password set" : "") +
       (details.job.salary !== null ? `, salary ${formatMoney(details.job.salary)}` : "") +
       `, duties: ${dutyLabels(details.job.duties).join(", ") || "none"}`,

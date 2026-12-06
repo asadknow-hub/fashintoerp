@@ -43,6 +43,7 @@ export default async function EditStaffPage({ params }: PageProps<"/staff/[id]">
         name: users.name,
         email: users.email,
         role: users.role,
+        support: users.support,
         active: users.active,
         salary: users.salary,
         startDate: users.startDate,

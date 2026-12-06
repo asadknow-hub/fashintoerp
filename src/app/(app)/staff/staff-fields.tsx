@@ -3,7 +3,7 @@
 import { CalendarDays } from "lucide-react";
 import { useState } from "react";
 import { DUTIES } from "@/lib/duties";
-import { givable, type Role, roleLabel } from "@/lib/roles";
+import { givable, type Role, roleLabel, roleName, SUPPORT, SUPPORT_LABEL } from "@/lib/roles";
 import { type Employment, employmentLabel, payDayLabel } from "@/lib/salary";
 
 export type StaffJob = {
@@ -40,7 +40,7 @@ export function StaffFields({
   mine,
   currency,
 }: {
-  staff?: { name: string; email: string; role: Role; active: boolean } & StaffJob;
+  staff?: { name: string; email: string; role: Role; support?: boolean; active: boolean } & StaffJob;
   self?: boolean;
   // The role of whoever is filling this in: it decides which roles they can give.
   mine: Role;
@@ -49,7 +49,13 @@ export function StaffFields({
   const editing = !!staff;
   const choices = givable(mine);
   const [employment, setEmployment] = useState<Employment>(staff?.employment ?? "active");
-  const [role, setRole] = useState<Role>(staff?.role ?? "staff");
+  // What is chosen under Role: a role, or "Customer Support" (which is
+  // Staff by another name: see roleName).
+  type Choice = Role | typeof SUPPORT;
+  const [role, setRole] = useState<Choice>(
+    staff?.role === "staff" && staff.support ? SUPPORT : (staff?.role ?? "staff"),
+  );
+  const support = role === SUPPORT;
   const rider = role === "rider";
   const logistics = role === "logistics";
   return (
@@ -68,9 +74,13 @@ export function StaffFields({
         <Label required>Role</Label>
         {self || choices.length < 2 ? (
           <>
-            <input type="hidden" name="role" value={self && staff ? staff.role : "staff"} />
             <input
-              value={roleLabel[self && staff ? staff.role : "staff"]}
+              type="hidden"
+              name="role"
+              value={self && staff ? (staff.role === "staff" && staff.support ? SUPPORT : staff.role) : "staff"}
+            />
+            <input
+              value={self && staff ? roleName(staff.role, staff.support) : roleLabel.staff}
               disabled
               className="input bg-stone-100"
             />
@@ -79,14 +89,22 @@ export function StaffFields({
           <select
             name="role"
             value={role}
-            onChange={(event) => setRole(event.target.value as Role)}
+            onChange={(event) => setRole(event.target.value as Choice)}
             className="input"
           >
-            {choices.map((one) => (
+            {choices.flatMap((one) => [
               <option key={one} value={one}>
                 {roleLabel[one]}
-              </option>
-            ))}
+              </option>,
+              // Offered right under Staff, whose access it shares.
+              ...(one === "staff"
+                ? [
+                    <option key={SUPPORT} value={SUPPORT}>
+                      {SUPPORT_LABEL}
+                    </option>,
+                  ]
+                : []),
+            ])}
           </select>
         )}
         <span className={hint} data-role-hint>
@@ -96,6 +114,8 @@ export function StaffFields({
               ? "A private delivery rider: signs in on their phone and sees only the orders given to them, nothing else."
               : logistics
               ? "Gets orders out: sees only the order board, the riders and the delivery status. No products, accounts, customers or reports."
+              : support
+              ? "The same access as Staff, under this name. They can be put on the Timetable."
               : mine === "admin"
               ? "An Owner is a partner: they manage staff and settings."
               : "Only the System Admin can add an Owner."}

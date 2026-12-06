@@ -26,6 +26,17 @@ export const roleLabel = {
   rider: "Rider",
 } as const;
 
+// "Customer Support" is Staff by another name: an account of the role
+// "staff" that is marked `support`. Nothing it may see or do differs from
+// Staff (no check anywhere looks at the mark); it is what they are called,
+// and who can be put on the Timetable. On the staff form it is offered next
+// to the roles, as this choice.
+export const SUPPORT = "support";
+export const SUPPORT_LABEL = "Customer Support";
+// What someone is called: their role, or "Customer Support".
+export const roleName = (role: Role, support?: boolean | null) =>
+  role === "staff" && support ? SUPPORT_LABEL : roleLabel[role];
+
 // Where someone lands after signing in, and where they are sent back to
 // from a page that is not theirs.
 export const homeOf = (role: Role) =>

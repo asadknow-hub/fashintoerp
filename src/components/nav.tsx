@@ -3,6 +3,7 @@
 import {
   ChartColumn,
   ChevronDown,
+  Clock,
   History,
   LayoutGrid,
   type LucideIcon,
@@ -66,6 +67,7 @@ const menu: Entry[] = [
     ],
   },
   { label: "Customers", href: "/customers", icon: Users },
+  { label: "Timetable", href: "/timetable", icon: Clock },
   { label: "Reports", href: "/reports", icon: ChartColumn, manager: true },
   { label: "Staff", href: "/staff", icon: UserCog, manager: true },
   { label: "Activity Log", href: "/activity", icon: History, manager: true },
@@ -115,6 +117,7 @@ function place(pathname: string, params: URLSearchParams): Place {
     return { section: "Accounts", item: "Transactions" };
   }
   if (pathname.startsWith("/customers")) return { section: "Customers" };
+  if (pathname.startsWith("/timetable")) return { section: "Timetable" };
   if (pathname.startsWith("/reports")) return { section: "Reports" };
   if (pathname.startsWith("/activity")) return { section: "Activity Log" };
   if (pathname === "/staff") return { section: "Staff" };

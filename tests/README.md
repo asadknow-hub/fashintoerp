@@ -11,6 +11,8 @@ database. Run them before every change goes live.
   performance. It runs after `e2e.js`, on the data that leaves behind
   (about 90 checks). Run a second time on the same data, two of its checks
   fail; that is expected.
+- `e2e-team.js` — Customer Support (Staff by another name) and the
+  Timetable. It runs last, on the same data.
 - `report-checks.js` — every tab of the Reports page, set against figures
   counted straight from the database. Both suites call it, each on the data
   it has at that point.

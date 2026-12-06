@@ -2,12 +2,13 @@
 
 import { useEffect, useState } from "react";
 import { Menu } from "@/components/menu";
-import { roleLabel, type Role } from "@/lib/roles";
+import { roleName, type Role } from "@/lib/roles";
 
 type Person = {
   id: string;
   name: string;
   role: Role;
+  support?: boolean;
   // Seconds since their screen last checked in; nothing if it never did.
   ago: number | null;
   me: boolean;
@@ -108,7 +109,7 @@ export function Online({ show }: { show: boolean }) {
                   {person.name}
                   {person.me && <span className="font-normal text-stone-500"> (you)</span>}
                 </span>
-                <span className="block text-[11px] text-stone-500">{roleLabel[person.role]}</span>
+                <span className="block text-[11px] text-stone-500">{roleName(person.role, person.support)}</span>
               </span>
               <span className="ml-auto size-2 shrink-0 rounded-full bg-emerald-500" />
             </li>

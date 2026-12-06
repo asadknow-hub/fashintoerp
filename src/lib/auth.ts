@@ -23,11 +23,13 @@ export type CurrentUser = {
   name: string;
   email: string;
   role: OfficeRole;
+  // Staff who are called "Customer Support" (it changes nothing they may do).
+  support: boolean;
 };
 // Someone of the office, or the Logistics Manager.
-export type DeskUser = { id: string; name: string; email: string; role: DeskRole };
+export type DeskUser = { id: string; name: string; email: string; role: DeskRole; support: boolean };
 // A private delivery rider who is signed in.
-export type CurrentRider = { id: string; name: string; email: string; role: "rider" };
+export type CurrentRider = { id: string; name: string; email: string; role: "rider"; support: boolean };
 
 export async function hashPassword(password: string) {
   const salt = randomBytes(16);
@@ -100,6 +102,7 @@ const signedIn = cache(async () => {
         name: users.name,
         email: users.email,
         role: users.role,
+        support: users.support,
       })
       .from(sessions)
       .innerJoin(users, eq(users.id, sessions.userId))

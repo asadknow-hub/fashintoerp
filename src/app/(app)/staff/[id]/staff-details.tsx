@@ -25,7 +25,7 @@ import { confirmBox } from "@/components/ask";
 import { BackButton } from "@/components/back-button";
 import { Modal } from "@/components/modal";
 import { plainNumber } from "@/lib/format";
-import { type Role, roleLabel } from "@/lib/roles";
+import { type Role, roleName } from "@/lib/roles";
 import { dayLabel, methodLabel, type PayMethod } from "@/lib/salary";
 import { deleteSalaryPayment, deleteStaff, paySalary, updateStaff } from "../actions";
 import { StaffFields, type StaffJob } from "../staff-fields";
@@ -77,7 +77,7 @@ export function StaffDetails({
   summary,
   work,
 }: {
-  staff: { id: string; name: string; email: string; role: Role; active: boolean } & StaffJob;
+  staff: { id: string; name: string; email: string; role: Role; support: boolean; active: boolean } & StaffJob;
   self: boolean;
   mine: Role;
   currency: string;
@@ -192,7 +192,7 @@ export function StaffDetails({
                 data-staff-role-badge
                 className="mt-1 inline-block rounded-md bg-brand-100 px-2 py-0.5 text-xs font-semibold text-brand"
               >
-                {roleLabel[staff.role]}
+                {roleName(staff.role, staff.support)}
               </span>
             </div>
           </div>

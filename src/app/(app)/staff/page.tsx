@@ -1,6 +1,7 @@
 import { asc } from "drizzle-orm";
 import { IntentLink as Link } from "@/components/intent-link";
-import { Badge, PageHeader, roleLabel } from "@/components/ui";
+import { Badge, PageHeader } from "@/components/ui";
+import { roleName } from "@/lib/roles";
 import { db } from "@/db";
 import { users } from "@/db/schema";
 import { requireOwner } from "@/lib/auth";
@@ -23,6 +24,7 @@ export default async function StaffPage() {
       name: users.name,
       email: users.email,
       role: users.role,
+      support: users.support,
       active: users.active,
       salary: users.salary,
       employment: users.employment,
@@ -61,6 +63,7 @@ export default async function StaffPage() {
                 key={person.id}
                 {...(mine ? { href: `/staff/${person.id}` } : ({} as { href: string }))}
                 data-staff-role={person.role}
+                data-staff-support={person.support || undefined}
                 data-staff-row={person.name}
                 className="hover:bg-brand-50/60"
               >
@@ -91,7 +94,7 @@ export default async function StaffPage() {
                             : "gray"
                     }
                   >
-                    {roleLabel[person.role]}
+                    {roleName(person.role, person.support)}
                   </Badge>
                 </td>
                 <td data-label="Access" className="td">
