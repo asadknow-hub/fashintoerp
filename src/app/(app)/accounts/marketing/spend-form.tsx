@@ -198,7 +198,7 @@ export function SpendButton({
                   onClick={async () => {
                     if (
                       !(await confirmBox(
-                        `Take ${line.product} off the marketing spend list? Its amount and history are deleted, and no longer count in the P&L.`,
+                        `Take ${line.product} off the marketing spend list? Its amount and history are deleted, and no longer count in the reports.`,
                         { title: "Delete marketing spend", yes: "Delete", danger: true },
                       ))
                     ) {

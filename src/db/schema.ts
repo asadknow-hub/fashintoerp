@@ -521,6 +521,8 @@ export const riderHandovers = pgTable(
     createdByName: text("created_by_name").notNull(),
     confirmedAt: timestamp("confirmed_at", { withTimezone: true }),
     confirmedByName: text("confirmed_by_name"),
+    // The payout this cash was counted in (see payouts). Empty: not yet.
+    payoutId: uuid("payout_id").references((): AnyPgColumn => payouts.id, { onDelete: "set null" }),
     createdAt: createdAt(),
   },
   (t) => [
@@ -614,7 +616,7 @@ export const transactions = pgTable(
 // What has been spent on advertising a product, so far. It is one running
 // figure per product: "until today we have spent 1,000", corrected upwards
 // as the spending goes on. Every change of the figure is kept in the log
-// below, with its day, so the P&L can count each rise on the day it was
+// below, with its day, so a report can count each rise on the day it was
 // entered, and so the cost of winning one order (the CPA) can be shown.
 export const marketingSpend = pgTable(
   "marketing_spend",
@@ -664,7 +666,7 @@ export const marketingSpendLog = pgTable(
 //     as advances, so the money that actually left on its day is
 //     amount - deducted.
 //
-// Each one shows in the accounts book and the P&L by itself. The name is
+// Each one shows in the accounts book by itself. The name is
 // kept as well, so the line still says who if that account is deleted.
 export const salaryPayments = pgTable(
   "salary_payments",
@@ -801,6 +803,8 @@ export const deliveryReceipts = pgTable(
     proofUrl: text("proof_url"),
     // How much actually came in, to set against the statement's total.
     receivedAmount: money("received_amount"),
+    // The payout this money was counted in (see payouts). Empty: not yet.
+    payoutId: uuid("payout_id").references((): AnyPgColumn => payouts.id, { onDelete: "set null" }),
   },
   (t) => [
     // The same statement can't be saved twice.
@@ -854,6 +858,88 @@ export const deliveryReceiptLines = pgTable(
     index("delivery_receipt_lines_receipt_idx").on(t.receiptId, t.sr),
     index("delivery_receipt_lines_tracking_idx").on(sql`upper(${t.tracking})`),
     index("delivery_receipt_lines_order_idx").on(t.orderId),
+  ],
+).enableRLS();
+
+// Payouts: the books are closed each time money has come in.
+//
+//   money received   the statements whose money arrived, and the cash the
+//                    riders handed over (each one points at its payout)
+//   − refunds        sent back to customers by bank transfer
+//   − marketing      the total spent so far is typed in; what counts is how
+//                    much it rose since the payout before
+//   − stock used     what the pieces of the delivered orders that this
+//                    money was for cost, less pieces that came back
+//   = profit
+//
+// Every figure is kept as it was on the day the payout was closed, so a
+// closed payout never changes. Only the newest one can be undone.
+export const payouts = pgTable(
+  "payouts",
+  {
+    id: id(),
+    // Payout 1, 2, 3… in the order they were closed.
+    number: integer("number").notNull(),
+    companyMoney: money("company_money").notNull(),
+    riderMoney: money("rider_money").notNull(),
+    refunds: money("refunds").notNull().default("0"),
+    // The total typed in, and the total of the payout before it.
+    marketingTotal: money("marketing_total").notNull(),
+    marketingBefore: money("marketing_before").notNull(),
+    stockUsed: money("stock_used").notNull(),
+    stockBack: money("stock_back").notNull().default("0"),
+    profit: money("profit").notNull(),
+    // How many orders and pieces the stock used is for, and how many of
+    // those pieces had no cost price (they count as nothing).
+    orders: integer("orders").notNull().default(0),
+    pieces: integer("pieces").notNull().default(0),
+    unknownPieces: integer("unknown_pieces").notNull().default(0),
+    note: text("note"),
+    closedBy: uuid("closed_by").references(() => users.id, { onDelete: "set null" }),
+    closedByName: text("closed_by_name").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("payouts_number_idx").on(t.number),
+    check("payouts_marketing_rises", sql`${t.marketingTotal} >= ${t.marketingBefore} AND ${t.marketingBefore} >= 0`),
+  ],
+).enableRLS();
+
+// What a payout counted, order by order:
+//   used   – a delivered order whose money came in: what its pieces cost
+//            (`amount`), less the pieces that were back in stock already
+//   back   – pieces of an order counted in an earlier payout came back into
+//            stock since: their cost comes off the stock used
+//   refund – money sent back to the customer of a returned order
+// `backSeen` is the cost of that order's pieces back in stock that this line
+// took into account, so the next payout only counts what came back after.
+// The order's name and where the money came from are kept in words, so the
+// line still reads if the order is deleted.
+export const payoutLines = pgTable(
+  "payout_lines",
+  {
+    id: id(),
+    payoutId: uuid("payout_id")
+      .notNull()
+      .references(() => payouts.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: ["used", "back", "refund"] }).notNull(),
+    orderId: uuid("order_id").references(() => orders.id, { onDelete: "set null" }),
+    orderName: text("order_name").notNull(),
+    customer: text("customer"),
+    via: text("via"),
+    pieces: integer("pieces").notNull().default(0),
+    unknownPieces: integer("unknown_pieces").notNull().default(0),
+    amount: money("amount").notNull(),
+    backSeen: money("back_seen").notNull().default("0"),
+  },
+  (t) => [
+    index("payout_lines_payout_idx").on(t.payoutId, t.kind),
+    index("payout_lines_order_idx").on(t.orderId),
+    // An order's stock is counted once, and its refund once.
+    uniqueIndex("payout_lines_once_idx")
+      .on(t.orderId, t.kind)
+      .where(sql`${t.kind} IN ('used', 'refund') AND ${t.orderId} IS NOT NULL`),
+    check("payout_lines_kind_known", sql`${t.kind} IN ('used', 'back', 'refund')`),
   ],
 ).enableRLS();
 

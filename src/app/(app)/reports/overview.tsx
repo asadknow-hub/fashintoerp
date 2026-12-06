@@ -345,8 +345,8 @@ export async function Overview({
           subtitle={range.label}
           icon={<Scale />}
           aside={
-            <Link href="/accounts/pnl" className="text-xs font-semibold text-brand hover:underline">
-              Full profit &amp; loss
+            <Link href="/accounts/payouts" className="text-xs font-semibold text-brand hover:underline">
+              Payouts
             </Link>
           }
         >

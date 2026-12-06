@@ -17,6 +17,7 @@ import { inFolder, isOurUrl, removeFile } from "@/lib/media";
 import { paidOnFirstOrderIs, undoExchange } from "@/lib/held-pieces";
 import { requireUser } from "@/lib/auth";
 import { formatMoney, isUuid } from "@/lib/format";
+import { lockedByPayout } from "@/lib/payouts";
 import { type JudgedLine, judgeLines, nameOf, orderFor, ordersByRef } from "@/lib/receipts";
 import { getPrefs } from "@/lib/settings";
 
@@ -576,9 +577,22 @@ export async function setReceiptPaid(
   }
 
   const [before] = await db
-    .select({ proofUrl: deliveryReceipts.proofUrl })
+    .select({
+      proofUrl: deliveryReceipts.proofUrl,
+      payoutId: deliveryReceipts.payoutId,
+      total: deliveryReceipts.statedTotal,
+      got: deliveryReceipts.receivedAmount,
+    })
     .from(deliveryReceipts)
     .where(eq(deliveryReceipts.id, receiptId));
+  // Money a closed payout has counted stays as it was counted.
+  if (before?.payoutId) {
+    const now = amount === null ? Number(before.total) : amount;
+    if (paid !== true || Math.abs(now - Number(before.got ?? before.total)) >= 0.005) {
+      const locked = await lockedByPayout(before.payoutId, "This statement's money");
+      if (locked) return { error: locked };
+    }
+  }
   const [receipt] = await db
     .update(deliveryReceipts)
     .set(
@@ -629,6 +643,12 @@ export async function deleteReceipt(receiptId: string): Promise<ActionState> {
   const user = await requireUser();
   if (user.role === "staff") return NOT_FOR_STAFF;
   if (!isUuid(String(receiptId))) return { error: "That statement no longer exists." };
+  const [held] = await db
+    .select({ payoutId: deliveryReceipts.payoutId })
+    .from(deliveryReceipts)
+    .where(eq(deliveryReceipts.id, receiptId));
+  const locked = await lockedByPayout(held?.payoutId ?? null, "This statement's money");
+  if (locked) return { error: locked };
   const [gone] = await db
     .delete(deliveryReceipts)
     .where(eq(deliveryReceipts.id, receiptId))

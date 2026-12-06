@@ -1589,16 +1589,16 @@ const waMessage = (id, text) => ({
     check("salary: the totals count the money once (500 early, 3,000 on pay day)", (await totalsNow()) === "Total Salary Paid AED 3,500 Outstanding Advances AED 0" && afterTiles.includes("Last Paid AED 3,500 on ") && afterTiles.endsWith("Total Paid This Year AED 3,500") && !afterTiles.includes(`Next Pay Date ${dueText}`), afterTiles + " // " + (await totalsNow()));
     await page.screenshot({ path: SHOTS + "/10-staff-edit.png", fullPage: true });
 
-    // in the accounts book and the P&L
+    // in the accounts book, and not in Payouts
     const books2 = await browser.newPage({ viewport: { width: 1280, height: 850 } });
     await books2.context().addCookies(await page.context().cookies());
     await books2.goto(BASE + "/accounts?kind=salary");
     await books2.locator("[data-transactions]:visible").waitFor();
     const salaryLines = (await books2.locator("[data-transactions]:visible tbody tr").evaluateAll((rows) => rows.map((row) => row.innerText.replace(/\s+/g, " ").trim()))).join(" || ");
     check("salary: Accounts lists the advance and what was paid on pay day, by who paid", salaryLines.includes("− AED 3,000.00 Salary: Temp Renamed · PAY-1002 (advance deducted) Test Owner") && salaryLines.includes("− AED 500.00 Salary advance: Temp Renamed · ADV-1001 Test Owner") && (await flatText(books2.locator("[data-account-totals]"))).includes("Money out − AED 3,500.00"), salaryLines);
-    await books2.goto(BASE + "/accounts/pnl?period=all");
-    await books2.locator("[data-pnl]:visible").waitFor();
-    check("salary: the P&L counts salaries and advances as an expense", (await flatText(books2.locator('[data-pnl]:visible [data-line="out:salaries"]'))) === "Salaries and advances × 2 − AED 3,500.00");
+    await books2.goto(BASE + "/accounts/payouts");
+    await books2.locator("[data-payout-open]:visible").waitFor();
+    check("salary: Payouts leaves salaries out, and says so", (await flatText(books2.locator("[data-payout-notes]:visible"))).includes("Salaries and other expenses are not part of it.") && !(await flatText(books2.locator("[data-payout-open]:visible"))).includes("Salar"));
     await books2.close();
     check("salary: paying is in the activity log", sqlNow("select string_agg(summary, ' / ' order by at) from audit_log where action like 'salary.%'").includes("Gave Temp Renamed an advance of AED 500.00 (ADV-1001, cash, ") && sqlNow("select summary from audit_log where action = 'salary.paid'").includes("Paid Temp Renamed a salary of AED 3,500.00 (PAY-1002, bank transfer, ") && sqlNow("select summary from audit_log where action = 'salary.paid'").endsWith("AED 500.00 of advances deducted"));
 
@@ -1827,14 +1827,11 @@ const waMessage = (id, text) => ({
     check("marketing: a product already on the list is not offered again", !(await spendBox.locator("[name=productId] option").allInnerTexts()).includes("Linen Shirt"));
     await page.keyboard.press("Escape");
     await spendBox.waitFor({ state: "detached" });
-    // in the accounts book and the P&L
+    // in the accounts book
     await page.goto(BASE + "/accounts?kind=marketing");
     await page.locator("[data-transactions]:visible").waitFor();
     const adLines = (await page.locator("[data-transactions]:visible tbody tr").evaluateAll((rows) => rows.map((line) => line.innerText.replace(/\s+/g, " ").trim()))).join(" || ");
     check("marketing: each rise is a line in Accounts on its day", adLines.includes("− AED 200.00 Marketing spend: Linen Shirt (1000.00 → 1200.00) Test Owner") && adLines.includes("− AED 1,000.00 Marketing spend: Linen Shirt (0.00 → 1000.00) Test Owner"), adLines);
-    await page.goto(BASE + "/accounts/pnl?period=all");
-    await page.locator("[data-pnl]:visible").waitFor();
-    check("marketing: the P&L counts it as an expense", (await flatText(page.locator('[data-pnl]:visible [data-line="out:marketing"]'))) === "Marketing spend − AED 1,200.00");
     // profit per delivered order: paid − delivery − stock cost − marketing
     await page.goto(BASE + "/accounts/marketing");
     await row.waitFor();
@@ -1891,21 +1888,14 @@ const waMessage = (id, text) => ({
     await page.goto(wasAt);
   }
 
-  // P&L: orders, cost of goods, then the accounts book
-  await page.click('[data-sidebar] nav a:text-is("P&L")');
-  await page.waitForURL(BASE + "/accounts/pnl");
-  const pnl = page.locator("[data-pnl]:visible");
-  await pnl.waitFor();
-  const amountOf = async (key) => { const raw = await text1(pnl.locator(`[data-line="${key}"] dd`)); return (raw.startsWith("−") ? -1 : 1) * Number(raw.replace(/[^0-9.]/g, "")); };
-  const figures = { sales: await amountOf("sales"), charges: await amountOf("charges"), refunds: await amountOf("refunds"), income: await amountOf("income"), goods: await amountOf("goods"), gross: await amountOf("gross"), otherIn: await amountOf("other-in"), expenses: await amountOf("expenses"), net: await amountOf("net") };
-  const near = (a, b) => Math.abs(a - b) < 0.005;
-  check("P&L: income is money in less charges and refunds, and gross profit is income less cost of goods", near(figures.income, figures.sales + figures.charges + figures.refunds) && near(figures.gross, figures.income + figures.goods), JSON.stringify(figures));
-  check("P&L: expenses and other money in come from the accounts book, down to net profit", figures.expenses === -300 && figures.otherIn === 100 && near(figures.net, figures.gross + 100 - 300) && (await text1(pnl)).includes("Packaging") && (await text1(pnl)).includes("Sold old shelves"), JSON.stringify(figures));
-  check("P&L: stock bought is shown apart, not as an expense", (await text1(page.locator("[data-pnl-notes]:visible"))).includes("Stock bought in this period: AED 131,700.00 for 84 pieces"));
-  await page.locator('a[href="/accounts/pnl?period=all"]:visible').click();
-  await page.waitForURL(BASE + "/accounts/pnl?period=all");
-  await pnl.waitFor();
-  check("P&L: the period can be changed", (await amountOf("expenses")) === -300);
+  // Payouts took the place of the P&L (its own tests are in e2e-payouts.js)
+  await page.click('[data-sidebar] nav a:text-is("Payouts")');
+  await page.waitForURL(BASE + "/accounts/payouts");
+  await page.locator("[data-payout-open]:visible").waitFor();
+  check("Payouts: it opens from the menu, with the open payout and the list of closed ones", (await text1(page.locator("[data-payout-open]:visible h2"))).startsWith("Payout 1") && (await page.locator("[data-payouts-past]:visible").count()) === 1 && (await page.locator('[data-sidebar] nav a:text-is("P&L")').count()) === 0);
+  await page.goto(BASE + "/accounts/pnl?period=all");
+  await page.waitForURL(BASE + "/accounts/payouts");
+  check("Payouts: the old P&L address lands there", true);
   // delete one again
   await page.click('[data-sidebar] nav a:text-is("Transactions")');
   await page.waitForURL(BASE + "/accounts");
@@ -1946,7 +1936,7 @@ const waMessage = (id, text) => ({
     ["Add Product", "/inventory/new", "Add product", "Add Product", "Products / Add Product"],
     ["Low Stock", "/inventory?view=low", "Inventory", "Low Stock", "Products / Low Stock"],
     ["Accounts", "/accounts", "Accounts", "Transactions", "Accounts / Transactions"],
-    ["P&L", "/accounts/pnl", "P&L", "P&L", "Accounts / P&L"],
+    ["Payouts", "/accounts/payouts", "Payouts", "Payouts", "Accounts / Payouts"],
     ["Delivery Receipts", "/accounts/receipts", "Delivery Receipts", "Delivery Receipts", "Accounts / Delivery Receipts"],
     ["Transactions", "/accounts", "Accounts", "Transactions", "Accounts / Transactions"],
     ["Reports", "/reports", "Reports", "Reports", "Reports"],
@@ -2280,12 +2270,12 @@ const waMessage = (id, text) => ({
   await page.waitForSelector("text=Hello, Staff");
   check("staff role: Staff page is blocked", page.url() === BASE + "/");
   const staffMenu = (await page.locator("[data-sidebar] nav").innerText()).replace(/\s+/g, " ");
-  check("staff role: no Reports, Accounts, Add Product, Staff or Activity Log in the menu", !/Reports|Accounts|P&L|Add Product|Activity Log/.test(staffMenu) && staffMenu.includes("Orders") && staffMenu.includes("Products") && staffMenu.includes("Customers"), staffMenu);
-  for (const closed of ["/reports", "/reports?tab=products", "/reports?tab=people&period=all", "/accounts", "/accounts/pnl", "/accounts/marketing", "/purchases", "/inventory/new"]) {
+  check("staff role: no Reports, Accounts, Add Product, Staff or Activity Log in the menu", !/Reports|Accounts|Payouts|P&L|Add Product|Activity Log/.test(staffMenu) && staffMenu.includes("Orders") && staffMenu.includes("Products") && staffMenu.includes("Customers"), staffMenu);
+  for (const closed of ["/reports", "/reports?tab=products", "/reports?tab=people&period=all", "/accounts", "/accounts/payouts", "/accounts/pnl", "/accounts/marketing", "/purchases", "/inventory/new"]) {
     await page.goto(BASE + closed);
     await page.waitForURL(BASE + "/");
   }
-  check("staff role: Reports, Accounts, P&L and Add Product are closed", true);
+  check("staff role: Reports, Accounts, Payouts and Add Product are closed", true);
   await page.waitForSelector("text=Hello, Staff");
   const staffHome = (await page.locator("main:visible").innerText()).replace(/\s+/g, " ");
   check("staff role: the dashboard counts orders but shows no sales money", staffHome.includes("Orders, last 7 days") && !staffHome.includes("Sales, last 7 days"));

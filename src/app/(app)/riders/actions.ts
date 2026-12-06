@@ -8,6 +8,7 @@ import { audit } from "@/lib/audit";
 import { requireDesk } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
 import { formatMoney, isUuid, plainNumber, text } from "@/lib/format";
+import { lockedByPayout } from "@/lib/payouts";
 import { riderCash } from "@/lib/riders";
 import { manages } from "@/lib/roles";
 import { getPrefs } from "@/lib/settings";
@@ -67,6 +68,9 @@ export async function rejectHandover(handoverId: string): Promise<ActionState> {
   if (one.confirmedAt && !manages(user.role)) {
     return { error: "It was already confirmed. Only an Owner or the System Admin can take it out again." };
   }
+  // Cash a closed payout has counted stays as it was counted.
+  const locked = one.confirmedAt ? await lockedByPayout(one.payoutId, "This cash") : null;
+  if (locked) return { error: locked };
   const [gone] = await db
     .delete(riderHandovers)
     .where(eq(riderHandovers.id, handoverId))

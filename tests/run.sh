@@ -22,3 +22,4 @@ mkdir -p tests/shots
 timeout 575 node tests/e2e.js 2>&1 | grep -v "^PASS" | cut -c1-1200 | tail -25
 timeout 520 node tests/e2e-items.js 2>&1 | grep -v "^PASS" | cut -c1-1200 | tail -15
 timeout 240 node tests/e2e-team.js 2>&1 | grep -v "^PASS" | cut -c1-1200 | tail -15
+timeout 200 node tests/e2e-payouts.js 2>&1 | grep -v "^PASS" | cut -c1-1200 | tail -15

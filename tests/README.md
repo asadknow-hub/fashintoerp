@@ -12,7 +12,10 @@ database. Run them before every change goes live.
   (about 90 checks). Run a second time on the same data, two of its checks
   fail; that is expected.
 - `e2e-team.js` — Customer Support (Staff by another name) and the
-  Timetable. It runs last, on the same data.
+  Timetable. It runs after those, on the same data.
+- `e2e-payouts.js` — Payouts (Accounts): closing a payout, the marketing
+  total, stock used, refunds, undo and the locks. It runs last, brings its
+  own made-up orders, statements and rider cash, and takes them out again.
 - `report-checks.js` — every tab of the Reports page, set against figures
   counted straight from the database. Both suites call it, each on the data
   it has at that point.
