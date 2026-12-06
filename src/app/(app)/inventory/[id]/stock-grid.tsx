@@ -1,7 +1,7 @@
 "use client";
 
 import { askText, confirmBox } from "@/components/ask";
-import { Layers, Pencil, Shirt } from "lucide-react";
+import { Layers, Pencil, Shirt, Warehouse } from "lucide-react";
 import {
   startTransition,
   useActionState,
@@ -218,10 +218,19 @@ export function StockGrid({
     return v.stock - n;
   };
 
+  // The other way to read the table: what is still in the building. Only
+  // orders that went out (dispatched or delivered) are taken off; the pieces
+  // of orders not sent out yet (new, airway bill printed, waiting for the
+  // rider to pick up) are still counted. It changes nothing: it is a view.
+  const [shelf, setShelf] = useState(false);
+  const onShelf = shelf && !mode;
+  const shown = (v: GridVariant) => (onShelf ? v.stock + v.held : after(v));
+  const heldAll = variants.reduce((total, v) => total + v.held, 0);
+
   const find = (color: string | null, size: string | null) =>
     variants.find((v) => v.color === color && v.size === size);
   const sum = (list: GridVariant[]) =>
-    list.reduce((total, v) => total + after(v), 0);
+    list.reduce((total, v) => total + shown(v), 0);
   const before = variants.reduce((total, v) => total + v.stock, 0);
   const total = sum(variants);
 
@@ -317,6 +326,27 @@ export function StockGrid({
             </span>
           ) : (
             <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                data-shelf-view
+                aria-pressed={shelf}
+                aria-label="Count only orders dispatched or delivered"
+                title={
+                  shelf
+                    ? "Showing what is still in the building. Click to go back to stock."
+                    : "Show what is still in the building: only orders dispatched or delivered are taken off"
+                }
+                onClick={() => setShelf((on) => !on)}
+                className={
+                  "flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold " +
+                  (shelf
+                    ? "bg-brand text-white"
+                    : "text-stone-600 hover:bg-stone-100 hover:text-brand")
+                }
+              >
+                <Warehouse className="size-4" />
+                {shelf && "In the building"}
+              </button>
               {(Object.keys(modes) as Mode[])
                 .filter((key) => canEdit || key === "count")
                 .map((key) => (
@@ -338,6 +368,22 @@ export function StockGrid({
           )
         }
       >
+        {onShelf && (
+          <p data-shelf-note className="mx-4 mb-2 rounded-md bg-brand-50 px-3 py-1.5 text-xs text-stone-700">
+            <b>In the building.</b> Only orders that are Dispatched or Delivered are taken off here.
+            Orders that are New, have the airway bill printed, or are waiting for the rider to pick
+            up are still counted
+            {heldAll > 0 ? (
+              <>
+                : <b data-shelf-held>{heldAll}</b> {heldAll === 1 ? "piece" : "pieces"} of this
+                product.
+              </>
+            ) : (
+              ": none of this product right now."
+            )}{" "}
+            Click the icon again to go back to stock.
+          </p>
+        )}
         <div className="overflow-x-auto px-4 pb-4">
           <table className="w-full border-collapse text-sm tabular-nums">
             <thead>
@@ -388,17 +434,23 @@ export function StockGrid({
                       );
                     }
                     if (!mode) {
+                      const here = shown(v);
                       const tone =
-                        v.stock <= 0
+                        here <= 0
                           ? "bg-rose-50 font-semibold text-rose-700"
-                          : v.stock <= v.lowStockAt
+                          : here <= v.lowStockAt
                             ? "bg-amber-50 font-semibold text-amber-800"
                             : "";
                       return (
                         <td
                           key={v.id}
+                          data-cell={`${v.color ?? ""} ${v.size ?? ""}`.trim()}
                           title={
-                            v.stock < 0
+                            onShelf
+                              ? v.held > 0
+                                ? `Stock ${v.stock}, and ${v.held} on orders not sent out yet`
+                                : `Stock ${v.stock}; none on orders not sent out yet`
+                              : v.stock < 0
                               ? `Out of stock: ${-v.stock} more ${-v.stock === 1 ? "was" : "were"} sold on orders than there ${-v.stock === 1 ? "was" : "were"}`
                               : v.stock <= 0
                               ? "Out of stock"
@@ -408,7 +460,7 @@ export function StockGrid({
                           }
                           className={"px-2 py-1.5 text-center " + tone}
                         >
-                          {v.stock}
+                          {here}
                         </td>
                       );
                     }

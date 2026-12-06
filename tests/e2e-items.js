@@ -1834,6 +1834,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await lm.click("button[type=submit]");
     await lm.waitForURL(BASE + "/orders?view=board");
     await lm.locator("[data-board]:visible [data-card]").first().waitFor();
+    await lm.locator("[data-sidebar] nav a").first().waitFor();
     const menuLines = (await lm.locator("[data-sidebar] nav a").allInnerTexts()).map((x) => x.trim()).join("|");
     check("logistics: signing in opens the order board; the menu has the board, the delivery status and the riders, and nothing else", menuLines === "Orders|Order Board|Delivery Status|Riders" && !(await lm.locator("[data-search-box]").isVisible()) && (await flat(lm.locator("[data-role]"))) === "Logistics Manager", menuLines);
     const went = [];
@@ -1981,6 +1982,26 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await form.waitFor({ state: "detached" });
     await boss.locator('main:visible [data-purchase]:has-text("Batch 03")').waitFor();
     check("batch: the color added again as a batch of its own covers the pending pieces first", crossNow && stock() === "Black M 10, Black S 8, Navy M 9, Navy S 7" && (await boss.locator("main:visible [data-pending-allocation]").count()) === 0 && (await lots.count()) === 2, stock());
+
+    // The Variants table can be switched to what is still in the building:
+    // only orders dispatched or delivered are taken off.
+    sell("FO983", "new", blackS, 2);
+    sql("update orders set portal_at = now(), awb_exported_at = now() where tracking_number = 'FO983'");
+    await boss.goto(BASE + "/inventory/" + tee);
+    const grid = boss.locator("main:visible #variants");
+    const cell = (name) => flat(grid.locator(`[data-cell="${name}"]`));
+    const sees = async () => [await cell("Black S"), await cell("Black M"), await cell("Navy S"), await cell("Navy M"), await flat(grid.locator("[data-grand-total]"))].join(" ");
+    await grid.locator("[data-shelf-view]").waitFor();
+    const asStock = await sees();
+    const offFirst = (await grid.locator("[data-shelf-view]").getAttribute("aria-pressed")) === "false" && (await grid.locator("[data-shelf-note]").count()) === 0;
+    await grid.locator("[data-shelf-view]").click();
+    await grid.locator("[data-shelf-note]").waitFor();
+    const inBuilding = await sees();
+    const said = await flat(grid.locator("[data-shelf-note]"));
+    check("variants: the icon switches the table to what is still in the building (only dispatched and delivered orders taken off)", offFirst && asStock === "6 10 7 9 32" && inBuilding === "8 10 7 10 35" && said.includes("Only orders that are Dispatched or Delivered are taken off here.") && said.includes("3 pieces of this product") && (await grid.locator("[data-shelf-view]").getAttribute("aria-pressed")) === "true" && stock() === "Black M 10, Black S 6, Navy M 9, Navy S 7", asStock + " | " + inBuilding + " | " + said);
+    await grid.locator("[data-shelf-view]").click();
+    await grid.locator("[data-shelf-note]").waitFor({ state: "detached" });
+    check("variants: the icon again goes back to stock", (await sees()) === "6 10 7 9 32", await sees());
   }
 
   /* ---------- Create AWB: our own airway bills ---------- */
