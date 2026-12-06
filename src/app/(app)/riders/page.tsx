@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { Banknote, Bike, ListChecks } from "lucide-react";
 import { Fresh } from "@/components/fresh";
+import { Live } from "@/components/live";
 import { IntentLink as Link } from "@/components/intent-link";
 import { Badge, Block, Empty, PageHeader } from "@/components/ui";
 import { db } from "@/db";
@@ -8,6 +9,7 @@ import { customers, orders, riderHandovers } from "@/db/schema";
 import { requireDesk } from "@/lib/auth";
 import { formatDateTime, formatMoney, orderName } from "@/lib/format";
 import { builtAt, heldPage } from "@/lib/page-life";
+import { ridersPulse } from "@/lib/pulse";
 import { riderCashSql } from "@/lib/riders";
 import { manages } from "@/lib/roles";
 import { getPrefs } from "@/lib/settings";
@@ -32,7 +34,8 @@ export default async function RidersPage() {
   heldPage();
   const [user, { currency, timezone }] = await Promise.all([requireDesk(), getPrefs()]);
   const manager = manages(user.role);
-  const [riders, withRiders, handovers] = await Promise.all([
+  const [stamp, riders, withRiders, handovers] = await Promise.all([
+    ridersPulse(),
     db.execute<{
       id: string;
       name: string;
@@ -95,6 +98,8 @@ export default async function RidersPage() {
   return (
     <>
       <Fresh at={builtAt()} />
+      {/* What riders do on their phones shows here by itself within seconds. */}
+      <Live of="riders" stamp={stamp} every={6000} />
       <PageHeader
         title="Riders"
         subtitle="Your own delivery riders: the orders they have and the cash they hold."

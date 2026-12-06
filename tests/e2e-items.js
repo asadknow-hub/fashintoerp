@@ -1544,6 +1544,28 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await save();
     check("riders: the delivery portal way works as before", order(d, "status || '|' || (delivery_company_id is not null) || '|' || coalesce(rider_id::text, 'no rider')") === "confirmed|true|no rider", order(d, "status"));
 
+    // The board can be narrowed to one delivery company or one rider.
+    {
+      const pick = staff.locator("main:visible [data-board-filter] select");
+      const onBoard = async () => (await staff.locator("[data-board]:visible [data-card]").evaluateAll((cards) => cards.map((one) => one.getAttribute("data-card")))).join(" ");
+      const has = (shown, id) => shown.split(" ").includes(order(id, "number"));
+      const choices = (await pick.locator("option").allInnerTexts()).join("|");
+      await pick.selectOption("r:" + bilal);
+      await staff.waitForURL(/with=r/);
+      await staff.locator(`[data-board]:visible [data-card="${order(d, "number")}"]`).waitFor({ state: "detached" });
+      const ofBilal = await onBoard();
+      await pick.selectOption("riders");
+      await staff.locator(`[data-board]:visible [data-card="${order(c, "number")}"]`).waitFor();
+      const ofRiders = await onBoard();
+      await pick.selectOption("c:" + order(d, "delivery_company_id"));
+      await staff.locator(`[data-board]:visible [data-card="${order(d, "number")}"]`).waitFor();
+      const ofCompany = await onBoard();
+      await pick.selectOption("");
+      await staff.locator(`[data-board]:visible [data-card="${order(a, "number")}"]`).waitFor();
+      const all = await onBoard();
+      check("board: it can be narrowed to one rider, all riders, or one delivery company", choices.includes("All companies and riders") && choices.includes("All riders") && choices.includes("Bilal Rider") && has(ofBilal, a) && has(ofBilal, b) && !has(ofBilal, c) && !has(ofBilal, d) && has(ofRiders, a) && has(ofRiders, c) && !has(ofRiders, d) && has(ofCompany, d) && !has(ofCompany, a) && !has(ofCompany, c) && has(all, a) && has(all, d) && !staff.url().includes("with="), [choices, ofBilal, ofRiders, ofCompany].join(" / "));
+    }
+
     // The rider signs in on a phone.
     const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
     const rider = await phone.newPage();
@@ -1556,6 +1578,8 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await rider.waitForURL(BASE + "/rider");
     await rider.locator("[data-rider-screen]").waitFor();
     const card = (id) => rider.locator(`[data-rider-order="${ref(id)}"]`);
+    // A tap shows at once; this waits until it is saved as well.
+    const settled = (id, state) => rider.locator(`[data-rider-order="${ref(id)}"][data-state="${state}"]:not([data-saving])`).waitFor();
     const screen = await flat(rider.locator("[data-rider-screen]"));
     check("riders: a rider signs in to their own screen and sees only the orders given to them", screen.includes("Bilal Rider") && (await card(a).count()) === 1 && (await card(b).count()) === 1 && (await card(c).count()) === 0 && (await card(d).count()) === 0 && !screen.includes("Rider Customer C") && !screen.includes("Rider Customer D"), screen.slice(0, 200));
     const went = [];
@@ -1579,23 +1603,24 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     check("riders: WhatsApp opens the customer's chat with the rider's message written: who they are, the order, its items and the cash to pay", chat.origin + chat.pathname === "https://wa.me/971501110001" && hello.startsWith(`Hi Rider Customer A, I am Bilal Rider from `) && hello.includes(` Logistics with your order ${ref(a)}:\n• 1 × `) && hello.includes(`Cash to pay on delivery: ${aed(due)}`) && hello.includes("Please share your location"), chat.pathname + " " + hello);
     check("riders: an order to pick up can only be picked up", (await card(a).getAttribute("data-state")) === "waiting" && (await card(a).locator("[data-rider-deliver]").count()) === 0);
     await card(a).locator("[data-rider-pick]").click();
-    await card(a).locator("[data-rider-deliver]").waitFor();
+    await settled(a, "out");
     check("riders: 'Picked up' marks the order dispatched", order(a, "status || '|' || (dispatched_at is not null)") === "shipped|true");
     await card(a).locator("[data-rider-deliver]").click();
     const typed = await card(a).locator('input[aria-label="Cash you collected"]').inputValue();
     await card(a).locator("[data-rider-delivered-form] button[type=submit]").click();
-    await rider.locator(`[data-rider-order="${ref(a)}"][data-state="delivered"]`).waitFor();
+    await settled(a, "delivered");
     check("riders: 'Delivered' records the cash collected and what the delivery costs", Number(typed) === due && order(a, "status || '|' || rider_cash || '|' || delivery_charge") === `delivered|${due.toFixed(2)}|10.00`, typed + " " + order(a, "status || '|' || rider_cash || '|' || delivery_charge"));
     check("riders: the cash is with the rider", (await flat(rider.locator("[data-rider-holds]"))) === aed(due), await flat(rider.locator("[data-rider-holds]")));
 
     // Not delivered: the office is told.
     await card(b).locator("[data-rider-pick]").click();
+    await settled(b, "out");
     await card(b).locator("[data-rider-fail]").click();
     await card(b).locator("[data-rider-failed-form]").waitFor();
     const needsReason = await card(b).locator("[data-rider-failed-form] button[type=submit]").isDisabled();
     await card(b).locator('input[aria-label="Why it could not be delivered"]').fill("Customer not answering");
     await card(b).locator("[data-rider-failed-form] button[type=submit]").click();
-    await card(b).locator("[data-rider-said]").waitFor();
+    await rider.locator(`[data-rider-order="${ref(b)}"]:not([data-saving]) [data-rider-said]`).waitFor();
     check("riders: 'Not delivered' keeps the order with the rider and records why", needsReason && order(b, "status || '|' || (rider_failed_at is not null) || '|' || rider_note") === "shipped|true|Customer not answering", order(b, "status || '|' || rider_note"));
     await staff.goto(BASE + "/riders");
     await staff.locator("main:visible [data-riders]").waitFor();
@@ -1613,7 +1638,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await card(b).locator("[data-rider-deliver]").click();
     await card(b).locator('input[aria-label="Cash you collected"]').fill("50");
     await card(b).locator("[data-rider-delivered-form] button[type=submit]").click();
-    await rider.locator(`[data-rider-order="${ref(b)}"][data-state="delivered"]`).waitFor();
+    await settled(b, "delivered");
     const held = due + 50;
     check("riders: the rider can type another amount; the report of a failed try is cleared", order(b, "status || '|' || rider_cash || '|' || (rider_failed_at is null)") === "delivered|50.00|true" && (await flat(rider.locator("[data-rider-holds]"))) === aed(held), order(b, "status || '|' || rider_cash"));
 
@@ -1707,6 +1732,25 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await dialog(staff).locator('select[aria-label="Rider"]').selectOption(bilal);
     await save();
     check("riders: an order can be moved to another rider", still.includes("Imran Rider") && order(c, "rider_name || '|' || status") === "Bilal Rider|confirmed", still + " " + order(c, "rider_name"));
+    // Nobody refreshes anything: what one does shows on the others' screens by itself.
+    await card(c).waitFor({ timeout: 20000 });
+    check("live: an order given to a rider shows on their phone by itself", (await card(c).getAttribute("data-state")) === "waiting");
+    sql(`update orders set status = 'shipped', dispatched_at = now() where id = '${c}'`);
+    await staff.locator(`[data-board]:visible [data-column="dispatched"] [data-card="${order(c, "number")}"]`).waitFor({ timeout: 25000 });
+    await rider.locator(`[data-rider-order="${ref(c)}"][data-state="out"]`).waitFor({ timeout: 20000 });
+    sql(`update orders set status = 'confirmed', dispatched_at = null where id = '${c}'`);
+    await staff.locator(`[data-board]:visible [data-column="portal"] [data-card="${order(c, "number")}"]`).waitFor({ timeout: 25000 });
+    check("live: the board and the rider's phone follow a change made elsewhere, by themselves", true);
+    await boss.goto(BASE + "/riders");
+    await boss.locator("main:visible [data-riders]").waitFor();
+    const given = sql(`insert into rider_handovers (rider_id, rider_name, amount, to_user_id, to_name, day, created_by_name) values ('${bilal}', 'Bilal Rider', 1, '${staffId}', '${staffName}', current_date, 'Bilal Rider') returning id`).split("\n")[0];
+    await boss.locator('main:visible [data-handover="Bilal Rider"][data-confirmed="false"]').waitFor({ timeout: 25000 });
+    await rider.locator("[data-rider-waiting]").waitFor({ timeout: 20000 });
+    check("live: the office's Riders page and the rider's cash follow a handover by themselves", (await flat(rider.locator("[data-rider-waiting]"))).includes(aed(1)));
+    sql(`delete from rider_handovers where id = '${given}'`);
+    await rider.locator("[data-rider-waiting]").waitFor({ state: "detached", timeout: 20000 });
+    await staff.goto(BASE + "/orders?view=board");
+
     // Back to the delivery portal: the rider is taken off.
     await openCard(c);
     await dialog(staff).locator("label:has-text('Created in delivery portal')").click();

@@ -1,8 +1,9 @@
 "use client";
 
 import { Banknote, Check, MapPin, MessageCircle, PackageCheck, Phone, Truck, Undo2, X } from "lucide-react";
-import { useActionState, useState, useTransition } from "react";
+import { useActionState, useOptimistic, useState, useTransition } from "react";
 import { confirmBox } from "@/components/ask";
+import { formatMoney } from "@/lib/format";
 import { riderCouldNot, riderDelivered, riderHandsOver, riderPickedUp, riderTakesBack } from "./actions";
 
 // An order as the rider sees it: who, where, what is in the parcel and what
@@ -33,7 +34,13 @@ export type RiderOrderCard = {
   // The cash collected, once delivered.
   cashText: string | null;
   when: string;
+  // Shown ahead of the office's answer: the tap is still being saved.
+  saving?: boolean;
 };
+
+// What a tap does to a card, shown at once (the office's answer follows).
+type Change = { id: string; state: RiderOrderCard["state"]; cash?: number; problem?: string | null };
+type Act = (change: Change | null, id: string, action: () => Promise<{ error?: string } | null>) => void;
 
 export type Handover = { id: string; amount: string; to: string; day: string; confirmed: boolean };
 
@@ -49,24 +56,28 @@ const reasons = ["Customer not answering", "Customer refused", "Wrong address", 
 const dayWords = (day: string) =>
   new Date(day + "T00:00:00Z").toLocaleDateString("en-US", { timeZone: "UTC", day: "numeric", month: "short" });
 
-export function RiderOrder({ order, currency }: { order: RiderOrderCard; currency: string }) {
-  const [working, start] = useTransition();
-  const [error, setError] = useState<string | null>(null);
+function RiderOrder({
+  order,
+  currency,
+  error,
+  act,
+}: {
+  order: RiderOrderCard;
+  currency: string;
+  // What the office answered when the last tap could not be saved.
+  error: string | null;
+  act: Act;
+}) {
+  const working = order.saving === true;
   // Which question is open under the buttons.
   const [asking, setAsking] = useState<"delivered" | "failed" | null>(null);
   const [cash, setCash] = useState(order.due.toFixed(2));
   const [reason, setReason] = useState("");
-  const run = (action: () => Promise<{ error?: string } | null>) =>
-    start(async () => {
-      setError(null);
-      try {
-        const result = await action();
-        if (result?.error) setError(result.error);
-        else setAsking(null);
-      } catch {
-        setError("Not saved. Check the connection and try again.");
-      }
-    });
+  // The card changes at once; the saving goes on behind it.
+  const run = (change: Change | null, action: () => Promise<{ error?: string } | null>) => {
+    setAsking(null);
+    act(change, order.id, action);
+  };
 
   const phones = [order.phone, order.phone2].filter((one): one is string => !!one);
   const where = [order.street, order.place].filter(Boolean).join(", ");
@@ -77,6 +88,7 @@ export function RiderOrder({ order, currency }: { order: RiderOrderCard; currenc
     <li
       data-rider-order={order.name}
       data-state={order.state}
+      data-saving={working ? "" : undefined}
       className="overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm"
     >
       <div className="flex items-start gap-3 px-3.5 pt-3">
@@ -195,7 +207,7 @@ export function RiderOrder({ order, currency }: { order: RiderOrderCard; currenc
             type="button"
             data-rider-pick
             disabled={working}
-            onClick={() => run(() => riderPickedUp(order.id))}
+            onClick={() => run({ id: order.id, state: "out" }, () => riderPickedUp(order.id))}
             className={big + " bg-amber-500 active:bg-amber-600"}
           >
             <Truck className="size-4" /> {working ? "Saving…" : "Picked up"}
@@ -207,10 +219,7 @@ export function RiderOrder({ order, currency }: { order: RiderOrderCard; currenc
             <button
               type="button"
               data-rider-deliver
-              onClick={() => {
-                setError(null);
-                setAsking("delivered");
-              }}
+              onClick={() => setAsking("delivered")}
               className={big + " bg-emerald-600 active:bg-emerald-700"}
             >
               <PackageCheck className="size-4" /> Delivered
@@ -218,10 +227,7 @@ export function RiderOrder({ order, currency }: { order: RiderOrderCard; currenc
             <button
               type="button"
               data-rider-fail
-              onClick={() => {
-                setError(null);
-                setAsking("failed");
-              }}
+              onClick={() => setAsking("failed")}
               className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-rose-300 bg-white px-3 py-3 text-sm font-extrabold text-rose-700 active:bg-rose-50"
             >
               <Undo2 className="size-4" /> Not delivered
@@ -235,7 +241,15 @@ export function RiderOrder({ order, currency }: { order: RiderOrderCard; currenc
             className="rounded-xl border border-emerald-200 bg-emerald-50 p-3"
             onSubmit={(event) => {
               event.preventDefault();
-              if (!working) run(() => riderDelivered(order.id, cash));
+              if (working) return;
+              const sum = Number(cash.trim().replace(",", "."));
+              run(
+                // (An amount that can't be read is left for the office to refuse.)
+                cash.trim() !== "" && Number.isFinite(sum) && sum >= 0
+                  ? { id: order.id, state: "delivered", cash: sum }
+                  : null,
+                () => riderDelivered(order.id, cash),
+              );
             }}
           >
             <label className="block">
@@ -276,7 +290,9 @@ export function RiderOrder({ order, currency }: { order: RiderOrderCard; currenc
             className="rounded-xl border border-rose-200 bg-rose-50 p-3"
             onSubmit={(event) => {
               event.preventDefault();
-              if (!working) run(() => riderCouldNot(order.id, reason));
+              if (!working) {
+                run({ id: order.id, state: "out", problem: reason.trim() }, () => riderCouldNot(order.id, reason));
+              }
             }}
           >
             <p className="mb-1.5 text-xs font-bold text-rose-900">Why could it not be delivered?</p>
@@ -334,8 +350,110 @@ export function RiderOrder({ order, currency }: { order: RiderOrderCard; currenc
   );
 }
 
+type List = { key: RiderOrderCard["state"]; title: string; empty: string; tone: string };
+
+// The rider's whole screen under their name: the cash, and the orders in
+// their lists. A tap shows at once: the card moves to its next list and the
+// cash goes up while the office is still being told. If the office says no
+// (or there is no signal), the card goes back and says why.
+export function RiderHome({
+  cards,
+  lists,
+  currency,
+  holds,
+  today,
+  waitingText,
+  people,
+  handovers,
+}: {
+  cards: RiderOrderCard[];
+  lists: readonly List[];
+  currency: string;
+  // The cash with the rider, and what they collected today.
+  holds: number;
+  today: number;
+  waitingText: string | null;
+  people: { id: string; name: string }[];
+  handovers: Handover[];
+}) {
+  const [, start] = useTransition();
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [now, show] = useOptimistic({ cards, extra: 0 }, (was, one: Change) => ({
+    cards: was.cards.map((card) =>
+      card.id === one.id
+        ? {
+            ...card,
+            state: one.state,
+            saving: true,
+            cashText: one.cash === undefined ? card.cashText : formatMoney(one.cash, currency),
+            problem: one.problem === undefined ? (one.state === "out" ? card.problem : null) : one.problem,
+          }
+        : card,
+    ),
+    extra: was.extra + (one.cash ?? 0),
+  }));
+  const say = (id: string, message: string | null) =>
+    setErrors((was) => {
+      const next = { ...was };
+      if (message) next[id] = message;
+      else delete next[id];
+      return next;
+    });
+  const act: Act = (change, id, action) => {
+    say(id, null);
+    start(async () => {
+      if (change) show(change);
+      try {
+        const result = await action();
+        if (result?.error) say(id, result.error);
+      } catch {
+        say(id, "Not saved. Check the connection and try again.");
+      }
+    });
+  };
+  return (
+    <>
+      <CashBox
+        currency={currency}
+        holds={Math.round((holds + now.extra) * 100) / 100}
+        holdsText={formatMoney(holds + now.extra, currency)}
+        waitingText={waitingText}
+        todayText={formatMoney(today + now.extra, currency)}
+        people={people}
+        handovers={handovers}
+      />
+      {lists.map((list) => {
+        const mine = now.cards.filter((one) => one.state === list.key);
+        if (mine.length === 0 && !list.empty) return null;
+        return (
+          <section key={list.key} className="mt-5" data-rider-list={list.key}>
+            <h2 className="mb-2 flex items-center gap-2 text-sm font-extrabold tracking-tight">
+              <span className={"size-2.5 rounded-full " + list.tone} />
+              {list.title}
+              <span className="rounded-full bg-white px-2 py-0.5 text-xs font-bold text-stone-600 tabular-nums">
+                {mine.length}
+              </span>
+            </h2>
+            {mine.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-stone-300 px-3 py-4 text-center text-sm text-stone-500">
+                {list.empty}
+              </p>
+            ) : (
+              <ul className="space-y-2.5">
+                {mine.map((one) => (
+                  <RiderOrder key={one.id} order={one} currency={currency} error={errors[one.id] ?? null} act={act} />
+                ))}
+              </ul>
+            )}
+          </section>
+        );
+      })}
+    </>
+  );
+}
+
 // The cash the rider holds, and handing it over: how much, and to whom.
-export function CashBox({
+function CashBox({
   currency,
   holds,
   holdsText,

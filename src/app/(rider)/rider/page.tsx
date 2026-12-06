@@ -1,16 +1,18 @@
 import { and, asc, desc, eq, inArray, isNotNull, ne, or, sql } from "drizzle-orm";
 import { Bike } from "lucide-react";
 import { Fresh } from "@/components/fresh";
+import { Live } from "@/components/live";
 import { SignOut } from "@/components/sign-out";
 import { db } from "@/db";
 import { customers, orderItems, orders, products, riderHandovers, users, variants } from "@/db/schema";
 import { requireRider } from "@/lib/auth";
 import { formatDateTime, formatMoney, orderName, variantLabel } from "@/lib/format";
 import { builtAt, heldPage } from "@/lib/page-life";
+import { riderPulse } from "@/lib/pulse";
 import { riderCash } from "@/lib/riders";
 import { roleLabel } from "@/lib/roles";
 import { getPrefs, getSettings } from "@/lib/settings";
-import { CashBox, type Handover, RiderOrder, type RiderOrderCard } from "./rider-screen";
+import { type Handover, RiderHome, type RiderOrderCard } from "./rider-screen";
 
 export const metadata = { title: "My deliveries" };
 
@@ -24,7 +26,10 @@ export default async function RiderPage() {
   const [rider, { currency, timezone }, business] = await Promise.all([requireRider(), getPrefs(), getSettings()]);
   const company = `${business?.businessName?.trim() || "our"} Logistics`;
   const today = sql`(now() at time zone ${timezone})::date`;
-  const [rows, cash, handovers, people] = await Promise.all([
+  const [stamp, rows, cash, handovers, people] = await Promise.all([
+    // (Asked first: if something changes while the rest is read, the screen
+    // is simply fetched once more.)
+    riderPulse(rider.id),
     db
       .select({
         id: orders.id,
@@ -174,6 +179,9 @@ export default async function RiderPage() {
   return (
     <main data-rider-screen>
       <Fresh at={builtAt()} />
+      {/* What the office does (a new order, a handover confirmed) shows by
+          itself within seconds. */}
+      <Live of="rider" stamp={stamp} every={4000} />
       <header className="mb-3 flex items-center gap-2.5">
         <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-brand text-white">
           <Bike className="size-5" />
@@ -187,45 +195,19 @@ export default async function RiderPage() {
         <SignOut className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-stone-700" />
       </header>
 
-      <CashBox
+      <RiderHome
+        cards={cards}
+        lists={lists}
         currency={currency}
         holds={cash.holds}
-        holdsText={formatMoney(cash.holds, currency)}
+        today={collectedToday}
         waitingText={cash.waiting > 0 ? formatMoney(cash.waiting, currency) : null}
-        todayText={formatMoney(collectedToday, currency)}
         people={people.map((person) => ({
           id: person.id,
           name: `${person.name} (${roleLabel[person.role]})`,
         }))}
         handovers={given}
       />
-
-      {lists.map((list) => {
-        const mine = cards.filter((one) => one.state === list.key);
-        if (mine.length === 0 && !list.empty) return null;
-        return (
-          <section key={list.key} className="mt-5" data-rider-list={list.key}>
-            <h2 className="mb-2 flex items-center gap-2 text-sm font-extrabold tracking-tight">
-              <span className={"size-2.5 rounded-full " + list.tone} />
-              {list.title}
-              <span className="rounded-full bg-white px-2 py-0.5 text-xs font-bold text-stone-600 tabular-nums">
-                {mine.length}
-              </span>
-            </h2>
-            {mine.length === 0 ? (
-              <p className="rounded-xl border border-dashed border-stone-300 px-3 py-4 text-center text-sm text-stone-500">
-                {list.empty}
-              </p>
-            ) : (
-              <ul className="space-y-2.5">
-                {mine.map((one) => (
-                  <RiderOrder key={one.id} order={one} currency={currency} />
-                ))}
-              </ul>
-            )}
-          </section>
-        );
-      })}
     </main>
   );
 }

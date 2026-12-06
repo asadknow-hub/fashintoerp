@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, exists, ilike, inArray, or, type SQL, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, exists, ilike, inArray, isNotNull, or, type SQL, sql } from "drizzle-orm";
 import { ArrowDown, ArrowUp, ArrowUpDown, Columns3, List, X } from "lucide-react";
 import { IntentLink as Link } from "@/components/intent-link";
 import { redirect } from "next/navigation";
@@ -18,9 +18,11 @@ import {
   orderItems,
   orders,
   products,
+  users,
   variants,
 } from "@/db/schema";
 import { requireDesk } from "@/lib/auth";
+import { boardPulse } from "@/lib/pulse";
 import {
   formatDate,
   formatDateTime,
@@ -38,6 +40,7 @@ import { getPrefs } from "@/lib/settings";
 import { waitingForStock } from "@/lib/shelf";
 import { RememberList } from "./list-place";
 import { OrderActions, type OrderCard } from "./order-actions";
+import { BoardFilter } from "./board-filter";
 import { OrderBoard } from "./order-board";
 import { EditInstruction } from "./instruction-edit";
 import { FindDuplicates } from "./find-duplicates";
@@ -48,6 +51,7 @@ import { AwbWaiting, ExportAwb } from "./export-awb";
 import { CustomPeriod } from "./order-period";
 import { OrderSearch } from "./order-search";
 import { Fresh } from "@/components/fresh";
+import { Live } from "@/components/live";
 import { builtAt, heldPage } from "@/lib/page-life";
 
 type Status = (typeof orders.status.enumValues)[number];
@@ -123,8 +127,14 @@ export default async function OrdersPage({
   const q = typeof params.q === "string" ? params.q.trim().slice(0, 80) : "";
   // The Logistics Manager has the board, and only the board.
   const logistics = user.role === "logistics";
+  // On the board: only the orders with one delivery company or rider.
+  const withTyped = typeof params.with === "string" ? params.with : "";
+  const carrier =
+    params.view === "board" && (withTyped === "riders" || (/^[cr]:/.test(withTyped) && isUuid(withTyped.slice(2))))
+      ? withTyped
+      : "";
   if (logistics && (params.view !== "board" || params.product || params.status)) {
-    redirect("/orders?" + new URLSearchParams({ view: "board", ...(q && { q }) }));
+    redirect("/orders?" + new URLSearchParams({ view: "board", ...(q && { q }), ...(carrier && { with: carrier }) }));
   }
   const status = typeof params.status === "string" ? params.status : "";
   const filter = filters.find((f) => f.key === status) ?? filters[0];
@@ -232,8 +242,33 @@ export default async function OrdersPage({
             ? inArray(orders.id, [...waitingNow.keys()])
             : sql`false`
           : undefined,
+    carrier === "riders"
+      ? isNotNull(orders.riderId)
+      : carrier.startsWith("c:")
+        ? eq(orders.deliveryCompanyId, carrier.slice(2))
+        : carrier.startsWith("r:")
+          ? eq(orders.riderId, carrier.slice(2))
+          : undefined,
     rest,
   );
+  // The riders the board can be narrowed to: the ones who can be given
+  // orders, and anyone who still has one on the board.
+  const boardStamp = board ? await boardPulse() : "";
+  const boardRiders = board
+    ? await db
+        .select({ id: users.id, name: users.name })
+        .from(users)
+        .where(
+          and(
+            eq(users.role, "rider"),
+            or(
+              eq(users.active, true),
+              sql`exists (select 1 from orders o where o.rider_id = ${users.id} and o.status in ('confirmed', 'packed', 'shipped'))`,
+            ),
+          ),
+        )
+        .orderBy(asc(users.name))
+    : [];
   const [[{ total }], rows, companies, perStatus, [short]] = await Promise.all([
     db
       .select({ total: count() })
@@ -616,7 +651,7 @@ export default async function OrdersPage({
 
   // This list's own address, remembered for the way back from an order.
   const here = new URLSearchParams();
-  for (const key of ["view", "status", "product", "q", "when", "from", "to", "sort", "dir", "page"]) {
+  for (const key of ["view", "status", "product", "q", "with", "when", "from", "to", "sort", "dir", "page"]) {
     const value = params[key];
     if (typeof value === "string" && value) here.set(key, value);
   }
@@ -624,6 +659,8 @@ export default async function OrdersPage({
   return (
     <>
       <Fresh at={builtAt()} />
+      {/* The board follows what riders and the others do, within seconds. */}
+      {board && <Live of="board" stamp={boardStamp} every={8000} />}
       <RememberList href={here.size ? `/orders?${here}` : "/orders"} />
       {/* The top bar already says where this is; the page starts with its
           controls. (The heading stays for screen readers.) */}
@@ -670,7 +707,12 @@ export default async function OrdersPage({
             <CompareSnapshot />
             <ExportAwb waiting={awbWaiting} />
           </div>
-          <div className="shrink-0 md:order-2">
+          <div className="flex shrink-0 gap-2 max-md:flex-col md:order-2">
+            <BoardFilter
+              value={carrier}
+              companies={companies.filter((one) => one.active || carrier === "c:" + one.id)}
+              riders={boardRiders}
+            />
             <OrderSearch q={q} />
           </div>
         </div>
