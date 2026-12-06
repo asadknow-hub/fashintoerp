@@ -2001,6 +2001,31 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     const asSold = await sees();
     const said = await flat(grid.locator("[data-sold-note]"));
     check("variants: the icon switches the table to what is sold and gone (only dispatched and delivered orders counted)", offFirst && asStock === "6 6 7 9 28" && asSold === "0 4 3 0 7" && said.includes("only orders that are Dispatched or Delivered are counted") && said.includes("3 pieces of this product") && (await grid.locator("[data-sold-view]").getAttribute("aria-pressed")) === "true" && stock() === "Black M 6, Black S 6, Navy M 9, Navy S 7", asStock + " | " + asSold + " | " + said);
+    // A number of that view opens the orders behind it.
+    const pop = boss.locator("[data-modal]");
+    const linesOf = async (kind) => (await pop.locator(`[data-sold-lines="${kind}"] tbody tr`).allInnerTexts()).map((x) => x.replace(/\s+/g, " ").trim()).join(" / ");
+    const totalOf = (kind) => flat(pop.locator(`[data-sold-lines-total="${kind}"]`));
+    await grid.locator('[data-sold-open="Navy · S"]').click();
+    await pop.locator("[data-sold-line]").first().waitFor();
+    const navySold = await linesOf("gone");
+    check("variants: a sold number opens the orders behind it", (await flat(pop.locator("h2"))) === "Sold and gone: Navy · S" && navySold.includes("FO981") && navySold.includes("Dispatched") && navySold.endsWith(" 3") && (await totalOf("gone")) === "3" && (await pop.locator('[data-sold-lines="waiting"]').count()) === 0 && (await pop.locator('[data-sold-line] a[href^="/orders/"][target=_blank]').count()) === 1, navySold);
+    await pop.locator('button[aria-label="Close"]').click();
+    await pop.waitFor({ state: "detached" });
+    // A size with nothing sent out says so, and lists what is not counted.
+    await grid.locator('[data-sold-open="Black · S"]').click();
+    await pop.locator("[data-sold-line]").first().waitFor();
+    const blackSWaits = await linesOf("waiting");
+    check("variants: a number with nothing sent out lists the orders that are not counted yet", (await pop.locator("[data-sold-none]").count()) === 1 && blackSWaits.includes("FO983") && blackSWaits.includes("Airway bill printed") && (await totalOf("waiting")) === "2", blackSWaits);
+    await boss.keyboard.press("Escape");
+    await pop.waitFor({ state: "detached" });
+    // The grand total lists every order, and adds up to the number.
+    await grid.locator('[data-sold-open="All sizes and colors"]').click();
+    await pop.locator("[data-sold-line]").first().waitFor();
+    const all = await linesOf("gone");
+    const allWait = await linesOf("waiting");
+    check("variants: the total opens every order, with its size and color, and adds up to the number", all.includes("FO981") && all.includes("FO984") && all.includes("Delivered") && all.includes("M / Black") && (await totalOf("gone")) === "7" && (await totalOf("waiting")) === "3" && allWait.includes("FO982") && allWait.includes("FO983") && !all.includes("FO982") && (await flat(pop.locator("thead").first())).includes("Size / color"), all + " || " + allWait);
+    await pop.locator('button[aria-label="Close"]').click();
+    await pop.waitFor({ state: "detached" });
     await grid.locator("[data-sold-view]").click();
     await grid.locator("[data-sold-note]").waitFor({ state: "detached" });
     check("variants: the icon again goes back to stock", (await sees()) === "6 6 7 9 28", await sees());

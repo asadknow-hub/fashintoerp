@@ -22,6 +22,7 @@ import {
 } from "../actions";
 import { type CountedLine, CountIntoBatch, type FixBatch } from "./count-into-batch";
 import { RemoveOption } from "./option-remove";
+import { SoldReportBox } from "./sold-report";
 
 // The small pencil beside a color or a size: puts its name right on every
 // piece of the product ("Bleu" → "Blue").
@@ -69,8 +70,10 @@ export type GridVariant = {
   stock: number;
   // Pieces on the shelf for orders not sent out yet (already off the stock).
   held: number;
-  // Pieces that went to customers on orders, less what came back.
-  sold: number;
+  // Pieces that left on orders sent out (dispatched or delivered), less what
+  // came back; and pieces on orders not sent out yet.
+  gone: number;
+  waiting: number;
   lowStockAt: number;
 };
 
@@ -227,9 +230,26 @@ export function StockGrid({
   // It changes nothing: it is a view.
   const [gone, setGone] = useState(false);
   const asGone = gone && !mode;
-  const goneOf = (v: GridVariant) => Math.max(0, v.sold - v.held);
-  const shown = (v: GridVariant) => (asGone ? goneOf(v) : after(v));
-  const heldAll = variants.reduce((total, v) => total + v.held, 0);
+  const shown = (v: GridVariant) => (asGone ? v.gone : after(v));
+  const heldAll = variants.reduce((total, v) => total + v.waiting, 0);
+  // A number of that view that was clicked: the orders behind it are shown.
+  const [report, setReport] = useState<{ title: string; of: GridVariant[] } | null>(null);
+  // A number of that view, as a button that opens its orders (when there
+  // are any: pieces gone, or pieces waiting to go).
+  const opens = (title: string, of: GridVariant[], n: number) =>
+    asGone && of.some((v) => v.gone !== 0 || v.waiting > 0) ? (
+      <button
+        type="button"
+        data-sold-open={title}
+        title={`See the orders: ${title}`}
+        onClick={() => setReport({ title, of })}
+        className="cursor-pointer rounded px-1.5 underline decoration-dotted underline-offset-2 hover:bg-brand-100 hover:text-brand"
+      >
+        {n}
+      </button>
+    ) : (
+      n
+    );
 
   const find = (color: string | null, size: string | null) =>
     variants.find((v) => v.color === color && v.size === size);
@@ -385,7 +405,7 @@ export function StockGrid({
             ) : (
               ": none of this product right now."
             )}{" "}
-            Click the icon again to go back to stock.
+            Click a number to see its orders. Click the icon again to go back to stock.
           </p>
         )}
         <div className="overflow-x-auto px-4 pb-4">
@@ -455,8 +475,8 @@ export function StockGrid({
                           data-cell={`${v.color ?? ""} ${v.size ?? ""}`.trim()}
                           title={
                             asGone
-                              ? v.held > 0
-                                ? `${here} sold and gone; ${v.held} more on orders not sent out yet. Stock ${v.stock}`
+                              ? v.waiting > 0
+                                ? `${here} sold and gone; ${v.waiting} more on orders not sent out yet. Stock ${v.stock}`
                                 : `${here} sold and gone. Stock ${v.stock}`
                               : v.stock < 0
                               ? `Out of stock: ${-v.stock} more ${-v.stock === 1 ? "was" : "were"} sold on orders than there ${-v.stock === 1 ? "was" : "were"}`
@@ -468,7 +488,7 @@ export function StockGrid({
                           }
                           className={"px-2 py-1.5 text-center " + tone}
                         >
-                          {here}
+                          {opens([v.color, v.size].filter(Boolean).join(" · ") || "This product", [v], here)}
                         </td>
                       );
                     }
@@ -527,7 +547,11 @@ export function StockGrid({
                     );
                   })}
                   <td className="bg-stone-50 px-3 py-1.5 text-center font-bold">
-                    {sum(variants.filter((v) => v.color === color))}
+                    {opens(
+                      color ?? "All sizes",
+                      variants.filter((v) => v.color === color),
+                      sum(variants.filter((v) => v.color === color)),
+                    )}
                   </td>
                 </tr>
               ))}
@@ -537,19 +561,37 @@ export function StockGrid({
                 <th className="rounded-l-lg px-3 py-2 text-left max-md:sticky max-md:left-0 max-md:z-[1] max-md:bg-brand-100">Total</th>
                 {sizes.map((size) => (
                   <td key={size ?? "-"} className="px-2 py-2 text-center">
-                    {sum(variants.filter((v) => v.size === size))}
+                    {opens(
+                      size === null ? "All colors" : `Size ${size}`,
+                      variants.filter((v) => v.size === size),
+                      sum(variants.filter((v) => v.size === size)),
+                    )}
                   </td>
                 ))}
                 <td
                   className="rounded-r-lg bg-brand px-3 py-2 text-center text-white"
                   data-grand-total
                 >
-                  {total}
+                  {asGone ? (
+                    <span className="[&_button:hover]:bg-white/20 [&_button:hover]:text-white">
+                      {opens("All sizes and colors", variants, total)}
+                    </span>
+                  ) : (
+                    total
+                  )}
                 </td>
               </tr>
             </tfoot>
           </table>
         </div>
+        {report && (
+          <SoldReportBox
+            productId={productId}
+            title={report.title}
+            pieces={report.of.map((v) => ({ id: v.id, size: v.size, color: v.color }))}
+            onClose={() => setReport(null)}
+          />
+        )}
         {renameError && (
           <p role="alert" data-rename-error className="px-4 pb-3 text-sm font-semibold text-rose-700">
             {renameError}

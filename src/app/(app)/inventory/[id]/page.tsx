@@ -31,6 +31,7 @@ import { mediaMode, mediaOffReason } from "@/lib/media";
 import { itemShares } from "@/lib/order-amount";
 import { getPrefs } from "@/lib/settings";
 import { shelfHeld } from "@/lib/shelf";
+import { goneByVariant } from "@/lib/sold-gone";
 import { addVariants, updateVariants } from "../actions";
 import { ProductTop } from "./product-top";
 import { PurchaseBatches } from "./purchase-batches";
@@ -107,7 +108,7 @@ export default async function ProductPage({
     held,
     soldRows,
     mixOrders,
-    soldEver,
+    goneOf,
   ] = await Promise.all([
     db.select().from(products).where(eq(products.id, id)),
     getPrefs(),
@@ -253,22 +254,9 @@ export default async function ProductPage({
       )
       .groupBy(stockMovements.orderId)
       .having(sql`sum(${stockMovements.change}) < 0`),
-    // The same pieces that went to customers, per size and color, of all
-    // time (the Units Sold card, split up).
-    db
-      .select({
-        variantId: stockMovements.variantId,
-        sold: sql<number>`(-sum(${stockMovements.change}))::int`,
-      })
-      .from(stockMovements)
-      .innerJoin(variants, eq(variants.id, stockMovements.variantId))
-      .where(
-        and(
-          eq(variants.productId, id),
-          inArray(stockMovements.reason, ["sale", "return", "cancelled"]),
-        ),
-      )
-      .groupBy(stockMovements.variantId),
+    // Per size and color: the pieces that left on orders sent out, and the
+    // ones on orders not sent out yet.
+    goneByVariant(id),
   ]);
   if (!product) notFound();
 
@@ -450,7 +438,8 @@ export default async function ProductPage({
               color: v.color,
               stock: v.stock,
               held: held.get(v.id) ?? 0,
-              sold: soldEver.find((row) => row.variantId === v.id)?.sold ?? 0,
+              gone: goneOf.get(v.id)?.gone ?? 0,
+              waiting: goneOf.get(v.id)?.waiting ?? 0,
               lowStockAt: v.lowStockAt,
             }))}
             sizes={sizes}
