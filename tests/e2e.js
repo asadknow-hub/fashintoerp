@@ -339,7 +339,7 @@ const waMessage = (id, text) => ({
     units: (await dialog.locator("[data-batch-units]").innerText()).trim(),
     cell: (await batchGrid.locator("tbody tr").nth(1).innerText()).replace(/\s+/g, " "),
   };
-  check("batch pop-up: unit cost, totals and the new stock are worked out", popup.unit === "2000.00" && popup.summary === "8 units × AED 2,000.00 = AED 16,000.00" && popup.units === "8" && popup.cell.includes("stock 10 → 15") && popup.cell.includes("stock 10 → 13"), JSON.stringify(popup));
+  check("batch pop-up: unit cost, totals and the new stock are worked out", popup.unit === "2000.00" && popup.summary === "8 units × AED 2,000.00 = AED 16,000.00" && popup.units === "8" && popup.cell.includes("left 10 → 15") && popup.cell.includes("left 10 → 13"), JSON.stringify(popup));
   await dialog.locator('input[aria-label="Unit cost"]').fill("1000");
   check("batch pop-up: typing the unit cost works out the total", (await dialog.locator('input[aria-label="Total cost"]').inputValue()) === "8000.00");
   await dialog.locator('input[aria-label="Unit cost"]').fill("2000");
@@ -390,7 +390,7 @@ const waMessage = (id, text) => ({
   // changing a batch's numbers moves stock by the difference
   await lots.nth(1).click();
   await dialog.locator('input[aria-label="White S"]').fill("3");
-  await dialog.locator("text=stock 10 → 12").waitFor();
+  await dialog.locator("text=left 10 → 12").waitFor();
   await dialog.locator('button:has-text("Save changes")').click();
   await dialog.waitFor({ state: "detached" });
   check("editing a batch's numbers changes stock by the difference", (await grandTotal()) === "72" && (await footer("units")) === "75" && (await lotText(1)).includes("Stock received 3"), (await grandTotal()) + " | " + (await footer("units")));

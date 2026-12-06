@@ -413,7 +413,14 @@ export default async function ProductPage({
             productId={product.id}
             currency={currency}
             pending={pendingPieces}
-            variants={items.map((v) => ({ id: v.id, size: v.size, color: v.color, stock: v.stock }))}
+            variants={items.map((v) => ({
+              id: v.id,
+              size: v.size,
+              color: v.color,
+              stock: v.stock,
+              waiting: held.get(v.id) ?? 0,
+              gone: goneOf.get(v.id)?.gone ?? 0,
+            }))}
             sizes={sizes}
             colors={colors}
             batches={purchases.map((purchase) => ({

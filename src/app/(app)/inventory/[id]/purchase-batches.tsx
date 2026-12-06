@@ -4,6 +4,7 @@ import { askText, confirmBox } from "@/components/ask";
 import { Boxes, Pencil, Plus, Trash2, X } from "lucide-react";
 import { startTransition, useActionState, useEffect, useState } from "react";
 import { RemoveOption } from "./option-remove";
+import { PendingReportBox } from "./sold-report";
 import type { ActionState } from "@/components/action-form";
 import { Modal } from "@/components/modal";
 import { Block } from "@/components/ui";
@@ -27,6 +28,10 @@ export type BatchVariant = {
   size: string | null;
   color: string | null;
   stock: number;
+  // Pieces on orders not sent out yet (already off the stock number), and
+  // pieces that really left: on orders dispatched or delivered.
+  waiting: number;
+  gone: number;
 };
 
 type Job = { kind: "save"; batchId: string | null; data: FormData } | { kind: "delete"; batchId: string };
@@ -65,6 +70,8 @@ export function PurchaseBatches({
   const [seen, setSeen] = useState(result);
   // The id of the batch being edited, or "new" while adding one.
   const [open, setOpen] = useState<string | null>(null);
+  // The list behind "N pieces pending allocation".
+  const [showOwed, setShowOwed] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   if (result !== seen) {
@@ -236,15 +243,22 @@ export function PurchaseBatches({
             data-pending-allocation
             className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900"
           >
-            <b>
+            <button
+              type="button"
+              data-pending-open
+              title="See which pieces, and on which orders"
+              onClick={() => setShowOwed(true)}
+              className="cursor-pointer font-bold underline decoration-dotted underline-offset-2 hover:text-amber-700"
+            >
               {owed} {owed === 1 ? "piece" : "pieces"} pending allocation.
-            </b>{" "}
+            </button>{" "}
             {owed === 1 ? "It was" : "They were"} sold on orders with no stock on record behind{" "}
             {owed === 1 ? "it" : "them"}. The next stock you add covers {owed === 1 ? "it" : "them"} first.
           </p>
         )}
       </div>
 
+      {showOwed && <PendingReportBox productId={productId} onClose={() => setShowOwed(false)} />}
       {open !== null && (open === "new" || editing) && (
         <BatchModal
           key={open}
@@ -389,6 +403,15 @@ function BatchModal({
   const totalShown =
     cost.by === "total" ? cost.text : total === null || !pieces ? "" : total.toFixed(2);
 
+  // Pieces on orders not sent out yet that this change leaves with no stock
+  // behind them: those orders wait for the next stock.
+  const waits = recordOnly
+    ? 0
+    : variants.reduce((all, v) => {
+        const short = (stock: number) => Math.min(v.waiting, Math.max(0, -stock));
+        return all + Math.max(0, short(v.stock + now(v) - was(v)) - short(v.stock));
+      }, 0);
+
   // The cross beside a size or color that has pieces in this batch takes it
   // out of the batch. On a saved batch that is the whole job: it says what
   // will happen, and after a yes it is saved. (While the batch still has
@@ -433,16 +456,19 @@ function BatchModal({
         if (effect?.asks || taking) {
           const few = (n: number, one: string, many: string) => (n === 1 ? one : many);
           const out = effect?.out ?? variants.reduce((all, v) => all + Math.max(0, was(v) - nowIn(v)), 0);
+          // Of the pieces left with no stock behind them: the ones that
+          // already left the building.
+          const sent = effect ? Math.max(0, effect.pending - effect.waiting) : 0;
           const sure = await confirmBox(
             [
               taking
                 ? `Take "${taking}" out of this batch? ${out} ${few(out, "piece goes", "pieces go")} out of stock.`
                 : `Take ${out} ${few(out, "piece", "pieces")} out of this batch?`,
-              effect && effect.pending > 0
-                ? `${effect.pending} of them ${few(effect.pending, "was", "were")} already sold on orders: ${few(effect.pending, "that one stays", "those stay")} as pending allocation of this product, and the next stock you add covers ${few(effect.pending, "it", "them")} first.`
+              sent > 0
+                ? `${sent} of them already went out on orders (dispatched or delivered): ${few(sent, "that one stays", "those stay")} as pending allocation of this product, and the next stock you add covers ${few(sent, "it", "them")} first.`
                 : null,
               effect && effect.waiting > 0
-                ? `${effect.waiting} ${few(effect.waiting, "is", "are")} on orders not sent out yet: those orders will show as waiting for stock.`
+                ? `${effect.waiting} ${few(effect.waiting, "is", "are")} on orders not sent out yet: those orders will show as waiting for stock until you add the next stock.`
                 : null,
               effect && effect.dropped > 0
                 ? `${effect.dropped} ${few(effect.dropped, "piece", "pieces")} written off as damaged or corrected will no longer count.`
@@ -658,12 +684,17 @@ function BatchModal({
                               </td>
                             );
                           }
-                          const after = v.stock + now(v) - was(v);
-                          // Marked when this change takes out pieces that are
-                          // no longer there (sold, most often): saving asks
-                          // first. (A size that is owed to orders is below
-                          // zero already.)
-                          const refused = after < 0 && after < v.stock;
+                          // What is compared is what is left in the building:
+                          // only pieces that really went out (dispatched or
+                          // delivered) are taken off. Orders not sent out yet
+                          // are still here, so they are not taken off.
+                          const here = v.stock + v.waiting;
+                          const after = here + now(v) - was(v);
+                          const stockAfter = v.stock + now(v) - was(v);
+                          // Marked when this change takes out pieces that
+                          // already left on orders: saving asks first. (A
+                          // size that is owed is below zero already.)
+                          const refused = after < 0 && after < here;
                           return (
                             <td key={v.id} className="px-1 py-1 text-center">
                               <input
@@ -681,12 +712,19 @@ function BatchModal({
                                 }
                               />
                               <span
+                                data-left
+                                title={
+                                  `${v.gone} sold and gone (dispatched or delivered)` +
+                                  (v.waiting > 0 ? `, ${v.waiting} on orders not sent out yet` : "") +
+                                  `. Stock number ${v.stock}` +
+                                  (stockAfter === v.stock ? "" : ` → ${stockAfter}`)
+                                }
                                 className={
                                   "mt-0.5 block text-[11px] " +
                                   (refused ? "font-semibold text-amber-700" : "text-stone-400")
                                 }
                               >
-                                {after === v.stock ? `stock ${v.stock}` : `stock ${v.stock} → ${after}`}
+                                {after === here ? `left ${here}` : `left ${here} → ${after}`}
                               </span>
                             </td>
                           );
@@ -728,7 +766,17 @@ function BatchModal({
                   </tfoot>
                 </table>
               </div>
+              {waits > 0 && (
+                <p data-waits-note className="mt-2 rounded-md bg-brand-50 px-3 py-1.5 text-xs text-stone-700">
+                  <b>{waits}</b> {waits === 1 ? "piece is" : "pieces are"} on orders not sent out yet
+                  (new, airway bill printed, or waiting for the rider):{" "}
+                  {waits === 1 ? "that order waits" : "those orders wait"} for the next stock you add.
+                </p>
+              )}
               <p className="mt-2 text-xs text-stone-500">
+                The small number under a box is what is left in the building: only pieces that
+                really went out (dispatched or delivered) are taken off, not orders that are placed
+                but not sent out yet.{" "}
                 {batch
                   ? "Changing a number here changes the stock by the difference."
                   : "Saving adds these pieces to your stock."}{" "}

@@ -1938,7 +1938,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await box("Navy S").fill("0");
     await box("Navy M").fill("0");
     const cells = await flat(form.locator("[data-batch-grid] tbody"));
-    check("batch: with a color typed down to 0 the cross still takes it out of this batch, and the boxes say what the stock becomes", offered && (await takeNavy.count()) === 1 && (await dropNavy.count()) === 0 && cells.includes("stock 2 → -3") && cells.includes("stock 7 → -1") && (await form.locator("[data-goes-short]").count()) === 2 && (await flat(form.locator("[data-batch-units]"))) === "18" && stock() === "Black M 10, Black S 8, Navy M 7, Navy S 2", cells);
+    check("batch: with a color typed down to 0 the cross still takes it out of this batch, and the boxes say what is left, counting only what really went out", offered && (await takeNavy.count()) === 1 && (await dropNavy.count()) === 0 && cells.includes("left 2 → -3") && cells.includes("left 8 → 0") && cells.includes("left 10") && (await form.locator("[data-goes-short]").count()) === 1 && (await form.locator('[data-goes-short][aria-label="Navy S"]').count()) === 1 && (await flat(form.locator("[data-waits-note]"))).startsWith("1 piece is on orders not sent out yet") && (await form.locator('input[aria-label="Navy M"] + [data-left]').getAttribute("title")) === "0 sold and gone (dispatched or delivered), 1 on orders not sent out yet. Stock number 7 → -1" && (await flat(form.locator("[data-batch-units]"))) === "18" && stock() === "Black M 10, Black S 8, Navy M 7, Navy S 2", cells);
 
     // Saving asks first, and says what happens to the pieces already sold.
     await form.locator("button[type=submit]").click();
@@ -1946,7 +1946,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     const question = await flat(asked);
     await asked.locator("[data-ask-no]").click();
     await asked.waitFor({ state: "detached" });
-    check("batch: saving asks first, and 'Not yet' changes nothing", question.includes("Take 13 pieces out of this batch? 4 of them were already sold on orders: those stay as pending allocation of this product, and the next stock you add covers them first. 1 is on orders not sent out yet: those orders will show as waiting for stock. Nothing else changes: no order, no payment and no other product is touched.") && stock() === "Black M 10, Black S 8, Navy M 7, Navy S 2" && (await form.count()) === 1 && (await box("Navy S").inputValue()) === "0", question + " | " + stock());
+    check("batch: saving asks first, and 'Not yet' changes nothing", question.includes("Take 13 pieces out of this batch? 3 of them already went out on orders (dispatched or delivered): those stay as pending allocation of this product, and the next stock you add covers them first. 1 is on orders not sent out yet: those orders will show as waiting for stock until you add the next stock. Nothing else changes: no order, no payment and no other product is touched.") && stock() === "Black M 10, Black S 8, Navy M 7, Navy S 2" && (await form.count()) === 1 && (await box("Navy S").inputValue()) === "0", question + " | " + stock());
 
     // The cross does the whole job: it asks, and after a yes it is saved.
     await box("Navy S").fill("5");
@@ -1958,12 +1958,21 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await asked.locator("[data-ask-no]").click();
     await asked.waitFor({ state: "detached" });
     for (let i = 0; i < 50 && (await box("Navy S").inputValue()) !== "5"; i++) await boss.waitForTimeout(100);
-    check("batch: the cross beside a color asks at once what taking it out does; 'Not yet' puts the numbers back", crossAsks.includes('Take "Navy" out of this batch? 13 pieces go out of stock. 4 of them were already sold on orders: those stay as pending allocation of this product, and the next stock you add covers them first. 1 is on orders not sent out yet: those orders will show as waiting for stock. Nothing else changes: no order, no payment and no other product is touched.') && zeroedWhileAsking && (await box("Navy M").inputValue()) === "8" && (await box("Black M").inputValue()) === "10" && (await form.count()) === 1 && stock() === "Black M 10, Black S 8, Navy M 7, Navy S 2" && inLot() === "31: Black M 10, Black S 8, Navy M 8, Navy S 5", crossAsks + " | " + stock());
+    check("batch: the cross beside a color asks at once what taking it out does; 'Not yet' puts the numbers back", crossAsks.includes('Take "Navy" out of this batch? 13 pieces go out of stock. 3 of them already went out on orders (dispatched or delivered): those stay as pending allocation of this product, and the next stock you add covers them first. 1 is on orders not sent out yet: those orders will show as waiting for stock until you add the next stock. Nothing else changes: no order, no payment and no other product is touched.') && zeroedWhileAsking && (await box("Navy M").inputValue()) === "8" && (await box("Black M").inputValue()) === "10" && (await form.count()) === 1 && stock() === "Black M 10, Black S 8, Navy M 7, Navy S 2" && inLot() === "31: Black M 10, Black S 8, Navy M 8, Navy S 5", crossAsks + " | " + stock());
     await takeNavy.click();
     await asked.locator("[data-ask-yes]").click();
     await form.waitFor({ state: "detached" });
     await boss.locator("main:visible [data-pending-allocation]").waitFor();
     check("batch: after yes the color is out of the batch; what was sold of it stays as pending allocation", stock() === "Black M 10, Black S 8, Navy M -1, Navy S -3" && inLot() === "18: Black M 10, Black S 8" && (await flat(boss.locator("main:visible [data-pending-allocation]"))).startsWith("4 pieces pending allocation.") && sql(`select summary from audit_log where action = 'stock.batch_changed' and product_id = '${tee}' order by at desc limit 1`) === "Changed a purchase batch: Batch 02; 4 pieces sold on orders are pending allocation", stock() + " | " + inLot() + " | " + sql(`select summary from audit_log where action = 'stock.batch_changed' and product_id = '${tee}' order by at desc limit 1`));
+    // The pending line opens which pieces they are, and on which orders.
+    await boss.locator("main:visible [data-pending-open]").click();
+    const owedBox = boss.locator("[data-modal] [data-pending-report]");
+    await owedBox.locator("[data-pending-group]").first().waitFor();
+    const owedGroups = (await owedBox.locator("[data-pending-group]").evaluateAll((all) => all.map((one) => one.getAttribute("data-pending-group") + ": " + one.innerText.replace(/\s+/g, " ").trim()))).join(" || ");
+    check("batch: the pending line opens which sizes and colors are owed, and the orders they are on", (await owedBox.locator("[data-pending-group]").count()) === 2 && /^Navy · S: Navy · S 3 pieces Already sent out, with no stock on record .*FO981 .*Dispatched .* 3 1 order line 3 \|\| Navy · M: Navy · M 1 piece On orders not sent out yet: they wait for stock .*FO982 .*New .* 1 1 order line 1$/.test(owedGroups) && (await flat(boss.locator("[data-modal] header"))).includes("4 pieces sold on orders with no stock on record behind them"), owedGroups);
+    await boss.keyboard.press("Escape");
+    await owedBox.waitFor({ state: "detached" });
+
     await boss.goto(BASE + "/orders?status=nostock");
     await boss.locator("main:visible [data-orders]").waitFor();
     const waits = await flat(boss.locator("main:visible [data-orders] tbody"));
