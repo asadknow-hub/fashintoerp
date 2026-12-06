@@ -3294,7 +3294,7 @@ const waMessage = (id, text) => ({
     await admin.goto(BASE + "/staff/new");
     await admin.locator("main:visible select[name=role]").waitFor();
     const offered = await admin.locator("main:visible [name=role] option").allInnerTexts();
-    check("roles: the System Admin can add Staff or an Owner, never a second System Admin", offered.join(",") === "Staff,Rider,Owner", offered.join(","));
+    check("roles: the System Admin can add Staff or an Owner, never a second System Admin", offered.join(",") === "Staff,Logistics Manager,Rider,Owner", offered.join(","));
     await admin.fill('main:visible [name=name]', "Partner Person");
     await admin.fill('main:visible [name=email]', "partner@example.com");
     await admin.fill('main:visible [name=password]', "partner-pass-123");
@@ -3330,10 +3330,10 @@ const waMessage = (id, text) => ({
     check("roles: an Owner can't open the System Admin's account", (await partner.locator("[name=email]:visible").count()) === 0 && !blockedText.includes("owner@example.com") && /not found|could not be found|404/i.test(blockedText), blockedText.slice(0, 200));
     await partner.goto(BASE + "/staff/" + staffId);
     await partner.locator('main:visible [name=email]').waitFor();
-    check("roles: an Owner opens a Staff account, and can't make them an Owner", (await partner.locator("main:visible select[name=role] option").allInnerTexts()).join(",") === "Staff,Rider" && (await partner.locator('main:visible select[name=role]').inputValue()) === "staff");
+    check("roles: an Owner opens a Staff account, and can't make them an Owner", (await partner.locator("main:visible select[name=role] option").allInnerTexts()).join(",") === "Staff,Logistics Manager,Rider" && (await partner.locator('main:visible select[name=role]').inputValue()) === "staff");
     await partner.goto(BASE + "/staff/new");
     await partner.locator('main:visible [name=email]').waitFor();
-    check("roles: an Owner adds Staff or a Rider only", (await partner.locator("main:visible select[name=role] option").allInnerTexts()).join(",") === "Staff,Rider" && (await partner.locator('main:visible select[name=role]').inputValue()) === "staff");
+    check("roles: an Owner adds Staff or a Rider only", (await partner.locator("main:visible select[name=role] option").allInnerTexts()).join(",") === "Staff,Logistics Manager,Rider" && (await partner.locator('main:visible select[name=role]').inputValue()) === "staff");
     await partner.fill('main:visible [name=name]', "Hired By Partner");
     await partner.fill('main:visible [name=email]', "hired@example.com");
     await partner.fill('main:visible [name=password]', "hired-pass-123");

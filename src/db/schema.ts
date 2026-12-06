@@ -55,7 +55,7 @@ export const users = pgTable(
     recoveryHash: text("recovery_hash"),
     // "admin" is the one System Admin, "owner" a partner, "rider" a private
     // delivery rider (who sees only their own orders). See src/lib/roles.ts.
-    role: text("role", { enum: ["admin", "owner", "staff", "rider"] }).notNull().default("staff"),
+    role: text("role", { enum: ["admin", "owner", "staff", "logistics", "rider"] }).notNull().default("staff"),
     active: boolean("active").notNull().default(true),
     // Their job, for the Staff Details page. All optional: a partner may
     // have no salary at all.
@@ -83,7 +83,7 @@ export const users = pgTable(
     createdAt: createdAt(),
   },
   (t) => [
-    check("users_role_known", sql`${t.role} IN ('admin', 'owner', 'staff', 'rider')`),
+    check("users_role_known", sql`${t.role} IN ('admin', 'owner', 'staff', 'logistics', 'rider')`),
     check("users_rider_fee_not_negative", sql`${t.riderFee} IS NULL OR ${t.riderFee} >= 0`),
     check("users_employment_known", sql`${t.employment} IN ('active', 'on_leave', 'left')`),
     check("users_pay_day_real", sql`${t.payDay} IS NULL OR ${t.payDay} BETWEEN 1 AND 31`),

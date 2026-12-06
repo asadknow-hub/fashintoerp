@@ -5,7 +5,7 @@ import type { ActionState } from "@/components/action-form";
 import { db } from "@/db";
 import { deliveryCompanies, orders } from "@/db/schema";
 import { audit } from "@/lib/audit";
-import { requireUser } from "@/lib/auth";
+import { requireDesk } from "@/lib/auth";
 import { type AwbOrder, awbFile, newOrders, pendingAwb } from "@/lib/awb";
 import { pagesChanged } from "@/lib/changed";
 import { formatDateTime, isUuid } from "@/lib/format";
@@ -42,7 +42,7 @@ export type AwbState = {
 };
 
 export async function awbState(): Promise<AwbState> {
-  await requireUser();
+  await requireDesk();
   const { timezone } = await getPrefs();
   const [all, companies] = await Promise.all([
     newOrders(db),
@@ -80,7 +80,7 @@ export async function exportAwb(
   orderIds: string[],
   companyId: string,
 ): Promise<{ error: string } | { file: string; name: string; count: number }> {
-  const user = await requireUser();
+  const user = await requireDesk();
   const ids = Array.isArray(orderIds) ? [...new Set(orderIds.map(String).filter(isUuid))].slice(0, 2000) : [];
   if (ids.length === 0) return { error: "Tick at least one order." };
   if (!isUuid(String(companyId))) return { error: "Choose the delivery company." };
@@ -130,7 +130,7 @@ export async function exportAwb(
 
 // The same file once more, for the export that waits to be confirmed.
 export async function awbFileAgain(): Promise<{ error: string } | { file: string; name: string; count: number }> {
-  await requireUser();
+  await requireDesk();
   const waiting = (await newOrders(db)).filter((order) => order.exportedAt !== null);
   if (waiting.length === 0) return { error: "There is no export waiting to be confirmed." };
   return { file: awbFile(waiting).toString("base64"), name: fileName(waiting.length), count: waiting.length };
@@ -139,7 +139,7 @@ export async function awbFileAgain(): Promise<{ error: string } | { file: string
 // Step 2: the orders that made it into the delivery company's system become
 // "Created in delivery system"; the rest of the export goes back to New.
 export async function confirmAwb(uploadedIds: string[], companyId: string): Promise<ActionState> {
-  const user = await requireUser();
+  const user = await requireDesk();
   const uploaded = new Set(Array.isArray(uploadedIds) ? uploadedIds.map(String).filter(isUuid) : []);
   if (!isUuid(String(companyId))) return { error: "Choose the delivery company." };
   let done: { company: string; made: { id: string; name: string }[]; left: string[] } | { error: string };
@@ -229,7 +229,7 @@ export async function confirmAwb(uploadedIds: string[], companyId: string): Prom
 // The export is called off: nothing was uploaded. Its orders are plain New
 // again.
 export async function cancelAwb(): Promise<ActionState> {
-  const user = await requireUser();
+  const user = await requireDesk();
   const cleared = await db
     .update(orders)
     .set({ awbExportedAt: null, awbExportedByName: null, awbCompanyId: null })

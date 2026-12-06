@@ -331,3 +331,11 @@ body {
     justify-self: end;
   }
 }
+
+/* The Logistics Manager works with the order board, the riders and the
+   delivery status only: no search of the whole system, and on a phone only
+   the tabs that lead somewhere of theirs. (The pages themselves refuse.) */
+body:has([data-desk="logistics"]) [data-search-box],
+body:has([data-desk="logistics"]) [data-phone-tabs] a:is([href="/"], [href="/orders/new"], [href="/products"]) {
+  display: none;
+}

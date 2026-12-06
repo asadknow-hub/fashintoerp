@@ -15,7 +15,7 @@ import {
   Wallet,
 } from "lucide-react";
 import { IntentLink as Link } from "@/components/intent-link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { ActionForm } from "@/components/action-form";
 import { Badge, ExchangeInfo, OrderBadge } from "@/components/ui";
 import { db } from "@/db";
@@ -30,7 +30,7 @@ import {
   products,
   variants,
 } from "@/db/schema";
-import { requireUser } from "@/lib/auth";
+import { getDesk, requireUser } from "@/lib/auth";
 import { colorDot } from "@/lib/colors";
 import { formatDateTime, formatMoney, isUuid, orderName } from "@/lib/format";
 import { getPrefs } from "@/lib/settings";
@@ -125,8 +125,18 @@ const dayIn = (date: Date, timezone: string) =>
 export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
   "use cache: private";
   heldPage();
-  const user = await requireUser();
+  const desk = await getDesk();
   const { id } = await params;
+  // The full order is not the Logistics Manager's: a link to one (from the
+  // riders, the delivery status, a list of the board's tools) shows them
+  // that order on the board instead.
+  if (desk?.role === "logistics") {
+    const [found] = isUuid(id)
+      ? await db.select({ ref: orders.trackingNumber, number: orders.number }).from(orders).where(eq(orders.id, id))
+      : [];
+    redirect("/orders?" + new URLSearchParams({ view: "board", ...(found && { q: found.ref ?? String(found.number) }) }));
+  }
+  const user = await requireUser();
   if (!isUuid(id)) notFound();
 
   const [row] = await db

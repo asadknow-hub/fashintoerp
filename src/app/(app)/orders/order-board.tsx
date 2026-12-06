@@ -75,9 +75,12 @@ export function OrderBoard({
   companies,
   currency,
   hidden = 0,
+  limited = false,
 }: {
   // Orders that did not fit on the board (the newest delivered ones go first).
   hidden?: number;
+  // For the Logistics Manager (see StepsModal).
+  limited?: boolean;
   cards: OrderCard[];
   companies: Company[];
   currency: string;
@@ -340,6 +343,7 @@ export function OrderBoard({
           companies={companies}
           currency={currency}
           preset={opened?.preset}
+          limited={limited}
           onClose={() => setOpened(null)}
         />
       )}

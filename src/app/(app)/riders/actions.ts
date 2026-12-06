@@ -5,7 +5,7 @@ import type { ActionState } from "@/components/action-form";
 import { db } from "@/db";
 import { riderHandovers, users } from "@/db/schema";
 import { audit } from "@/lib/audit";
-import { requireUser } from "@/lib/auth";
+import { requireDesk } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
 import { formatMoney, isUuid, plainNumber, text } from "@/lib/format";
 import { riderCash } from "@/lib/riders";
@@ -32,7 +32,7 @@ const NOT_YOURS = { error: "Only the person the cash was given to, an Owner or t
 
 // "Received": the cash a rider wrote down did arrive.
 export async function confirmHandover(handoverId: string): Promise<ActionState> {
-  const user = await requireUser();
+  const user = await requireDesk();
   if (!isUuid(String(handoverId))) return { error: "That handover no longer exists." };
   const [one] = await db.select().from(riderHandovers).where(eq(riderHandovers.id, handoverId));
   if (!one) return { error: "That handover no longer exists." };
@@ -57,7 +57,7 @@ export async function confirmHandover(handoverId: string): Promise<ActionState> 
 // "Not received": the rider wrote down cash that did not arrive. The line
 // goes, and the cash counts as with the rider again.
 export async function rejectHandover(handoverId: string): Promise<ActionState> {
-  const user = await requireUser();
+  const user = await requireDesk();
   if (!isUuid(String(handoverId))) return { error: "That handover no longer exists." };
   const [one] = await db.select().from(riderHandovers).where(eq(riderHandovers.id, handoverId));
   if (!one) return { error: "That handover no longer exists." };
@@ -92,7 +92,7 @@ export async function receiveCash(
   _state: ActionState,
   form: FormData,
 ): Promise<ActionState> {
-  const user = await requireUser();
+  const user = await requireDesk();
   if (!isUuid(String(riderId))) return { error: "That rider no longer exists." };
   const raw = plainNumber(text(form, "amount"));
   const sum = raw ? Number(raw) : NaN;

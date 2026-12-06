@@ -11,12 +11,13 @@ import { audit } from "@/lib/audit";
 import {
   createSession,
   destroySession,
+  getDesk,
   getRider,
-  getUser,
   hashPassword,
   verifyPassword,
 } from "@/lib/auth";
 import { isTimeZone, text } from "@/lib/format";
+import { homeOf } from "@/lib/roles";
 
 // Wrong tries are counted per email AND per place they come from, so a
 // stranger hammering someone's email only locks out the stranger: the real
@@ -120,14 +121,14 @@ export async function login(
     summary: "Signed in",
   });
   // A rider has one screen, and it is not the office's.
-  redirect(user.role === "rider" ? "/rider" : "/");
+  redirect(homeOf(user.role));
 }
 
 // Ends the session. The screen then loads the sign-in page from scratch, so
 // nothing the person had open stays behind for whoever signs in next.
 export async function logout() {
   // Gone from "who is online" straight away, not after a couple of minutes.
-  const user = (await getUser()) ?? (await getRider());
+  const user = (await getDesk()) ?? (await getRider());
   if (user) await db.update(users).set({ lastSeenAt: null }).where(eq(users.id, user.id));
   await destroySession();
 }

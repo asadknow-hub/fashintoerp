@@ -5,7 +5,7 @@ import { IntentLink as Link } from "@/components/intent-link";
 import { Badge, Block, Empty, PageHeader } from "@/components/ui";
 import { db } from "@/db";
 import { customers, orders, riderHandovers } from "@/db/schema";
-import { requireUser } from "@/lib/auth";
+import { requireDesk } from "@/lib/auth";
 import { formatDateTime, formatMoney, orderName } from "@/lib/format";
 import { builtAt, heldPage } from "@/lib/page-life";
 import { riderCashSql } from "@/lib/riders";
@@ -30,7 +30,7 @@ const dayWords = (day: string) =>
 export default async function RidersPage() {
   "use cache: private";
   heldPage();
-  const [user, { currency, timezone }] = await Promise.all([requireUser(), getPrefs()]);
+  const [user, { currency, timezone }] = await Promise.all([requireDesk(), getPrefs()]);
   const manager = manages(user.role);
   const [riders, withRiders, handovers] = await Promise.all([
     db.execute<{

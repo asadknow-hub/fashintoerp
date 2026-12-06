@@ -302,6 +302,13 @@
       "when": 1796554322814,
       "tag": "0042_riders",
       "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1796558503520,
+      "tag": "0043_logistics_role",
+      "breakpoints": true
     }
   ]
 }

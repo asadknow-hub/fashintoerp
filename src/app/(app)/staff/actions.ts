@@ -53,7 +53,7 @@ function readDetails(form: FormData, mine: Role) {
     email,
     role,
     password,
-    job: { salary, startDate, payDay, employment, duties: role === "rider" ? [] : duties, riderFee },
+    job: { salary, startDate, payDay, employment, duties: role === "rider" || role === "logistics" ? [] : duties, riderFee },
   } as const;
 }
 

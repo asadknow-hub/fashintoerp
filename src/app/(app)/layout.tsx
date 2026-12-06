@@ -12,7 +12,7 @@ import { Shell } from "@/components/shell";
 import { roleLabel } from "@/components/ui";
 import { db } from "@/db";
 import { orders, products, riderHandovers, variants } from "@/db/schema";
-import { requireUser } from "@/lib/auth";
+import { requireDesk } from "@/lib/auth";
 import { manages } from "@/lib/roles";
 import { getSettings } from "@/lib/settings";
 import { waitingForStock } from "@/lib/shelf";
@@ -64,20 +64,22 @@ export default function AppLayout({ children }: LayoutProps<"/">) {
   );
 }
 
-// The menu, with the Staff entry for an Owner or the System Admin.
+// The menu, with the Staff entry for an Owner or the System Admin. The
+// Logistics Manager gets only what is theirs.
 async function RoleNav() {
-  const user = await requireUser();
-  return <Nav manager={user.role !== "staff"} />;
+  const user = await requireDesk();
+  return <Nav manager={manages(user.role)} logistics={user.role === "logistics"} />;
 }
 
 async function BusinessName() {
-  await requireUser();
+  await requireDesk();
   return (await getSettings())?.businessName ?? "ERP";
 }
 
 // The bell: things that need someone's attention right now.
 async function Alerts() {
-  const user = await requireUser();
+  const user = await requireDesk();
+  const logistics = user.role === "logistics";
   const [[stock], [shipping], short, [failed], [cash]] = await Promise.all([
     db
       .select({ low: sql<number>`count(*)::int` })
@@ -110,18 +112,19 @@ async function Alerts() {
   const items = [
     {
       count: shipping.waiting,
-      href: "/orders?status=open",
+      href: logistics ? "/orders?view=board" : "/orders?status=open",
       icon: Truck,
       text: shipping.waiting === 1 ? "order to send out" : "orders to send out",
     },
     {
-      count: short.size,
+      // (Stock is not the Logistics Manager's.)
+      count: logistics ? 0 : short.size,
       href: "/orders?status=nostock",
       icon: PackageX,
       text: short.size === 1 ? "order waiting for stock" : "orders waiting for stock",
     },
     {
-      count: stock.low,
+      count: logistics ? 0 : stock.low,
       href: "/inventory?view=low",
       icon: TriangleAlert,
       text: stock.low === 1 ? "item low or out of stock" : "items low or out of stock",
@@ -178,13 +181,13 @@ async function Alerts() {
 // Every screen says "still here" now and then; Owners and the System Admin
 // are also shown who is online.
 async function WhoIsOnline() {
-  const user = await requireUser();
-  return <Online show={user.role !== "staff"} />;
+  const user = await requireDesk();
+  return <Online show={manages(user.role)} />;
 }
 
 // Who is signed in, with their links.
 async function UserMenu() {
-  const user = await requireUser();
+  const user = await requireDesk();
   const initials = user.name
     .split(/\s+/)
     .slice(0, 2)
@@ -192,6 +195,10 @@ async function UserMenu() {
     .join("");
   const item = "flex w-full items-center gap-2.5 px-3 py-2.5 text-sm hover:bg-stone-50";
   return (
+    <>
+    {/* Tells the page frame who is here: the Logistics Manager has no
+        search and fewer tabs on a phone (see globals.css). */}
+    <span hidden data-desk={user.role} />
     <Menu
       label="Your account"
       button={
@@ -213,10 +220,12 @@ async function UserMenu() {
         {user.email}
         <span className="block font-semibold text-stone-700">{roleLabel[user.role]}</span>
       </p>
-      <Link href="/settings" className={item}>
-        <Settings className="size-4 text-stone-500" /> Settings
-      </Link>
-      {user.role !== "staff" && (
+      {user.role !== "logistics" && (
+        <Link href="/settings" className={item}>
+          <Settings className="size-4 text-stone-500" /> Settings
+        </Link>
+      )}
+      {manages(user.role) && (
         <Link href="/staff" className={item}>
           <UserCog className="size-4 text-stone-500" /> Staff
         </Link>
@@ -225,5 +234,6 @@ async function UserMenu() {
         <SignOut className={item + " w-full cursor-pointer disabled:opacity-50"} />
       </div>
     </Menu>
+    </>
   );
 }

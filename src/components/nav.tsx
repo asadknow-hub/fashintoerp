@@ -136,7 +136,16 @@ const lit = "bg-brand-100 text-brand";
 
 // `manager` is whether an Owner or the System Admin is signed in: they get
 // the entries marked for them.
-export function Nav({ manager }: { manager: boolean }) {
+// The Logistics Manager's whole menu.
+const logisticsMenu: Entry[] = menu
+  .filter((entry) => entry.label === "Orders")
+  .map((entry) => ({
+    ...entry,
+    href: "/orders?view=board",
+    items: entry.items?.filter((item) => ["Order Board", "Delivery Status", "Riders"].includes(item.label)),
+  }));
+
+export function Nav({ manager, logistics = false }: { manager: boolean; logistics?: boolean }) {
   const here = usePlace();
   // The section you are in is the one that is open. Arrows clicked by hand
   // win until you move to another section.
@@ -150,7 +159,7 @@ export function Nav({ manager }: { manager: boolean }) {
 
   return (
     <nav className="flex min-h-0 flex-col gap-0.5 overflow-y-auto">
-      {menu
+      {(logistics ? logisticsMenu : menu)
         .filter((entry) => manager || !entry.manager)
         .map((entry) => {
         const inside = here.section === entry.label;

@@ -174,6 +174,7 @@ export function StepsModal({
   currency,
   preset,
   start = "steps",
+  limited = false,
   onClose,
 }: {
   order: OrderCard;
@@ -181,6 +182,9 @@ export function StepsModal({
   currency: string;
   preset?: Stage;
   start?: ActionView;
+  // For the Logistics Manager: the steps and Cancel only. No return or
+  // exchange, and no way into the full order or the settings.
+  limited?: boolean;
   onClose: () => void;
 }) {
   const [result, run, pending] = useActionState(setOrderProgress.bind(null, order.id), null);
@@ -821,7 +825,7 @@ export function StepsModal({
               This order was exchanged with <b>{order.exchangedWith}</b>. A return or another
               exchange is made on that order, since the customer now has its pieces.
             </p>
-          ) : isDelivered ? (
+          ) : isDelivered && limited ? null : isDelivered ? (
             <div className="grid grid-cols-2 gap-2 border-t border-stone-200 pt-3">
               <button type="button" onClick={() => setView("return")} className="btn-secondary">
                 <Undo2 className="size-4" /> Create Return
@@ -845,22 +849,26 @@ export function StepsModal({
               >
                 <Ban className="size-4" /> Cancel Order
               </button>
-              <p className="mt-1.5 text-center text-xs text-stone-500">
-                A return or an exchange can be created once the order is delivered.
-              </p>
+              {!limited && (
+                <p className="mt-1.5 text-center text-xs text-stone-500">
+                  A return or an exchange can be created once the order is delivered.
+                </p>
+              )}
             </div>
           )}
         </div>
         </div>
 
         <footer className="flex flex-wrap items-center gap-2 border-t border-stone-200 bg-stone-50 px-4 py-3">
-          <Link
-            href={`/orders/${order.id}`}
-            onClick={onClose}
-            className="text-xs font-semibold text-brand hover:underline"
-          >
-            Open the full order
-          </Link>
+          {!limited && (
+            <Link
+              href={`/orders/${order.id}`}
+              onClick={onClose}
+              className="text-xs font-semibold text-brand hover:underline"
+            >
+              Open the full order
+            </Link>
+          )}
           <span className="ml-auto flex gap-2">
             <button type="button" onClick={onClose} className="btn-secondary">
               Close

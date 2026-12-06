@@ -51,6 +51,7 @@ export function StaffFields({
   const [employment, setEmployment] = useState<Employment>(staff?.employment ?? "active");
   const [role, setRole] = useState<Role>(staff?.role ?? "staff");
   const rider = role === "rider";
+  const logistics = role === "logistics";
   return (
     <div className="grid gap-x-4 gap-y-3.5 sm:grid-cols-2">
       <label className="block">
@@ -93,6 +94,8 @@ export function StaffFields({
             ? "You can't change your own role."
             : rider
               ? "A private delivery rider: signs in on their phone and sees only the orders given to them, nothing else."
+              : logistics
+              ? "Gets orders out: sees only the order board, the riders and the delivery status. No products, accounts, customers or reports."
               : mine === "admin"
               ? "An Owner is a partner: they manage staff and settings."
               : "Only the System Admin can add an Owner."}
@@ -231,7 +234,7 @@ export function StaffFields({
         </label>
       )}
 
-      <fieldset className={"sm:col-span-2" + (rider ? " hidden" : "")} data-duties>
+      <fieldset className={"sm:col-span-2" + (rider || logistics ? " hidden" : "")} data-duties>
         <legend className="mb-1 block text-xs font-semibold text-stone-800">Duties</legend>
         <div className="grid gap-2 sm:grid-cols-2">
           {DUTIES.map((duty) => (

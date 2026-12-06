@@ -1,0 +1,2 @@
+ALTER TABLE "users" DROP CONSTRAINT "users_role_known";--> statement-breakpoint
+ALTER TABLE "users" ADD CONSTRAINT "users_role_known" CHECK ("users"."role" IN ('admin', 'owner', 'staff', 'logistics', 'rider'));

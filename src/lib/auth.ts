@@ -7,7 +7,7 @@ import { redirect } from "next/navigation";
 import { cache } from "react";
 import { db, readAgain } from "@/db";
 import { sessions, users } from "@/db/schema";
-import { manages, type OfficeRole } from "@/lib/roles";
+import { type DeskRole, homeOf, manages, type OfficeRole } from "@/lib/roles";
 
 const scryptAsync = promisify(scrypt) as (
   password: string,
@@ -24,6 +24,8 @@ export type CurrentUser = {
   email: string;
   role: OfficeRole;
 };
+// Someone of the office, or the Logistics Manager.
+export type DeskUser = { id: string; name: string; email: string; role: DeskRole };
 // A private delivery rider who is signed in.
 export type CurrentRider = { id: string; name: string; email: string; role: "rider" };
 
@@ -115,10 +117,18 @@ const signedIn = cache(async () => {
 
 // The signed-in user of the office, or null.
 //
-// A rider is never one: to every page, action and file of the system itself
-// a rider is the same as someone who is not signed in. What a rider may see
-// and do is only what asks for them by name, with getRider.
+// A rider is never one, and neither is the Logistics Manager: to every
+// page, action and file of the system itself they are the same as someone
+// who is not signed in. What they may see and do is only what asks for them
+// by name, with getRider or getDesk.
 export async function getUser(): Promise<CurrentUser | null> {
+  const who = await signedIn();
+  return who && who.role !== "rider" && who.role !== "logistics" ? { ...who, role: who.role } : null;
+}
+// The signed-in user of the office or the Logistics Manager, or null. Only
+// for what the Logistics Manager works with: the order board and what is
+// done from it, the riders, the delivery status.
+export async function getDesk(): Promise<DeskUser | null> {
   const who = await signedIn();
   return who && who.role !== "rider" ? { ...who, role: who.role } : null;
 }
@@ -132,7 +142,16 @@ export async function getRider(): Promise<CurrentRider | null> {
 // Use at the top of every page and action that needs a signed-in user.
 export async function requireUser() {
   const user = await getUser();
-  // (A rider is sent to the one screen that is theirs.)
+  // (A rider or the Logistics Manager is sent to what is theirs.)
+  if (!user) {
+    const who = await signedIn();
+    redirect(who ? homeOf(who.role) : "/login");
+  }
+  return user;
+}
+// Use at the top of what the Logistics Manager may also see and do.
+export async function requireDesk() {
+  const user = await getDesk();
   if (!user) redirect((await getRider()) ? "/rider" : "/login");
   return user;
 }
@@ -140,7 +159,10 @@ export async function requireUser() {
 // Use at the top of the rider's own screen and of everything it can do.
 export async function requireRider() {
   const rider = await getRider();
-  if (!rider) redirect((await getUser()) ? "/" : "/login");
+  if (!rider) {
+    const who = await signedIn();
+    redirect(who ? homeOf(who.role) : "/login");
+  }
   return rider;
 }
 

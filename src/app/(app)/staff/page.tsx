@@ -86,6 +86,8 @@ export default async function StaffPage() {
                           ? "blue"
                           : person.role === "rider"
                             ? "amber"
+                            : person.role === "logistics"
+                              ? "green"
                             : "gray"
                     }
                   >

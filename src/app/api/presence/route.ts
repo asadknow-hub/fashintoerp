@@ -2,7 +2,8 @@ import { and, asc, eq, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { users } from "@/db/schema";
 import { after } from "next/server";
-import { getUser } from "@/lib/auth";
+import { getDesk } from "@/lib/auth";
+import { manages } from "@/lib/roles";
 import { copyIfDue } from "@/lib/backup";
 
 // Someone whose screen checked in within this long is "online". Screens
@@ -14,13 +15,13 @@ const ONLINE_SECONDS = 150;
 // the System Admin gets back who is online, and when everyone else was last
 // seen; staff only check in.
 export async function POST() {
-  const user = await getUser();
+  const user = await getDesk();
   if (!user) return new Response("Please sign in.", { status: 401 });
   await db.update(users).set({ lastSeenAt: sql`now()` }).where(eq(users.id, user.id));
   // Once a day, the first screen that checks in also has the system save
   // its safety copy, after this answer has gone out.
   after(copyIfDue);
-  if (user.role === "staff") return Response.json({ people: [] }, noStore);
+  if (!manages(user.role)) return Response.json({ people: [] }, noStore);
 
   const people = await db
     .select({

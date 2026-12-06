@@ -26,6 +26,7 @@ export function SearchBox() {
   return (
     <form
       role="search"
+      data-search-box
       className="relative min-w-0 flex-1 sm:w-72 sm:flex-none lg:w-80"
       onSubmit={(event) => {
         event.preventDefault();

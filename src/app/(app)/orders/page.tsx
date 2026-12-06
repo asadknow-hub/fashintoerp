@@ -20,7 +20,7 @@ import {
   products,
   variants,
 } from "@/db/schema";
-import { requireUser } from "@/lib/auth";
+import { requireDesk } from "@/lib/auth";
 import {
   formatDate,
   formatDateTime,
@@ -118,9 +118,14 @@ export default async function OrdersPage({
 }: PageProps<"/orders">) {
   "use cache: private";
   heldPage();
-  await requireUser();
+  const user = await requireDesk();
   const params = await searchParams;
   const q = typeof params.q === "string" ? params.q.trim().slice(0, 80) : "";
+  // The Logistics Manager has the board, and only the board.
+  const logistics = user.role === "logistics";
+  if (logistics && (params.view !== "board" || params.product || params.status)) {
+    redirect("/orders?" + new URLSearchParams({ view: "board", ...(q && { q }) }));
+  }
   const status = typeof params.status === "string" ? params.status : "";
   const filter = filters.find((f) => f.key === status) ?? filters[0];
   // The same orders as cards in columns, one column per step.
@@ -829,6 +834,7 @@ export default async function OrdersPage({
 
       {board ? (
         <OrderBoard
+          limited={logistics}
           currency={currency}
           hidden={Math.max(0, total - rows.length)}
           // Newest first inside each column, as on the list.

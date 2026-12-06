@@ -3,7 +3,7 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import { orderItems, orders, products, variants } from "@/db/schema";
-import { requireUser } from "@/lib/auth";
+import { requireDesk } from "@/lib/auth";
 import { isUuid, sortSizes, variantLabel } from "@/lib/format";
 
 // "Stock list" on the Order Board: the pieces a column's orders need, added
@@ -21,7 +21,7 @@ export type StockList = {
 };
 
 export async function stockList(ids: string[]): Promise<StockList> {
-  await requireUser();
+  await requireDesk();
   const wanted = (Array.isArray(ids) ? ids : []).filter(isUuid).slice(0, 2000);
   if (wanted.length === 0) return { orders: 0, pieces: 0, products: [] };
   const rows = await db

@@ -1714,6 +1714,87 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await other.close();
   }
 
+  /* ---------- The Logistics Manager ---------- */
+  {
+    await boss.goto(BASE + "/staff/new");
+    await boss.locator("main:visible [name=name]").fill("Kamran Logistics");
+    await boss.locator("main:visible [name=email]").fill("kamran.logistics@example.com");
+    await boss.locator("main:visible select[name=role]").selectOption("logistics");
+    const hint = await flat(boss.locator("main:visible [data-role-hint]"));
+    const dutiesShown = await boss.locator("main:visible [data-duties]").isVisible();
+    await boss.locator("main:visible [name=password]").fill("logistics-pass-123");
+    await boss.locator('main:visible button[type=submit]:has-text("Add")').first().click();
+    await boss.waitForURL(BASE + "/staff");
+    check("logistics: a Logistics Manager is added on the Staff page", hint.includes("sees only the order board, the riders and the delivery status") && !dutiesShown && sql("select role from users where email = 'kamran.logistics@example.com'") === "logistics" && (await flat(boss.locator("main:visible"))).includes("Logistics Manager"), hint);
+
+    const e = await newOrder(staff, "Logistics Customer E", "+971501110005", [["White", "M", 1]], null);
+    const ref = sql(`select tracking_number from orders where id = '${e}'`);
+    const desk = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const lm = await desk.newPage();
+    lm.on("pageerror", (err) => errors.push(String(err)));
+    lm.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+    await lm.goto(BASE + "/login");
+    await lm.fill("[name=email]", "kamran.logistics@example.com");
+    await lm.fill("[name=password]", "logistics-pass-123");
+    await lm.click("button[type=submit]");
+    await lm.waitForURL(BASE + "/orders?view=board");
+    await lm.locator("[data-board]:visible [data-card]").first().waitFor();
+    const menuLines = (await lm.locator("[data-sidebar] nav a").allInnerTexts()).map((x) => x.trim()).join("|");
+    check("logistics: signing in opens the order board; the menu has the board, the delivery status and the riders, and nothing else", menuLines === "Orders|Order Board|Delivery Status|Riders" && !(await lm.locator("[data-search-box]").isVisible()) && (await flat(lm.locator("[data-role]"))) === "Logistics Manager", menuLines);
+    const went = [];
+    for (const path of ["/", "/orders", "/orders?status=open", "/orders/new", "/products", "/inventory", "/inventory/new", "/customers", "/accounts", "/accounts/pnl", "/accounts/receipts", "/accounts/marketing", "/purchases", "/reports", "/staff", "/staff/new", "/activity", "/settings", "/search?q=Customer", "/rider"]) {
+      await lm.goto(BASE + path);
+      await lm.locator("[data-board]:visible").waitFor();
+      if (lm.url() !== BASE + "/orders?view=board") went.push(path + " -> " + lm.url());
+    }
+    check("logistics: every other page sends the Logistics Manager back to the board", went.length === 0, went.join(" "));
+    await lm.goto(BASE + "/orders/" + e);
+    await lm.locator(`[data-board]:visible [data-card]:has-text("${ref}")`).waitFor();
+    check("logistics: a link to an order shows that order on the board, not the full order", lm.url() === `${BASE}/orders?view=board&q=${ref}` && (await lm.locator("[data-board]:visible [data-card]").count()) === 1, lm.url());
+    const closed = [];
+    for (const path of ["/api/backup", "/api/backup/latest", "/api/receipts", "/api/delivery-status"]) {
+      const answer = await lm.request.post(BASE + path, { maxRedirects: 0 });
+      if (answer.status() !== 401) closed.push(path + " " + answer.status());
+    }
+    const seen = await lm.request.post(BASE + "/api/presence");
+    check("logistics: the office's downloads and uploads refuse the Logistics Manager; nobody else is listed as online to them", closed.length === 0 && seen.status() === 200 && JSON.stringify(await seen.json()) === '{"people":[]}', closed.join(" ") + " " + seen.status());
+
+    // The order is processed from the board.
+    const pop = dialog(lm);
+    const open = async () => {
+      await lm.locator(`[data-board]:visible [data-card] button[aria-label="Open order ${ref}"]`).click();
+      await pop.locator("[data-first-step]").waitFor();
+    };
+    const save = async () => {
+      await pop.locator("button[type=submit]").click();
+      await pop.waitFor({ state: "hidden" });
+    };
+    await open();
+    const popText = await flat(pop);
+    await pop.locator("label:has-text('Created in delivery portal')").click();
+    await pop.locator('select[aria-label="Delivery company"]').selectOption({ index: 1 });
+    await save();
+    check("logistics: the pop-up has the steps and Cancel, and no way into the full order, a return or an exchange", popText.includes("Logistics Customer E") && popText.includes("Cancel Order") && !popText.includes("Open the full order") && !popText.includes("return or an exchange") && order(e, "status || '|' || (delivery_company_id is not null)") === "confirmed|true", order(e, "status"));
+    await open();
+    await pop.locator("label:has-text('Dispatched')").click();
+    await pop.locator("label:has-text('Delivered')").click();
+    await save();
+    await lm.locator(`[data-board]:visible [data-column="delivered"] [data-card]:has-text("${ref}")`).waitFor();
+    await open();
+    const after = await flat(pop);
+    await lm.keyboard.press("Escape");
+    check("logistics: the order is moved on to Delivered from the board, in the Logistics Manager's name", order(e, "status") === "delivered" && !after.includes("Create Return") && !after.includes("Create Exchange") && sql(`select count(*) from audit_log where order_id = '${e}' and user_name = 'Kamran Logistics'`) !== "0", order(e, "status") + " " + after.slice(-120));
+
+    // The riders and the delivery status are theirs too, to look at.
+    await lm.goto(BASE + "/riders");
+    await lm.locator("main:visible [data-riders]").waitFor();
+    const ridersPage = await flat(lm.locator("main:visible"));
+    await lm.goto(BASE + "/delivery-status");
+    await lm.locator("main:visible h1").first().waitFor();
+    check("logistics: the riders and the delivery status open; adding a rider and the Excel upload stay with an Owner", ridersPage.includes("Bilal Rider") && !ridersPage.includes("Add rider") && lm.url() === BASE + "/delivery-status" && (await lm.locator("main:visible [data-upload-status]").count()) === 0);
+    await desk.close();
+  }
+
   check("no problems recorded on the server", sql("select count(*) from error_log where at > now() - interval '10 minutes'") === "0", sql("select message from error_log order by at desc limit 1"));
   check("no browser errors", errors.length === 0, errors.slice(0, 4).join(" | "));
   await browser.close();

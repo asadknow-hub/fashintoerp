@@ -1,4 +1,4 @@
-import { getUser } from "@/lib/auth";
+import { getDesk } from "@/lib/auth";
 import { compareSnapshot, readSnapshot } from "@/lib/snapshot";
 
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -9,7 +9,7 @@ const refuse = (error: string, status = 200) => Response.json({ error }, { statu
 // "Compare Snapshot": takes the delivery company's Excel export and answers
 // with how it reads next to the orders. The file is not kept.
 export async function POST(request: Request) {
-  const user = await getUser();
+  const user = await getDesk();
   if (!user) return refuse("Please sign in again.", 401);
   let form: FormData;
   try {

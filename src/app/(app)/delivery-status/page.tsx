@@ -13,7 +13,8 @@ import { Fresh } from "@/components/fresh";
 import { IntentLink as Link } from "@/components/intent-link";
 import { db } from "@/db";
 import { customers, deliveryCompanies, orders } from "@/db/schema";
-import { requireUser } from "@/lib/auth";
+import { requireDesk } from "@/lib/auth";
+import { manages } from "@/lib/roles";
 import { type DeliveryStage, deliveryStages } from "@/lib/delivery-stages";
 import { actionDay, lastUploads, stageOf } from "@/lib/delivery-status";
 import { formatDateTime, formatMoney, isUuid, orderName } from "@/lib/format";
@@ -68,7 +69,7 @@ export default async function DeliveryStatusPage({ searchParams }: PageProps<"/d
   "use cache: private";
   heldPage();
   const [user, params, { currency, timezone }] = await Promise.all([
-    requireUser(),
+    requireDesk(),
     searchParams,
     getPrefs(),
   ]);
@@ -157,7 +158,7 @@ export default async function DeliveryStatusPage({ searchParams }: PageProps<"/d
     lastUploads(),
   ]);
 
-  const canUpload = user.role !== "staff";
+  const canUpload = manages(user.role);
   const active = companies.filter((company) => company.active);
   // The filter offers the companies in use, and the one being looked at.
   const offered = companies.filter((company) => company.active || company.id === companyId);

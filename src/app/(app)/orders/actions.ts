@@ -20,7 +20,7 @@ import {
 } from "@/db/schema";
 import { audit, orderSubject } from "@/lib/audit";
 import { ridersToChoose } from "@/lib/riders";
-import { requireUser } from "@/lib/auth";
+import { requireDesk, requireUser } from "@/lib/auth";
 import {
   amount,
   cleanPhone,
@@ -894,7 +894,7 @@ export type DuplicateGroup = {
 };
 
 export async function findDuplicates(): Promise<DuplicateGroup[]> {
-  await requireUser();
+  await requireDesk();
   const { timezone, currency } = await getPrefs();
   const rows = await db
     .select({
@@ -1030,7 +1030,7 @@ export async function findDuplicates(): Promise<DuplicateGroup[]> {
 // "These are different orders" on a group of possible duplicates: they are
 // not shown together again.
 export async function notDuplicates(orderIds: string[]): Promise<ActionState> {
-  const user = await requireUser();
+  const user = await requireDesk();
   const ids = Array.isArray(orderIds) ? orderIds.map(String).filter(isUuid).slice(0, 50) : [];
   if (ids.length < 2) return { error: "Nothing to mark." };
   const marked = await db
@@ -1054,7 +1054,7 @@ export async function notDuplicates(orderIds: string[]): Promise<ActionState> {
 // board's pop-up: anyone can change what the delivery company is told
 // ("Open to Check Allowed", "Call before coming"…), or empty it.
 export async function setInstruction(orderId: string, typed: string): Promise<ActionState> {
-  const user = await requireUser();
+  const user = await requireDesk();
   if (!isUuid(String(orderId))) return { error: "Order not found." };
   const instruction = upTo(300, String(typed ?? "").trim().replace(/\s+/g, " ")) || null;
   const [order] = await db
@@ -1352,7 +1352,7 @@ export async function setOrderProgress(
   _state: ActionState,
   form: FormData,
 ): Promise<ActionState> {
-  const user = await requireUser();
+  const user = await requireDesk();
   if (!isUuid(orderId)) return { error: "Order not found." };
   // A later step means the earlier ones happened too.
   const delivered = form.get("delivered") === "on";
@@ -1551,7 +1551,7 @@ export async function setOrderProgress(
 
 // The riders an order can be given to, for the "Actions" pop-up.
 export async function ridersForOrders() {
-  await requireUser();
+  await requireDesk();
   return ridersToChoose();
 }
 
@@ -1569,7 +1569,7 @@ export async function cancelOrder(
   _state: ActionState,
   form: FormData,
 ): Promise<ActionState> {
-  const user = await requireUser();
+  const user = await requireDesk();
   if (!isUuid(orderId)) return { error: "Order not found." };
   const opened = form.get("opened") === "on";
   const fee = opened ? amount(form, "cancelFee") : null;
