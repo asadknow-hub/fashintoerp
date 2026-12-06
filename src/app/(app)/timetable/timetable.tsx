@@ -1,7 +1,7 @@
 "use client";
 
 import { Coffee, Plus, Trash2 } from "lucide-react";
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { confirmBox } from "@/components/ask";
 import { Modal } from "@/components/modal";
 import { Empty } from "@/components/ui";
@@ -149,42 +149,12 @@ function Clock({
   );
 }
 
-/* ---------- Choosing a time ---------- */
+/* ---------- Picking times on the clock ---------- */
 
-function TimeSelect({
-  label,
-  value,
-  onChange,
-  end = false,
-}: {
-  label: string;
-  value: number;
-  onChange: (minute: number) => void;
-  // An end can be midnight: "24:00", last in the list.
-  end?: boolean;
-}) {
-  const steps = Array.from({ length: DAY / STEP }, (_, index) => index * STEP);
-  const options = end ? [...steps.slice(1), 0] : steps;
-  return (
-    <label className="block">
-      <span className="mb-1 block text-xs font-semibold text-stone-800">{label}</span>
-      <select
-        aria-label={label}
-        value={value}
-        onChange={(event) => onChange(Number(event.target.value))}
-        className="input tabular-nums"
-      >
-        {options.map((minute) => (
-          <option key={minute} value={minute}>
-            {end ? clockEnd(minute) : clock(minute)}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
-}
-
-/* ---------- Adding or changing a shift ---------- */
+// What a tap on the dial sets: when the shift starts, when it ends, or when
+// the break starts.
+type Hand = "start" | "end" | "break";
+const HAND_LABEL: Record<Hand, string> = { start: "Starts", end: "Ends", break: "Break at" };
 
 type Draft = {
   id: string | null;
@@ -192,37 +162,249 @@ type Draft = {
   weekdays: number[];
   startMin: number;
   endMin: number;
-  hasBreak: boolean;
+  // How long the break is, in minutes (0 = no break), and when it starts.
+  breakLength: number;
   breakStartMin: number;
-  breakEndMin: number;
 };
+
+// The breaks that are offered: minutes, then hours.
+const BREAKS = [15, 30, 45, 60, 90, 120];
+const breakSaid = (minutes: number) => hoursSaid(minutes);
+
+// The break kept inside its shift: at least a quarter of an hour of work
+// before it and after it. One that is too long for the shift is dropped.
+function fitBreak(draft: Draft): Draft {
+  if (draft.breakLength === 0) return draft;
+  const room = lengthOf(draft) - draft.breakLength - STEP;
+  if (room < STEP) return { ...draft, breakLength: 0 };
+  const after = Math.min(room, Math.max(STEP, (draft.breakStartMin - draft.startMin + DAY) % DAY));
+  return { ...draft, breakStartMin: (draft.startMin + after) % DAY };
+}
+// A break of that length, put in the middle of the shift.
+function midBreak(draft: Draft, length: number): Draft {
+  const after = Math.round((lengthOf(draft) - length) / 2 / STEP) * STEP;
+  return fitBreak({ ...draft, breakLength: length, breakStartMin: (draft.startMin + after) % DAY });
+}
+
+const RING = 108;
+// The minute of the day under the pointer, to the quarter hour.
+const minuteUnder = (event: { clientX: number; clientY: number }, svg: SVGSVGElement) => {
+  const box = svg.getBoundingClientRect();
+  const x = ((event.clientX - box.left) / box.width) * SIZE - MID;
+  const y = ((event.clientY - box.top) / box.height) * SIZE - MID;
+  const turn = (Math.atan2(x, -y) + 2 * Math.PI) % (2 * Math.PI);
+  return (Math.round(((turn / (2 * Math.PI)) * DAY) / STEP) * STEP) % DAY;
+};
+
+// The clock of the shift form: the shift is the thick arc, with a handle at
+// its start and at its end, and the break is the pale stretch in it. A tap
+// (or a drag) on the dial sets the time of the hand that is chosen; a
+// handle can also be dragged itself.
+function Dial({
+  draft,
+  hand,
+  color,
+  onHand,
+  onPick,
+}: {
+  draft: Draft;
+  hand: Hand;
+  color: string;
+  onHand: (hand: Hand) => void;
+  onPick: (hand: Hand, minute: number) => void;
+}) {
+  // The hand being dragged; and a handle that was pressed but not moved yet
+  // (pressed and let go without moving, it was a tap for the chosen hand).
+  const dragging = useRef<Hand | null>(null);
+  const pressed = useRef<Hand | null>(null);
+  const length = lengthOf(draft);
+  const breakAfter = (draft.breakStartMin - draft.startMin + DAY) % DAY;
+  const handles: { hand: Hand; minute: number }[] = [
+    { hand: "start", minute: draft.startMin },
+    { hand: "end", minute: draft.endMin },
+    ...(draft.breakLength > 0 ? [{ hand: "break" as const, minute: draft.breakStartMin }] : []),
+  ];
+  // The handle under the pointer, if it is on one (the chosen one first).
+  const handleUnder = (event: { clientX: number; clientY: number }, svg: SVGSVGElement) => {
+    const box = svg.getBoundingClientRect();
+    const x = ((event.clientX - box.left) / box.width) * SIZE;
+    const y = ((event.clientY - box.top) / box.height) * SIZE;
+    return [...handles]
+      .sort((a, b) => Number(b.hand === hand) - Number(a.hand === hand))
+      .find((one) => {
+        const [hx, hy] = point(one.minute, RING);
+        return Math.hypot(hx - x, hy - y) < 19;
+      })?.hand;
+  };
+  const shown = hand === "start" ? clock(draft.startMin) : hand === "end" ? clockEnd(draft.endMin) : clock(draft.breakStartMin);
+
+  return (
+    <svg
+      viewBox={`0 0 ${SIZE} ${SIZE}`}
+      className="mx-auto block w-full max-w-[17.5rem] cursor-pointer touch-none select-none"
+      role="img"
+      aria-label="24-hour clock: tap or drag to set the time"
+      data-shift-dial
+      onPointerDown={(event) => {
+        const svg = event.currentTarget;
+        svg.setPointerCapture(event.pointerId);
+        const grabbed = handleUnder(event, svg);
+        if (grabbed && grabbed !== hand) {
+          pressed.current = grabbed;
+          return;
+        }
+        dragging.current = hand;
+        onPick(hand, minuteUnder(event, svg));
+      }}
+      onPointerMove={(event) => {
+        const minute = minuteUnder(event, event.currentTarget);
+        // Another hand's handle, pulled away: that hand is the one being set.
+        if (pressed.current && minute !== handles.find((one) => one.hand === pressed.current)?.minute) {
+          dragging.current = pressed.current;
+          pressed.current = null;
+          onHand(dragging.current);
+        }
+        if (dragging.current) onPick(dragging.current, minute);
+      }}
+      onPointerUp={(event) => {
+        if (pressed.current) {
+          pressed.current = null;
+          dragging.current = hand;
+          onPick(hand, minuteUnder(event, event.currentTarget));
+        }
+        // The start is set: the end is next.
+        if (dragging.current === "start") onHand("end");
+        dragging.current = null;
+      }}
+      onPointerCancel={() => {
+        dragging.current = null;
+        pressed.current = null;
+      }}
+    >
+      <circle cx={MID} cy={MID} r={MID - 2} className="fill-white stroke-stone-200" strokeWidth={1.5} />
+      {Array.from({ length: 24 }, (_, hour) => {
+        const [x1, y1] = point(hour * 60, 141);
+        const [x2, y2] = point(hour * 60, hour % 6 === 0 ? 132 : 136);
+        const [tx, ty] = point(hour * 60, 154);
+        return (
+          <g key={hour}>
+            <line x1={x1} y1={y1} x2={x2} y2={y2} className="stroke-stone-400" strokeWidth={hour % 6 === 0 ? 2 : 1} />
+            <text
+              x={tx}
+              y={ty}
+              textAnchor="middle"
+              dominantBaseline="central"
+              className={hour % 6 === 0 ? "fill-stone-900 font-bold" : "fill-stone-600"}
+              fontSize={hour % 6 === 0 ? 13 : 11}
+            >
+              {String(hour).padStart(2, "0")}
+            </text>
+          </g>
+        );
+      })}
+      <circle cx={MID} cy={MID} r={RING} fill="none" className="stroke-stone-100" strokeWidth={24} />
+      {/* The shift, and the break in it. */}
+      <path d={arc(draft.startMin, draft.startMin + length, RING)} fill="none" stroke={color} strokeWidth={24} strokeLinecap="round" />
+      {draft.breakLength > 0 && (
+        <path
+          d={arc(draft.startMin + breakAfter, draft.startMin + breakAfter + draft.breakLength, RING)}
+          fill="none"
+          stroke="#fde68a"
+          strokeWidth={24}
+          data-dial-break
+        />
+      )}
+      {handles.map((one) => {
+        const [x, y] = point(one.minute, RING);
+        const on = one.hand === hand;
+        return (
+          <g key={one.hand} data-dial-handle={one.hand}>
+            {on && <circle cx={x} cy={y} r={19} fill={one.hand === "break" ? "#d97706" : color} fillOpacity={0.2} />}
+            <circle
+              cx={x}
+              cy={y}
+              r={one.hand === "break" ? 9 : 12}
+              fill={one.hand === "end" ? "#fff" : one.hand === "break" ? "#d97706" : color}
+              stroke={one.hand === "break" ? "#fff" : color}
+              strokeWidth={one.hand === "end" ? 5 : 3}
+            />
+            {one.hand === "start" && <circle cx={x} cy={y} r={4} fill="#fff" />}
+          </g>
+        );
+      })}
+      <text x={MID} y={MID - 22} textAnchor="middle" className="fill-stone-500 font-semibold" fontSize={12}>
+        {HAND_LABEL[hand]}
+      </text>
+      <text
+        x={MID}
+        y={MID + 4}
+        textAnchor="middle"
+        dominantBaseline="central"
+        className="fill-stone-900 font-extrabold tabular-nums"
+        fontSize={34}
+        data-dial-time
+      >
+        {shown}
+      </text>
+      <text x={MID} y={MID + 30} textAnchor="middle" className="fill-stone-500" fontSize={10.5}>
+        tap the clock
+      </text>
+    </svg>
+  );
+}
+
+/* ---------- Adding or changing a shift ---------- */
 
 function ShiftForm({
   people,
   draft: first,
+  colorOf,
   onClose,
 }: {
   people: Person[];
   draft: Draft;
+  colorOf: (userId: string) => string;
   onClose: () => void;
 }) {
   const [draft, setDraft] = useState(first);
+  // The hand the clock sets. (With no break there is no break hand.)
+  const [chosen, setHand] = useState<Hand>("start");
   const [error, setError] = useState<string | null>(null);
   const [working, work] = useTransition();
-  const set = (change: Partial<Draft>) => setDraft((current) => ({ ...current, ...change }));
+  const set = (change: Partial<Draft>) => setDraft((current) => fitBreak({ ...current, ...change }));
+  const hand: Hand = chosen === "break" && draft.breakLength === 0 ? "start" : chosen;
   const editing = draft.id !== null;
   const length = lengthOf(draft);
+  const breakEnd = (draft.breakStartMin + draft.breakLength) % DAY;
 
-  const withBreak = (on: boolean) => {
-    if (!on) return set({ hasBreak: false });
-    // A break of an hour (a quarter of one in a short shift), half way through.
-    const long = length > 180 ? 60 : STEP;
-    const after = Math.max(STEP, Math.floor((length - long) / 2 / STEP) * STEP);
-    set({
-      hasBreak: true,
-      breakStartMin: (draft.startMin + after) % DAY,
-      breakEndMin: (draft.startMin + after + long) % DAY,
+  // A time picked on the clock (or with the arrow keys) for one of the hands.
+  const pick = (which: Hand, minute: number) => {
+    setError(null);
+    setDraft((current) => {
+      // (A start put where the end is pushes the end on: the shift keeps its length.)
+      if (which === "start") {
+        return fitBreak({
+          ...current,
+          startMin: minute,
+          endMin: minute === current.endMin ? (minute + lengthOf(current)) % DAY : current.endMin,
+        });
+      }
+      if (which === "end") return minute === current.startMin ? current : fitBreak({ ...current, endMin: minute });
+      return fitBreak({ ...current, breakStartMin: minute });
     });
+  };
+  const timeOf = (which: Hand) =>
+    which === "start" ? draft.startMin : which === "end" ? draft.endMin : draft.breakStartMin;
+  const setBreak = (minutes: number) => {
+    setError(null);
+    if (minutes === 0) {
+      setDraft((current) => ({ ...current, breakLength: 0 }));
+      if (hand === "break") setHand("start");
+      return;
+    }
+    // A break that is on already keeps its place; a new one goes in the middle.
+    setDraft((current) => (current.breakLength > 0 ? fitBreak({ ...current, breakLength: minutes }) : midBreak(current, minutes)));
+    setHand("break");
   };
   const toggleDay = (day: number) =>
     set({
@@ -239,8 +421,8 @@ function ShiftForm({
         weekdays: draft.weekdays,
         startMin: draft.startMin,
         endMin: draft.endMin,
-        breakStartMin: draft.hasBreak ? draft.breakStartMin : null,
-        breakEndMin: draft.hasBreak ? draft.breakEndMin : null,
+        breakStartMin: draft.breakLength > 0 ? draft.breakStartMin : null,
+        breakEndMin: draft.breakLength > 0 ? breakEnd : null,
       }).catch(() => ({ error: "It could not be saved. Check the connection and try again." }));
       if (outcome?.error) setError(outcome.error);
       else onClose();
@@ -250,7 +432,7 @@ function ShiftForm({
     const who = people.find((person) => person.id === draft.userId)?.name ?? "this person";
     // (Asked before the saving starts.)
     const sure = await confirmBox(
-      `Remove this shift of ${who} (${DAYS[draft.weekdays[0]]}, ${clock(first.startMin)} to ${clockEnd(first.endMin)})?`,
+      `Remove this shift of ${who} (${DAYS[first.weekdays[0]]}, ${clock(first.startMin)} to ${clockEnd(first.endMin)})?`,
       { title: "Remove shift", yes: "Remove", danger: true },
     );
     if (!sure) return;
@@ -262,10 +444,38 @@ function ShiftForm({
     });
   };
 
+  const chip = (which: Hand, text: string) => (
+    <button
+      type="button"
+      data-hand={which}
+      aria-pressed={hand === which}
+      title="Choose it, then tap the clock (or use the arrow keys)"
+      onClick={() => setHand(which)}
+      onKeyDown={(event) => {
+        const step = ["ArrowUp", "ArrowRight"].includes(event.key) ? STEP : ["ArrowDown", "ArrowLeft"].includes(event.key) ? -STEP : 0;
+        if (!step) return;
+        event.preventDefault();
+        setHand(which);
+        pick(which, (timeOf(which) + step + DAY) % DAY);
+      }}
+      className={
+        "min-w-0 flex-1 cursor-pointer rounded-xl border px-2 py-1.5 text-center " +
+        (hand === which ? "border-brand bg-brand text-white" : "border-stone-300 bg-white hover:border-brand")
+      }
+    >
+      <span className={"block text-[11px] font-semibold " + (hand === which ? "text-white/80" : "text-stone-500")}>
+        {HAND_LABEL[which]}
+      </span>
+      <span className="block text-lg leading-tight font-extrabold tabular-nums" data-hand-time>
+        {text}
+      </span>
+    </button>
+  );
+
   return (
     <Modal
       title={editing ? "Change shift" : "Add shift"}
-      subtitle="UAE time, in 24 hours. A shift that ends before it starts runs over midnight."
+      subtitle="UAE time, in 24 hours. Choose Starts or Ends, then tap the clock."
       onClose={onClose}
     >
       <form
@@ -343,32 +553,66 @@ function ShiftForm({
           )}
         </div>
 
-        <div className="grid grid-cols-2 gap-3">
-          <TimeSelect label="From" value={draft.startMin} onChange={(startMin) => set({ startMin })} />
-          <TimeSelect label="To" value={draft.endMin} onChange={(endMin) => set({ endMin })} end />
+        {/* The hours: picked on the clock. */}
+        <div>
+          <div className="flex gap-2">
+            {chip("start", clock(draft.startMin))}
+            {chip("end", clockEnd(draft.endMin))}
+            {draft.breakLength > 0 && chip("break", clock(draft.breakStartMin))}
+          </div>
+          <div className="mt-2">
+            <Dial draft={draft} hand={hand} color={colorOf(draft.userId)} onHand={setHand} onPick={pick} />
+          </div>
+          <p className="mt-1 text-center text-xs text-stone-600" data-shift-length>
+            {hoursSaid(length)}
+            {overnight(draft) && draft.endMin !== 0 ? ", over midnight into the next day" : ""}.
+            {draft.breakLength > 0 && (
+              <span data-shift-work> {hoursSaid(length - draft.breakLength)} of work.</span>
+            )}
+          </p>
         </div>
-        <p className="-mt-2 text-[11px] text-stone-500" data-shift-length>
-          {draft.startMin === draft.endMin
-            ? "Choose an end that is not the start."
-            : `${hoursSaid(length)}${overnight(draft) && draft.endMin !== 0 ? ", over midnight into the next day" : ""}.`}
-        </p>
 
-        <div className="rounded-xl border border-stone-200 p-3">
-          <label className="flex cursor-pointer items-center gap-2 text-sm font-semibold">
-            <input
-              type="checkbox"
-              checked={draft.hasBreak}
-              onChange={(event) => withBreak(event.target.checked)}
-              className="size-4 cursor-pointer accent-[#5b4fd9]"
-              data-shift-break
-            />
-            <Coffee className="size-4 text-stone-500" /> Add a break
-          </label>
-          {draft.hasBreak && (
-            <div className="mt-2.5 grid grid-cols-2 gap-3">
-              <TimeSelect label="Break from" value={draft.breakStartMin} onChange={(breakStartMin) => set({ breakStartMin })} />
-              <TimeSelect label="Break to" value={draft.breakEndMin} onChange={(breakEndMin) => set({ breakEndMin })} end />
-            </div>
+        {/* The break: how long, then when. */}
+        <div className="rounded-xl border border-stone-200 p-3" data-shift-break>
+          <span className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-stone-800">
+            <Coffee className="size-4 text-stone-500" /> Break: how long?
+          </span>
+          <div className="flex flex-wrap gap-1.5">
+            {[0, ...new Set([...BREAKS, draft.breakLength].filter((minutes) => minutes > 0))]
+              .sort((a, b) => a - b)
+              .map((minutes) => {
+                const on = draft.breakLength === minutes;
+                // (A break has to leave some of the shift on each side of it.)
+                const fits = minutes === 0 || length - minutes - STEP >= STEP;
+                return (
+                  <button
+                    key={minutes}
+                    type="button"
+                    data-break-length={minutes}
+                    aria-pressed={on}
+                    disabled={!fits}
+                    onClick={() => setBreak(minutes)}
+                    className={
+                      "cursor-pointer rounded-lg border px-2.5 py-1.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40 " +
+                      (on
+                        ? "border-brand bg-brand text-white"
+                        : "border-stone-300 bg-white text-stone-700 hover:border-brand hover:text-brand")
+                    }
+                  >
+                    {minutes === 0 ? "No break" : breakSaid(minutes)}
+                  </button>
+                );
+              })}
+          </div>
+          {draft.breakLength > 0 && (
+            <p className="mt-2 text-xs text-stone-600" data-break-when>
+              Break from <b className="tabular-nums">{clock(draft.breakStartMin)}</b> to{" "}
+              <b className="tabular-nums">{clockEnd(breakEnd)}</b>. To move it, choose{" "}
+              <button type="button" className="cursor-pointer font-semibold text-brand hover:underline" onClick={() => setHand("break")}>
+                Break at
+              </button>{" "}
+              and tap the clock.
+            </p>
           )}
         </div>
 
@@ -431,9 +675,8 @@ export function Timetable({
       weekdays: [weekday],
       startMin: 9 * 60,
       endMin: 17 * 60,
-      hasBreak: false,
+      breakLength: 0,
       breakStartMin: 13 * 60,
-      breakEndMin: 14 * 60,
     });
   const change = (shift: Shift) =>
     setDraft({
@@ -442,9 +685,8 @@ export function Timetable({
       weekdays: [shift.weekday],
       startMin: shift.startMin,
       endMin: shift.endMin,
-      hasBreak: shift.breakStartMin !== null && shift.breakEndMin !== null,
+      breakLength: breakOf(shift)?.length ?? 0,
       breakStartMin: shift.breakStartMin ?? 13 * 60,
-      breakEndMin: shift.breakEndMin ?? 14 * 60,
     });
 
   if (people.length === 0) {
@@ -650,7 +892,7 @@ export function Timetable({
         })}
       </div>
 
-      {draft && <ShiftForm people={people} draft={draft} onClose={() => setDraft(null)} />}
+      {draft && <ShiftForm people={people} draft={draft} colorOf={colorOf} onClose={() => setDraft(null)} />}
     </div>
   );
 }

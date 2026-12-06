@@ -10,7 +10,7 @@ const check = (name, ok, detail = "") => {
   console.log(`${ok ? "PASS" : "FAIL"} ${name}${ok || !detail ? "" : " — " + detail}`);
 };
 const sql = (query) => execSync(`PGPASSWORD=erp psql -h localhost -U erp fashinto -Atc "${query}"`).toString().trim();
-const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ").trim();
+const flat = async (locator) => ((await locator.evaluate((el) => (el instanceof HTMLElement ? el.innerText : el.textContent))) ?? "").replace(/\s+/g, " ").trim();
 
 (async () => {
   const browser = await chromium.launch();
@@ -101,40 +101,66 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
   await week.waitFor();
   const form = boss.locator("[data-shift-form]");
   const day = (name) => week.locator(`[data-day="${name}"]`);
+  // A tap on the form's clock at a time of the day (minutes), on its ring.
+  const tap = async (minute) => {
+    await form.locator("[data-shift-dial]").scrollIntoViewIfNeeded();
+    const box = await form.locator("[data-shift-dial]").boundingBox();
+    const turn = (minute / 1440) * 2 * Math.PI;
+    const reach = (108 / 340) * box.width;
+    await boss.mouse.click(box.x + box.width / 2 + reach * Math.sin(turn), box.y + box.height / 2 - reach * Math.cos(turn));
+  };
+  // The hours of the shift: Starts is chosen, then the clock is tapped twice.
+  const hours = async (from, to) => {
+    await form.locator('[data-hand="start"]').click();
+    await tap(from);
+    await tap(to);
+  };
+  const hand = (which) => flat(form.locator(`[data-hand="${which}"] [data-hand-time]`));
   const shiftsOf = (id) => sql(`select coalesce(string_agg(weekday || ':' || start_min || '-' || end_min || ':' || coalesce(break_start_min::text, '') || '-' || coalesce(break_end_min::text, ''), ' ' order by weekday, start_min), 'none') from support_shifts where user_id = '${id}'`);
   const emptyFirst = (await week.locator("[data-day]").count()) === 7 && (await week.locator("[data-day-empty]").count()) === 7 && (await flat(boss.locator("main:visible [data-now-list]"))).includes("Sana Support No shifts yet");
   // Monday to Friday, 09:00 to 17:00, with a break.
   await day("Monday").locator("[data-add-shift]").click();
   await form.waitFor();
-  const times = (await form.locator('select[aria-label="From"] option').allInnerTexts()).slice(0, 3).join(",") + "…" + (await form.locator('select[aria-label="To"] option').allInnerTexts()).slice(-2).join(",");
+  // The times are set on the clock; the arrow keys move one by a quarter of an hour.
+  const first = (await hand("start")) + "-" + (await hand("end")) + " " + (await form.locator("select:visible").count()) + " " + (await form.locator('[data-hand="break"]').count());
+  await form.locator('[data-hand="start"]').focus();
+  await boss.keyboard.press("ArrowRight");
+  const nudged = await hand("start");
+  await boss.keyboard.press("ArrowLeft");
+  await hours(8 * 60, 16 * 60);
+  const tapped = (await hand("start")) + "-" + (await hand("end")) + " " + (await flat(form.locator("[data-dial-time]")));
+  await hours(9 * 60, 17 * 60);
   await form.locator('button:has-text("Monday to Friday")').click();
-  await form.locator("[data-shift-break]").check();
-  await form.locator('select[aria-label="Break from"]').selectOption({ label: "13:00" });
-  await form.locator('select[aria-label="Break to"]').selectOption({ label: "14:00" });
+  // The break: how long, then when (it starts in the middle, and is moved on the clock).
+  const lengths = (await form.locator("[data-break-length]").allInnerTexts()).join(",");
+  await form.locator('[data-break-length="60"]').click();
+  const middle = await flat(form.locator("[data-break-when]"));
+  await tap(13 * 60);
+  const moved = (await hand("break")) + " " + (await flat(form.locator("[data-break-when]")));
+  const times = [first, nudged, tapped, lengths, middle, moved].join(" | ");
   const length = await flat(form.locator("[data-shift-length]"));
   await form.locator("button[type=submit]").click();
   await form.waitFor({ state: "detached" });
   await day("Friday").locator("[data-shift-row]").first().waitFor();
   const monday = await flat(day("Monday"));
-  check("timetable: a shift is added on several days at once, in 24-hour times, with a break", emptyFirst && times === "00:00,00:15,00:30…23:45,24:00" && length === "8 h." && shiftsOf(sana) === "0:540-1020:780-840 1:540-1020:780-840 2:540-1020:780-840 3:540-1020:780-840 4:540-1020:780-840" && monday.includes("Sana Support 09:00 – 17:00 Break 13:00 – 14:00 · 7 h") && (await day("Saturday").locator("[data-day-empty]").count()) === 1 && sql("select summary from audit_log where action = 'timetable.added' order by at desc limit 1") === "Added to the timetable: Sana Support, Monday, Tuesday, Wednesday, Thursday and Friday, 09:00 to 17:00, break 13:00 to 14:00", times + " | " + shiftsOf(sana) + " | " + monday);
+  check("timetable: a shift is added on several days at once, its times tapped on the 24-hour clock, with a break given as how long and when", emptyFirst && first === "09:00-17:00 1 0" && nudged === "09:15" && tapped === "08:00-16:00 16:00" && lengths === "No break,15 min,30 min,45 min,1 h,1 h 30 min,2 h" && middle.startsWith("Break from 12:30 to 13:30.") && moved.startsWith("13:00 Break from 13:00 to 14:00.") && length === "8 h. 7 h of work." && shiftsOf(sana) === "0:540-1020:780-840 1:540-1020:780-840 2:540-1020:780-840 3:540-1020:780-840 4:540-1020:780-840" && monday.includes("Sana Support 09:00 – 17:00 Break 13:00 – 14:00 · 7 h") && (await day("Saturday").locator("[data-day-empty]").count()) === 1 && sql("select summary from audit_log where action = 'timetable.added' order by at desc limit 1") === "Added to the timetable: Sana Support, Monday, Tuesday, Wednesday, Thursday and Friday, 09:00 to 17:00, break 13:00 to 14:00", times + " | " + shiftsOf(sana) + " | " + monday);
 
   // The same person can't be on twice at once; a break has to be inside the shift.
   await day("Tuesday").locator("[data-add-shift]").click();
   await form.waitFor();
-  await form.locator('select[aria-label="From"]').selectOption({ label: "16:00" });
-  await form.locator('select[aria-label="To"]').selectOption({ label: "20:00" });
+  await hours(16 * 60, 20 * 60);
   await form.locator("button[type=submit]").click();
   await form.locator("[data-shift-error]").waitFor();
   const clash = await flat(form.locator("[data-shift-error]"));
-  await form.locator('select[aria-label="From"]').selectOption({ label: "18:00" });
-  await form.locator('select[aria-label="To"]').selectOption({ label: "22:00" });
-  await form.locator("[data-shift-break]").check();
-  await form.locator('select[aria-label="Break from"]').selectOption({ label: "23:00" });
-  await form.locator('select[aria-label="Break to"]').selectOption({ label: "23:30" });
-  await form.locator("button[type=submit]").click();
-  await form.locator('[data-shift-error]:has-text("break")').waitFor();
-  const outside = await flat(form.locator("[data-shift-error]"));
-  check("timetable: a shift that runs into another of the same person is refused, and so is a break outside the shift", clash === "Sana Support already has a shift then: Tuesday 09:00 to 17:00. Change that one, or choose other hours." && outside === "The break must be inside the shift (18:00 to 22:00), and shorter than it." && sql(`select count(*) from support_shifts where user_id = '${sana}'`) === "5", clash + " | " + outside);
+  // A break moves with its shift: it can't be left outside it.
+  await hours(18 * 60, 22 * 60);
+  await form.locator('[data-break-length="60"]').click();
+  const inEvening = await flat(form.locator("[data-break-when]"));
+  await hours(10 * 60, 14 * 60);
+  const followed = await flat(form.locator("[data-break-when]"));
+  await hours(10 * 60, 10 * 60 + 30);
+  const tooShort = (await form.locator('[data-break-length="60"]').isDisabled()) + " " + (await form.locator('[data-hand="break"]').count()) + " " + (await form.locator('[data-break-length="0"]').getAttribute("aria-pressed"));
+  check("timetable: a shift that runs into another of the same person is refused; a break follows its shift and can't be left outside it", clash === "Sana Support already has a shift then: Tuesday 09:00 to 17:00. Change that one, or choose other hours." && inEvening.startsWith("Break from 19:30 to 20:30.") && followed.startsWith("Break from 12:45 to 13:45.") && tooShort === "true 0 true" && sql(`select count(*) from support_shifts where user_id = '${sana}'`) === "5", [clash, inEvening, followed, tooShort].join(" | "));
   await boss.keyboard.press("Escape");
   await form.waitFor({ state: "detached" });
 
@@ -145,8 +171,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
   await day("Saturday").locator("[data-add-shift]").click();
   await form.waitFor();
   await form.locator('select[aria-label="Who"]').selectOption({ label: "Omar Support" });
-  await form.locator('select[aria-label="From"]').selectOption({ label: "22:00" });
-  await form.locator('select[aria-label="To"]').selectOption({ label: "06:00" });
+  await hours(22 * 60, 6 * 60);
   const night = await flat(form.locator("[data-shift-length]"));
   await form.locator("button[type=submit]").click();
   await form.waitFor({ state: "detached" });
@@ -158,7 +183,9 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
   // A shift is changed, and removed.
   await day("Saturday").locator("[data-shift-row] button").click();
   await form.waitFor();
-  await form.locator('select[aria-label="To"]').selectOption({ label: "24:00" });
+  await form.locator('[data-hand="end"]').click();
+  await tap(0);
+  const midnight = await hand("end");
   await form.locator("button[type=submit]").click();
   await form.waitFor({ state: "detached" });
   await day("Sunday").locator("[data-day-empty]").waitFor();
@@ -170,7 +197,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
   await boss.locator("[data-ask-yes]").click();
   await form.waitFor({ state: "detached" });
   await day("Saturday").locator("[data-day-empty]").waitFor();
-  check("timetable: a shift is changed (to midnight: 24:00) and removed, after a question", changed.startsWith("5:1320-0:- | ") && changed.includes("Omar Support 22:00 – 24:00 2 h") && asks.includes("Remove this shift of Omar Support (Saturday, 22:00 to 24:00)?") && shiftsOf(omar) === "none" && sql("select summary from audit_log where action = 'timetable.removed' order by at desc limit 1") === "Removed from the timetable: Omar Support, Saturday, 22:00 to 24:00", changed + " | " + asks);
+  check("timetable: a shift is changed (to midnight: 24:00) and removed, after a question", midnight === "24:00" && changed.startsWith("5:1320-0:- | ") && changed.includes("Omar Support 22:00 – 24:00 2 h") && asks.includes("Remove this shift of Omar Support (Saturday, 22:00 to 24:00)?") && shiftsOf(omar) === "none" && sql("select summary from audit_log where action = 'timetable.removed' order by at desc limit 1") === "Removed from the timetable: Omar Support, Saturday, 22:00 to 24:00", changed + " | " + asks);
 
   /* ---------- The clock: UAE time, and who is on now ---------- */
   // Shifts that hold this very minute: Sana working, Omar on his break.
