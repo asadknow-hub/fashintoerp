@@ -1927,14 +1927,17 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await form.waitFor({ state: "detached" });
     check("batch: lowering a number the stock covers just saves", stock() === "Black M 10, Black S 8, Navy M 7, Navy S 2" && inLot() === "31: Black M 10, Black S 8, Navy M 8, Navy S 5" && (await asked.count()) === 0, stock() + " | " + inLot());
 
-    // The cross beside a color that is in the batch takes it out of the batch.
+    // Typing 0 by hand: the cross keeps meaning "out of this batch" while the
+    // saved batch has the color. It never turns into "remove from the product".
     await lots.filter({ hasText: "Batch 02" }).click();
     await form.waitFor();
-    const offered = (await form.locator('button[aria-label="Take the color Navy out of this batch"]').count()) === 1 && (await form.locator('button[aria-label="Remove the color Navy"]').count()) === 0;
-    await form.locator('button[aria-label="Take the color Navy out of this batch"]').click();
-    await form.locator("[data-taken-out]").waitFor();
+    const takeNavy = form.locator('button[aria-label="Take the color Navy out of this batch"]');
+    const dropNavy = form.locator('button[aria-label="Remove the color Navy"]');
+    const offered = (await takeNavy.count()) === 1 && (await dropNavy.count()) === 0;
+    await box("Navy S").fill("0");
+    await box("Navy M").fill("0");
     const cells = await flat(form.locator("[data-batch-grid] tbody"));
-    check("batch: the cross beside a color takes it out of this batch: its boxes go to 0 and say what the stock becomes", offered && (await box("Navy S").inputValue()) === "0" && (await box("Navy M").inputValue()) === "0" && (await box("Black M").inputValue()) === "10" && (await flat(form.locator("[data-taken-out]"))).includes('"Navy" is now 0 in this batch. Press Save changes') && cells.includes("stock 2 → -3") && cells.includes("stock 7 → -1") && (await form.locator("[data-goes-short]").count()) === 2 && (await flat(form.locator("[data-batch-units]"))) === "18" && stock() === "Black M 10, Black S 8, Navy M 7, Navy S 2", cells);
+    check("batch: with a color typed down to 0 the cross still takes it out of this batch, and the boxes say what the stock becomes", offered && (await takeNavy.count()) === 1 && (await dropNavy.count()) === 0 && cells.includes("stock 2 → -3") && cells.includes("stock 7 → -1") && (await form.locator("[data-goes-short]").count()) === 2 && (await flat(form.locator("[data-batch-units]"))) === "18" && stock() === "Black M 10, Black S 8, Navy M 7, Navy S 2", cells);
 
     // Saving asks first, and says what happens to the pieces already sold.
     await form.locator("button[type=submit]").click();
@@ -1942,8 +1945,20 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     const question = await flat(asked);
     await asked.locator("[data-ask-no]").click();
     await asked.waitFor({ state: "detached" });
-    check("batch: saving asks first, and 'Not yet' changes nothing", question.includes("Take 13 pieces out of this batch? 4 of them were already sold on orders: those stay as pending allocation, and the next stock you add covers them first. 1 is on orders not sent out yet: those orders will show as waiting for stock.") && stock() === "Black M 10, Black S 8, Navy M 7, Navy S 2" && (await form.count()) === 1 && (await box("Navy S").inputValue()) === "0", question + " | " + stock());
-    await form.locator("button[type=submit]").click();
+    check("batch: saving asks first, and 'Not yet' changes nothing", question.includes("Take 13 pieces out of this batch? 4 of them were already sold on orders: those stay as pending allocation of this product, and the next stock you add covers them first. 1 is on orders not sent out yet: those orders will show as waiting for stock. Nothing else changes: no order, no payment and no other product is touched.") && stock() === "Black M 10, Black S 8, Navy M 7, Navy S 2" && (await form.count()) === 1 && (await box("Navy S").inputValue()) === "0", question + " | " + stock());
+
+    // The cross does the whole job: it asks, and after a yes it is saved.
+    await box("Navy S").fill("5");
+    await box("Navy M").fill("8");
+    await takeNavy.click();
+    await asked.waitFor();
+    const crossAsks = await flat(asked);
+    const zeroedWhileAsking = (await box("Navy S").inputValue()) === "0" && (await box("Navy M").inputValue()) === "0";
+    await asked.locator("[data-ask-no]").click();
+    await asked.waitFor({ state: "detached" });
+    for (let i = 0; i < 50 && (await box("Navy S").inputValue()) !== "5"; i++) await boss.waitForTimeout(100);
+    check("batch: the cross beside a color asks at once what taking it out does; 'Not yet' puts the numbers back", crossAsks.includes('Take "Navy" out of this batch? 13 pieces go out of stock. 4 of them were already sold on orders: those stay as pending allocation of this product, and the next stock you add covers them first. 1 is on orders not sent out yet: those orders will show as waiting for stock. Nothing else changes: no order, no payment and no other product is touched.') && zeroedWhileAsking && (await box("Navy M").inputValue()) === "8" && (await box("Black M").inputValue()) === "10" && (await form.count()) === 1 && stock() === "Black M 10, Black S 8, Navy M 7, Navy S 2" && inLot() === "31: Black M 10, Black S 8, Navy M 8, Navy S 5", crossAsks + " | " + stock());
+    await takeNavy.click();
     await asked.locator("[data-ask-yes]").click();
     await form.waitFor({ state: "detached" });
     await boss.locator("main:visible [data-pending-allocation]").waitFor();

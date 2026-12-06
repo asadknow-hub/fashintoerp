@@ -389,55 +389,73 @@ function BatchModal({
   const totalShown =
     cost.by === "total" ? cost.text : total === null || !pieces ? "" : total.toFixed(2);
 
-  // The cross beside a size or color that has pieces in this batch: its
-  // boxes go to 0, and saving takes those pieces out of the batch.
+  // The cross beside a size or color that has pieces in this batch takes it
+  // out of the batch. On a saved batch that is the whole job: it says what
+  // will happen, and after a yes it is saved. (While the batch still has
+  // the color, the cross never means "remove it from the product".)
   const [takenOut, setTakenOut] = useState<string | null>(null);
-  const takeOut = (part: "size" | "color", name: string) => {
-    const mine = variants.filter((v) => (part === "color" ? v.color : v.size) === name);
-    setTyped((current) => ({ ...current, ...Object.fromEntries(mine.map((v) => [v.id, "0"])) }));
-    setAddError(null);
-    setTakenOut(
-      batch
-        ? `"${name}" is now 0 in this batch. Press Save changes to take its pieces out of stock.`
-        : `"${name}" is now 0 in this batch.`,
-    );
-  };
-  const inBatch = (part: "size" | "color", name: string) =>
-    sum(variants.filter((v) => (part === "color" ? v.color : v.size) === name)) > 0;
-
   const [checking, setChecking] = useState(false);
-  const submit = async () => {
+  const mineOf = (part: "size" | "color", name: string) =>
+    variants.filter((v) => (part === "color" ? v.color : v.size) === name);
+  const inBatch = (part: "size" | "color", name: string) =>
+    sum(mineOf(part, name)) > 0 || mineOf(part, name).some((v) => was(v) > 0);
+  const takeOut = async (part: "size" | "color", name: string) => {
+    if (pending || checking) return;
+    const before = typed;
+    const zeroed = { ...typed, ...Object.fromEntries(mineOf(part, name).map((v) => [v.id, "0"])) };
+    setAddError(null);
+    setTyped(zeroed);
+    if (!batch) return setTakenOut(`"${name}" is now 0 in this batch.`);
+    // Not wanted after all: the numbers go back as they were.
+    if (!(await submit(zeroed, name))) setTyped(before);
+  };
+
+  // Sends the form. `values` are the boxes to send when they were only just
+  // changed; `taking` names the color or size the cross is taking out.
+  // Says whether it was sent.
+  const submit = async (values: Record<string, string> = typed, taking?: string) => {
+    const nowIn = (v: BatchVariant) => {
+      const value = number(values[v.id] ?? "");
+      return value !== null && Number.isInteger(value) ? value : 0;
+    };
+    const pieces = recordOnly ? (number(plainUnits) ?? 0) : variants.reduce((all, v) => all + nowIn(v), 0) + freshSum(() => true);
     const data = new FormData();
     // Pieces taken out that are no longer there (sold, most often): the
     // question says what happens to them, and is asked before saving.
-    if (batch && !recordOnly && variants.some((v) => v.stock + now(v) - was(v) < 0 && now(v) < was(v))) {
+    const goesShort =
+      batch !== null && !recordOnly && variants.some((v) => v.stock + nowIn(v) - was(v) < 0 && nowIn(v) < was(v));
+    if (batch && (goesShort || taking)) {
       setChecking(true);
       try {
-        const effect = await batchChangeEffect(batch.id, Object.fromEntries(variants.map((v) => [v.id, now(v)])));
-        if (effect?.asks) {
+        const effect = goesShort
+          ? await batchChangeEffect(batch.id, Object.fromEntries(variants.map((v) => [v.id, nowIn(v)]))).catch(() => null)
+          : null;
+        if (effect?.asks || taking) {
           const few = (n: number, one: string, many: string) => (n === 1 ? one : many);
+          const out = effect?.out ?? variants.reduce((all, v) => all + Math.max(0, was(v) - nowIn(v)), 0);
           const sure = await confirmBox(
             [
-              `Take ${effect.out} ${few(effect.out, "piece", "pieces")} out of this batch?`,
-              effect.pending > 0
-                ? `${effect.pending} of them ${few(effect.pending, "was", "were")} already sold on orders: ${few(effect.pending, "that one stays", "those stay")} as pending allocation, and the next stock you add covers ${few(effect.pending, "it", "them")} first.`
+              taking
+                ? `Take "${taking}" out of this batch? ${out} ${few(out, "piece goes", "pieces go")} out of stock.`
+                : `Take ${out} ${few(out, "piece", "pieces")} out of this batch?`,
+              effect && effect.pending > 0
+                ? `${effect.pending} of them ${few(effect.pending, "was", "were")} already sold on orders: ${few(effect.pending, "that one stays", "those stay")} as pending allocation of this product, and the next stock you add covers ${few(effect.pending, "it", "them")} first.`
                 : null,
-              effect.waiting > 0
+              effect && effect.waiting > 0
                 ? `${effect.waiting} ${few(effect.waiting, "is", "are")} on orders not sent out yet: those orders will show as waiting for stock.`
                 : null,
-              effect.dropped > 0
+              effect && effect.dropped > 0
                 ? `${effect.dropped} ${few(effect.dropped, "piece", "pieces")} written off as damaged or corrected will no longer count.`
                 : null,
+              "Nothing else changes: no order, no payment and no other product is touched.",
             ]
               .filter(Boolean)
               .join(" "),
-            { title: "Take pieces out of the batch", yes: "Yes, save", no: "Not yet", danger: true },
+            { title: "Take pieces out of the batch", yes: "Yes, take out", no: "Not yet", danger: true },
           );
-          if (!sure) return;
-          data.set("short", "yes");
+          if (!sure) return false;
+          if (effect?.asks) data.set("short", "yes");
         }
-      } catch {
-        // (Saving says what is wrong, if anything is.)
       } finally {
         setChecking(false);
       }
@@ -457,7 +475,7 @@ function BatchModal({
     // missing was not on the screen, and is left alone.
     data.set("shown", "all");
     for (const v of variants) {
-      const raw = (typed[v.id] ?? "").trim();
+      const raw = (values[v.id] ?? "").trim();
       data.set(`qty:${v.id}`, raw || "0");
     }
     if (moreSizes.length || moreColors.length) {
@@ -475,6 +493,7 @@ function BatchModal({
       );
     }
     onSave(data);
+    return true;
   };
 
   const field = "input tabular-nums";
@@ -714,10 +733,11 @@ function BatchModal({
                   ? "Changing a number here changes the stock by the difference."
                   : "Saving adds these pieces to your stock."}{" "}
                 A size or color that is new can be added with the + buttons: it is saved with the
-                batch. The small cross beside a size or color takes it out of this batch (its boxes
-                go to 0). Pieces of it that were already sold stay as pending allocation, and the
-                next stock you add covers them first. On one that is not in this batch, the cross
-                removes it from the product, when it has no stock and was never ordered.
+                batch. The small cross beside a size or color takes it out of this batch: it asks
+                first, then saves. Pieces of it that were already sold stay as pending allocation of
+                this product, and the next stock you add covers them first. On one that is not in
+                this batch, the cross removes it from the product, when it has no stock and was
+                never ordered.
               </p>
               {takenOut && !addError && (
                 <p role="status" data-taken-out className="mt-1 text-sm font-semibold text-amber-800">
