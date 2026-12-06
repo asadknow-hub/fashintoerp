@@ -107,6 +107,7 @@ export default async function ProductPage({
     held,
     soldRows,
     mixOrders,
+    soldEver,
   ] = await Promise.all([
     db.select().from(products).where(eq(products.id, id)),
     getPrefs(),
@@ -252,6 +253,22 @@ export default async function ProductPage({
       )
       .groupBy(stockMovements.orderId)
       .having(sql`sum(${stockMovements.change}) < 0`),
+    // The same pieces that went to customers, per size and color, of all
+    // time (the Units Sold card, split up).
+    db
+      .select({
+        variantId: stockMovements.variantId,
+        sold: sql<number>`(-sum(${stockMovements.change}))::int`,
+      })
+      .from(stockMovements)
+      .innerJoin(variants, eq(variants.id, stockMovements.variantId))
+      .where(
+        and(
+          eq(variants.productId, id),
+          inArray(stockMovements.reason, ["sale", "return", "cancelled"]),
+        ),
+      )
+      .groupBy(stockMovements.variantId),
   ]);
   if (!product) notFound();
 
@@ -433,6 +450,7 @@ export default async function ProductPage({
               color: v.color,
               stock: v.stock,
               held: held.get(v.id) ?? 0,
+              sold: soldEver.find((row) => row.variantId === v.id)?.sold ?? 0,
               lowStockAt: v.lowStockAt,
             }))}
             sizes={sizes}

@@ -1,7 +1,7 @@
 "use client";
 
 import { askText, confirmBox } from "@/components/ask";
-import { Layers, Pencil, Shirt, Warehouse } from "lucide-react";
+import { Layers, Pencil, Shirt, Truck } from "lucide-react";
 import {
   startTransition,
   useActionState,
@@ -69,6 +69,8 @@ export type GridVariant = {
   stock: number;
   // Pieces on the shelf for orders not sent out yet (already off the stock).
   held: number;
+  // Pieces that went to customers on orders, less what came back.
+  sold: number;
   lowStockAt: number;
 };
 
@@ -218,13 +220,15 @@ export function StockGrid({
     return v.stock - n;
   };
 
-  // The other way to read the table: what is still in the building. Only
-  // orders that went out (dispatched or delivered) are taken off; the pieces
-  // of orders not sent out yet (new, airway bill printed, waiting for the
-  // rider to pick up) are still counted. It changes nothing: it is a view.
-  const [shelf, setShelf] = useState(false);
-  const onShelf = shelf && !mode;
-  const shown = (v: GridVariant) => (onShelf ? v.stock + v.held : after(v));
+  // The other way to read the table: what is really sold and gone. That is
+  // the pieces that left on orders that are dispatched or delivered (less
+  // what came back). The pieces of orders not sent out yet (new, airway
+  // bill printed, waiting for the rider to pick up) are not counted.
+  // It changes nothing: it is a view.
+  const [gone, setGone] = useState(false);
+  const asGone = gone && !mode;
+  const goneOf = (v: GridVariant) => Math.max(0, v.sold - v.held);
+  const shown = (v: GridVariant) => (asGone ? goneOf(v) : after(v));
   const heldAll = variants.reduce((total, v) => total + v.held, 0);
 
   const find = (color: string | null, size: string | null) =>
@@ -328,24 +332,24 @@ export function StockGrid({
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                data-shelf-view
-                aria-pressed={shelf}
-                aria-label="Count only orders dispatched or delivered"
+                data-sold-view
+                aria-pressed={gone}
+                aria-label="Show what is sold: only orders dispatched or delivered"
                 title={
-                  shelf
-                    ? "Showing what is still in the building. Click to go back to stock."
-                    : "Show what is still in the building: only orders dispatched or delivered are taken off"
+                  gone
+                    ? "Showing what is sold and gone. Click to go back to stock."
+                    : "Show what is sold and gone: only orders dispatched or delivered are counted"
                 }
-                onClick={() => setShelf((on) => !on)}
+                onClick={() => setGone((on) => !on)}
                 className={
                   "flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold " +
-                  (shelf
+                  (gone
                     ? "bg-brand text-white"
                     : "text-stone-600 hover:bg-stone-100 hover:text-brand")
                 }
               >
-                <Warehouse className="size-4" />
-                {shelf && "In the building"}
+                <Truck className="size-4" />
+                {gone && "Sold & gone"}
               </button>
               {(Object.keys(modes) as Mode[])
                 .filter((key) => canEdit || key === "count")
@@ -368,14 +372,14 @@ export function StockGrid({
           )
         }
       >
-        {onShelf && (
-          <p data-shelf-note className="mx-4 mb-2 rounded-md bg-brand-50 px-3 py-1.5 text-xs text-stone-700">
-            <b>In the building.</b> Only orders that are Dispatched or Delivered are taken off here.
-            Orders that are New, have the airway bill printed, or are waiting for the rider to pick
-            up are still counted
+        {asGone && (
+          <p data-sold-note className="mx-4 mb-2 rounded-md bg-brand-50 px-3 py-1.5 text-xs text-stone-700">
+            <b>Sold and gone.</b> These are pieces sold, not stock: only orders that are Dispatched
+            or Delivered are counted (less what came back). Orders that are New, have the airway
+            bill printed, or are waiting for the rider to pick up are not counted
             {heldAll > 0 ? (
               <>
-                : <b data-shelf-held>{heldAll}</b> {heldAll === 1 ? "piece" : "pieces"} of this
+                : <b data-sold-held>{heldAll}</b> {heldAll === 1 ? "piece" : "pieces"} of this
                 product.
               </>
             ) : (
@@ -435,8 +439,12 @@ export function StockGrid({
                     }
                     if (!mode) {
                       const here = shown(v);
-                      const tone =
-                        here <= 0
+                      // (Sold pieces are not stock: no low or out-of-stock colors.)
+                      const tone = asGone
+                        ? here === 0
+                          ? "text-stone-400"
+                          : "font-semibold"
+                        : here <= 0
                           ? "bg-rose-50 font-semibold text-rose-700"
                           : here <= v.lowStockAt
                             ? "bg-amber-50 font-semibold text-amber-800"
@@ -446,10 +454,10 @@ export function StockGrid({
                           key={v.id}
                           data-cell={`${v.color ?? ""} ${v.size ?? ""}`.trim()}
                           title={
-                            onShelf
+                            asGone
                               ? v.held > 0
-                                ? `Stock ${v.stock}, and ${v.held} on orders not sent out yet`
-                                : `Stock ${v.stock}; none on orders not sent out yet`
+                                ? `${here} sold and gone; ${v.held} more on orders not sent out yet. Stock ${v.stock}`
+                                : `${here} sold and gone. Stock ${v.stock}`
                               : v.stock < 0
                               ? `Out of stock: ${-v.stock} more ${-v.stock === 1 ? "was" : "were"} sold on orders than there ${-v.stock === 1 ? "was" : "were"}`
                               : v.stock <= 0
