@@ -9,7 +9,7 @@ import { formatDateTime, formatMoney, orderName, variantLabel } from "@/lib/form
 import { builtAt, heldPage } from "@/lib/page-life";
 import { riderCash } from "@/lib/riders";
 import { roleLabel } from "@/lib/roles";
-import { getPrefs } from "@/lib/settings";
+import { getPrefs, getSettings } from "@/lib/settings";
 import { CashBox, type Handover, RiderOrder, type RiderOrderCard } from "./rider-screen";
 
 export const metadata = { title: "My deliveries" };
@@ -21,7 +21,8 @@ export const metadata = { title: "My deliveries" };
 export default async function RiderPage() {
   "use cache: private";
   heldPage();
-  const [rider, { currency, timezone }] = await Promise.all([requireRider(), getPrefs()]);
+  const [rider, { currency, timezone }, business] = await Promise.all([requireRider(), getPrefs(), getSettings()]);
+  const company = `${business?.businessName?.trim() || "our"} Logistics`;
   const today = sql`(now() at time zone ${timezone})::date`;
   const [rows, cash, handovers, people] = await Promise.all([
     db
@@ -108,7 +109,18 @@ export default async function RiderPage() {
 
   const card = (row: (typeof rows)[number]): RiderOrderCard => {
     const due = row.payment === "cod" || row.exchangeOfId ? Number(row.codAmount) : 0;
+    const pieces = items
+      .filter((item) => item.orderId === row.id)
+      .map((item) => `${item.quantity} × ${item.product} · ${variantLabel(item)}`);
     return {
+      // What the WhatsApp button starts the chat with: who is writing, the
+      // order and its pieces, and what is to be paid at the door.
+      hello: [
+        `Hi ${row.customer}, I am ${rider.name} from ${company} with your order ${orderName(row.ref, row.number)}:`,
+        ...pieces.map((piece) => `• ${piece}`),
+        due > 0 ? `Cash to pay on delivery: ${formatMoney(due, currency)}` : "It is already paid: nothing to pay on delivery.",
+        "Please share your location, or tell me a good time to deliver.",
+      ].join("\n"),
       id: row.id,
       name: orderName(row.ref, row.number),
       customer: row.customer,
@@ -118,9 +130,7 @@ export default async function RiderPage() {
       street: row.street ?? (row.city || row.area ? null : row.address),
       instruction: row.instruction,
       exchange: row.exchangeOfId !== null,
-      items: items
-        .filter((item) => item.orderId === row.id)
-        .map((item) => `${item.quantity} × ${item.product} · ${variantLabel(item)}`),
+      items: pieces,
       due,
       dueText: formatMoney(due, currency),
       state:

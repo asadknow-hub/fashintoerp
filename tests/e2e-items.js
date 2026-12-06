@@ -1574,6 +1574,9 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
 
     // Picked up, then delivered with the cash.
     await rider.goto(BASE + "/rider");
+    const chat = new URL(await card(a).locator("[data-rider-whatsapp]").getAttribute("href"));
+    const hello = chat.searchParams.get("text");
+    check("riders: WhatsApp opens the customer's chat with the rider's message written: who they are, the order, its items and the cash to pay", chat.origin + chat.pathname === "https://wa.me/971501110001" && hello.startsWith(`Hi Rider Customer A, I am Bilal Rider from `) && hello.includes(` Logistics with your order ${ref(a)}:\n• 1 × `) && hello.includes(`Cash to pay on delivery: ${aed(due)}`) && hello.includes("Please share your location"), chat.pathname + " " + hello);
     check("riders: an order to pick up can only be picked up", (await card(a).getAttribute("data-state")) === "waiting" && (await card(a).locator("[data-rider-deliver]").count()) === 0);
     await card(a).locator("[data-rider-pick]").click();
     await card(a).locator("[data-rider-deliver]").waitFor();

@@ -20,6 +20,8 @@ export type RiderOrderCard = {
   // It replaces an earlier order: the old pieces come back with the rider.
   exchange: boolean;
   items: string[];
+  // The message the WhatsApp button opens the chat with.
+  hello: string;
   // What to collect at the door (0 when it was paid beforehand).
   due: number;
   dueText: string;
@@ -164,9 +166,11 @@ export function RiderOrder({ order, currency }: { order: RiderOrderCard; currenc
           ))}
           {phones[0] && (
             <a
-              href={`https://wa.me/${forWhatsApp(phones[0])}`}
+              // Opens the chat with the message written, ready to send.
+              href={`https://wa.me/${forWhatsApp(phones[0])}?text=${encodeURIComponent(order.hello)}`}
               target="_blank"
               rel="noreferrer"
+              data-rider-whatsapp
               className={link}
             >
               <MessageCircle className="size-3.5" /> WhatsApp
