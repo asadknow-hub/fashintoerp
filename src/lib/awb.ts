@@ -51,6 +51,46 @@ export function awbCity(city: string | null | undefined) {
   return Object.values(CITY_CODES).includes(code) ? code : null;
 }
 
+// What is inside each of some orders, in one line as the delivery company
+// reads it: "Mens Trouser Wideleg - 1 S Black, 1 S Grey; Nike Hoodie - 1 M
+// Black".
+export async function itemsInside(tx: Tx | typeof db, orderIds: string[]) {
+  const said = new Map<string, string>();
+  if (orderIds.length === 0) return said;
+  const lines = await tx
+    .select({
+      orderId: orderItems.orderId,
+      quantity: orderItems.quantity,
+      product: products.name,
+      size: variants.size,
+      color: variants.color,
+    })
+    .from(orderItems)
+    .innerJoin(variants, eq(variants.id, orderItems.variantId))
+    .innerJoin(products, eq(products.id, variants.productId))
+    .where(inArray(orderItems.orderId, orderIds))
+    .orderBy(asc(products.name), asc(variants.createdAt));
+  const inside = new Map<string, Map<string, Map<string, number>>>();
+  for (const line of lines) {
+    const byProduct = inside.get(line.orderId) ?? new Map<string, Map<string, number>>();
+    const pieces = byProduct.get(line.product) ?? new Map<string, number>();
+    // "S Black", as the orders list writes it.
+    const label = [line.size, line.color].filter(Boolean).join(" ");
+    pieces.set(label, (pieces.get(label) ?? 0) + line.quantity);
+    byProduct.set(line.product, pieces);
+    inside.set(line.orderId, byProduct);
+  }
+  for (const [orderId, byProduct] of inside) {
+    said.set(
+      orderId,
+      [...byProduct]
+        .map(([product, pieces]) => `${product} - ${[...pieces].map(([label, n]) => `${n} ${label}`.trim()).join(", ")}`)
+        .join("; "),
+    );
+  }
+  return said;
+}
+
 export type AwbOrder = {
   id: string;
   name: string;
@@ -100,40 +140,13 @@ export async function newOrders(tx: Tx | typeof db, options: { ids?: string[]; l
   // do it to the same orders at once.
   const found = await (options.lock ? query.for("update", { of: orders }) : query);
   if (found.length === 0) return [];
-  const lines = await tx
-    .select({
-      orderId: orderItems.orderId,
-      quantity: orderItems.quantity,
-      product: products.name,
-      size: variants.size,
-      color: variants.color,
-    })
-    .from(orderItems)
-    .innerJoin(variants, eq(variants.id, orderItems.variantId))
-    .innerJoin(products, eq(products.id, variants.productId))
-    .where(
-      inArray(
-        orderItems.orderId,
-        found.map((order) => order.id),
-      ),
-    )
-    .orderBy(asc(products.name), asc(variants.createdAt));
-  // "Mens Trouser Wideleg - 1 S Black, 1 S Grey; Nike Hoodie - 1 M Black"
-  const inside = new Map<string, Map<string, Map<string, number>>>();
-  for (const line of lines) {
-    const byProduct = inside.get(line.orderId) ?? new Map<string, Map<string, number>>();
-    const pieces = byProduct.get(line.product) ?? new Map<string, number>();
-    // "S Black", as the orders list writes it.
-    const label = [line.size, line.color].filter(Boolean).join(" ");
-    pieces.set(label, (pieces.get(label) ?? 0) + line.quantity);
-    byProduct.set(line.product, pieces);
-    inside.set(line.orderId, byProduct);
-  }
+  const inside = await itemsInside(
+    tx,
+    found.map((order) => order.id),
+  );
   return found.map((order): AwbOrder => {
     const name = orderName(order.ref, order.number);
-    const items = [...(inside.get(order.id) ?? [])]
-      .map(([product, pieces]) => `${product} - ${[...pieces].map(([label, n]) => `${n} ${label}`.trim()).join(", ")}`)
-      .join("; ");
+    const items = inside.get(order.id) ?? "";
     const code = awbCity(order.city);
     const address = (order.street || order.shippingAddress || order.area || "").trim();
     const cod = order.payment === "cod" || order.exchangeOfId ? Number(order.codAmount) : 0;

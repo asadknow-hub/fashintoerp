@@ -6,6 +6,15 @@ export const CURRENCY = "AED";
 export const orderName = (ref: string | null | undefined, number: number) =>
   ref?.trim() || `#${number}`;
 
+// The number on our own airway bill for an order: "FL" and the order's own
+// number, eight digits long ("FL00001253"). It is what the barcode says.
+export const ownAwbNumber = (number: number) => `FL${String(number).padStart(8, "0")}`;
+// The order number inside one that was typed or scanned, if it is one.
+export function orderOfOwnAwb(typed: string) {
+  const found = /^FL(\d{1,10})$/i.exec(typed.trim());
+  return found ? Number(found[1]) : null;
+}
+
 // Money as it is shown everywhere: "AED 1,250.00".
 export function formatMoney(value: string | number | null, currency: string = CURRENCY) {
   const amount = Number(value ?? 0);

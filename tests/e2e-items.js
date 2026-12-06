@@ -1890,6 +1890,194 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await desk.close();
   }
 
+  /* ---------- Create AWB: our own airway bills ---------- */
+  {
+    const bilal = sql("select id from users where email = 'bilal.rider@example.com'");
+    const business = sql("select business_name from settings");
+    const bossName = sql("select name from users where role = 'admin' order by created_at limit 1");
+    const x = await newOrder(staff, "Awb Rider Customer", "+971501110021", [["White", "M", 1]], null);
+    const y = await newOrder(staff, "Awb New Customer", "+971501110022", [["White", "M", 2]], null);
+    const z = await newOrder(staff, "Awb Gone Customer", "+971501110023", [["White", "M", 1]], null);
+    sql(`update orders set status = 'confirmed', portal_at = now(), rider_id = '${bilal}', rider_name = 'Bilal Rider', phone2 = '0507654321', instruction = 'Call before coming', street = 'Flat 7, Palm Tower' where id = '${x}'`);
+    sql(`update orders set status = 'cancelled', cancelled_at = now() where id = '${z}'`);
+    const ref = (id) => sql(`select tracking_number from orders where id = '${id}'`);
+    const awb = (id) => "FL" + sql(`select number from orders where id = '${id}'`).padStart(8, "0");
+    const made = (id) => order(id, "(own_awb_at is not null) || '|' || coalesce(own_awb_by_name, 'nobody')");
+    const waiting = Number(sql("select count(*) from orders where rider_id is not null and status in ('new', 'confirmed', 'packed', 'shipped') and own_awb_at is null"));
+
+    await boss.goto(BASE + "/orders?view=board");
+    await boss.locator("main:visible [data-create-awb]").click();
+    const box = boss.locator("[data-own-awb]");
+    await box.locator("[data-own-awb-shipper]").waitFor();
+    const lineOf = (id) => box.locator(`[data-own-awb-order="${ref(id)}"]`);
+    const create = boss.locator("[data-own-awb-create]");
+    // The shipper's phone is asked for the first time, and kept.
+    const asked = (await box.locator("[data-own-awb-save]").count()) === 1 && (await create.isDisabled());
+    await box.locator('[aria-label="Shipper phone number"]').fill("call us");
+    await box.locator("[data-own-awb-save]").click();
+    await box.locator("[role=alert]").waitFor();
+    const refused = await flat(box.locator("[role=alert]"));
+    await box.locator('[aria-label="Shipper phone number"]').fill("04 123 4567");
+    await box.locator('[aria-label="Shipper address"]').fill("Warehouse 4, Ajman, United Arab Emirates");
+    await box.locator("[data-own-awb-save]").click();
+    await box.locator("[data-own-awb-edit]").waitFor();
+    check("create awb: the shipper's phone and address are asked for once, checked, and kept", asked && refused.includes("A phone number has only digits") && sql("select shipper_phone || '|' || shipper_address from settings") === "04 123 4567|Warehouse 4, Ajman, United Arab Emirates" && (await flat(box.locator("[data-own-awb-shipper]"))).includes(`${business} · Tel 04 123 4567 · Warehouse 4, Ajman, United Arab Emirates`), refused + " | " + (await flat(box.locator("[data-own-awb-shipper]"))));
+
+    const riderGroup = box.locator('[data-own-awb-group="riders"]');
+    const newGroup = box.locator('[data-own-awb-group="new"]');
+    check("create awb: the pop-up lists the orders with our riders (ticked) and the New ones (not ticked); a cancelled one is not there", (await riderGroup.locator(`[data-own-awb-order="${ref(x)}"] input`).isChecked()) && !(await newGroup.locator(`[data-own-awb-order="${ref(y)}"] input`).isChecked()) && (await lineOf(z).count()) === 0 && (await flat(lineOf(x))).includes("Awb Rider Customer") && (await flat(lineOf(x))).includes(awb(x)) && (await flat(riderGroup)).includes("BILAL RIDER") && (await flat(create)) === `Create AWB for ${waiting} ${waiting === 1 ? "order" : "orders"}`, (await flat(create)) + " | " + (await flat(lineOf(x))));
+
+    // Only two of them this time: one with a rider, one still New.
+    await riderGroup.locator("button:has-text('Untick all')").click();
+    await lineOf(x).locator("input").check();
+    await lineOf(y).locator("input").check();
+    const asks = await flat(create);
+    const [tab] = await Promise.all([boss.context().waitForEvent("page"), create.click()]);
+    tab.on("pageerror", (err) => errors.push(String(err)));
+    await tab.waitForURL(/\/awb\?ids=/);
+    await tab.locator("[data-awb-sheet]").first().waitFor();
+    await box.locator("[data-own-awb-said]").waitFor();
+    const said = await flat(box.locator("[data-own-awb-said]"));
+    await lineOf(x).locator("[data-own-awb-made]").waitFor();
+    check("create awb: the ticked orders' labels open in a new tab, and each order remembers its label was made", asks === "Create AWB for 2 orders" && tab.url() === `${BASE}/awb?ids=${x},${y}` && said.includes("2 labels are ready and opened in a new tab.") && made(x) === `true|${bossName}` && made(y) === `true|${bossName}` && (await flat(lineOf(x))).includes(`Label made`) && !(await lineOf(x).locator("input").isChecked()) && sql("select summary from audit_log where action = 'orders.own_awb' order by at desc limit 1") === `Made our own airway bills for 2 orders: ${[ref(x), ref(y)].sort().join(", ")}`, said + " | " + made(x) + " | " + sql("select summary from audit_log where action = 'orders.own_awb' order by at desc limit 1"));
+
+    // The labels themselves.
+    const sheet = (id) => tab.locator(`[data-awb-sheet="${ref(id)}"]`);
+    const one = await flat(sheet(x).locator("[data-awb-copy]").first());
+    const two = await flat(sheet(x).locator("[data-awb-copy]").nth(1));
+    const other = await flat(sheet(y).locator("[data-awb-copy]").first());
+    const today = sql("select to_char(now() at time zone (select timezone from settings), 'YYYY-MM-DD')");
+    const cod = Number(order(x, "cod_amount")).toFixed(2);
+    const wanted = [`${business.toUpperCase()} LOGISTICS`, `${awb(x)} ${ref(x)}`, `Shipper Ref: ${ref(x)}`, `COD: ${cod}`, `Shipper: ${business}`, "Tel: 04 123 4567", "Address: Warehouse 4, Ajman, United Arab Emirates", "Receiver: Awb Rider Customer", `Mobile: ${sql(`select c.phone from customers c join orders o on o.customer_id = c.id where o.id = '${x}'`)}, 0507654321`, "Area: Business Bay", "Address: Flat 7, Palm Tower, Business Bay, Dubai", " - 1 M White", "Instructions: Call before coming", `Ship Date: ${today}`, "Service: Home Delivery", "Rider: Bilal Rider", "Payment: Cash on Delivery", "Number of Pcs: 1", "Received By: Name: Date:", "Receiver Name: Date:"];
+    const missing = wanted.filter((part) => !one.includes(part));
+    check("create awb: a label says the shipper, the receiver, what is inside, the instructions, the cash to take and the rider", missing.length === 0 && (await tab.locator("[data-awb-sheet]").count()) === 2 && (await flat(tab.locator("[data-awb-count]"))) === "2 airway bills", missing.join(" / ") + " || " + one);
+    check("create awb: each sheet has the label twice, the same; an order with no rider leaves the rider empty", one === two && (await sheet(x).locator("[data-awb-copy]").count()) === 2 && other.includes("Rider: Payment: Cash on Delivery") && other.includes("Number of Pcs: 2") && other.includes(`${awb(y)} ${ref(y)}`), other);
+
+    // The barcode is read back the way a scanner reads it (Code 128).
+    const CODES = "11011001100 11001101100 11001100110 10010011000 10010001100 10001001100 10011001000 10011000100 10001100100 11001001000 11001000100 11000100100 10110011100 10011011100 10011001110 10111001100 10011101100 10011100110 11001110010 11001011100 11001001110 11011100100 11001110100 11101101110 11101001100 11100101100 11100100110 11101100100 11100110100 11100110010 11011011000 11011000110 11000110110 10100011000 10001011000 10001000110 10110001000 10001101000 10001100010 11010001000 11000101000 11000100010 10110111000 10110001110 10001101110 10111011000 10111000110 10001110110 11101110110 11010001110 11000101110 11011101000 11011100010 11011101110 11101011000 11101000110 11100010110 11101101000 11101100010 11100011010 11101111010 11001000010 11110001010 10100110000 10100001100 10010110000 10010000110 10000101100 10000100110 10110010000 10110000100 10011010000 10011000010 10000110100 10000110010 11000010010 11001010000 11110111010 11000010100 10001111010 10100111100 10010111100 10010011110 10111100100 10011110100 10011110010 11110100100 11110010100 11110010010 11011011110 11011110110 11110110110 10101111000 10100011110 10001011110 10111101000 10111100010 11110101000 11110100010 10111011110 10111101110 11101011110 11110101110 11010000100 11010010000 11010011100".split(" ");
+    const scan = (modules) => {
+      const stop = "1100011101011";
+      if (!modules.endsWith(stop)) return "no stop sign";
+      const body = modules.slice(0, -stop.length);
+      if (body.length % 11) return "broken";
+      const values = [];
+      for (let at = 0; at < body.length; at += 11) values.push(CODES.indexOf(body.slice(at, at + 11)));
+      if (values.includes(-1)) return "unknown symbol";
+      const sum = values.pop();
+      if (values.reduce((total, value, place) => total + value * Math.max(place, 1), 0) % 103 !== sum) return "wrong check";
+      let pairs = values[0] === 105;
+      let text = "";
+      for (const value of values.slice(1)) {
+        if (pairs) {
+          if (value === 100) pairs = false;
+          else text += String(value).padStart(2, "0");
+        } else if (value === 99) pairs = true;
+        else text += String.fromCharCode(value + 32);
+      }
+      return text;
+    };
+    const bars = await sheet(x).locator("svg[data-awb-bars]").first().evaluate((svg) => {
+      const width = svg.viewBox.baseVal.width;
+      const modules = Array(width).fill("0");
+      for (const bar of svg.querySelectorAll("rect")) {
+        for (let at = 0; at < bar.width.baseVal.value; at++) modules[bar.x.baseVal.value + at] = "1";
+      }
+      return modules.join("");
+    });
+    check("create awb: the barcode reads as the airway bill number", scan(bars) === awb(x) && bars.length === 112 && (await sheet(x).locator("svg[data-awb-bars]").first().getAttribute("data-awb-bars")) === awb(x), scan(bars) + " " + bars.length);
+
+    // On paper: one A4 sheet for each order, laid out to the delivery
+    // company's own measures (in points, 72 to the inch).
+    const pdf = await tab.pdf({ preferCSSPageSize: true, printBackground: true });
+    const pages = (pdf.toString("latin1").match(/\/Type\s*\/Page[^s]/g) ?? []).length;
+    const size = /\/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)\s*\]/.exec(pdf.toString("latin1"));
+    const places = await sheet(x).evaluate((paper) => {
+      const pt = (px) => Math.round(px * 0.75 * 10) / 10;
+      const page = paper.getBoundingClientRect();
+      const at = (el) => {
+        const r = el.getBoundingClientRect();
+        return { left: pt(r.left - page.left), top: pt(r.top - page.top), right: pt(r.right - page.left), bottom: pt(r.bottom - page.top) };
+      };
+      const copies = [...paper.querySelectorAll("[data-awb-copy]")];
+      return {
+        paper: [pt(page.width), pt(page.height)],
+        bars: at(copies[0].querySelector("svg[data-awb-bars]")),
+        table: at(copies[0].querySelector(".awb-table")),
+        logo: at(copies[0].querySelector(".awb-logo")),
+        second: at(copies[1].querySelector(".awb-table")),
+      };
+    });
+    const near = (a, b) => Math.abs(a - b) <= 0.6;
+    check("create awb: it prints one A4 sheet for each order, with the delivery company's own measures", pages === 2 && size && near(Number(size[1]), 595.3) && near(Number(size[2]), 841.9) && near(places.paper[0], 595.3) && near(places.paper[1], 841.9) && near(places.bars.left, 200.9) && near(places.bars.top, 110) && near(places.bars.right, 383.7) && near(places.bars.bottom, 126.3) && near(places.table.left, 38.4) && near(places.table.top, 195.9) && near(places.table.right, 556.6) && near(places.table.bottom, 336.7) && near(places.logo.left, 38.8) && near(places.logo.top, 78) && near(places.second.top - places.table.top, 319.3), pages + " " + (size ? size[1] + "x" + size[2] : "no size") + " " + JSON.stringify(places));
+
+    // Long writing is cut short before it can push the label out of shape.
+    sql(`update orders set instruction = '${"Ring the bell twice and wait. ".repeat(20)}', street = '${"Villa 12 behind the long street name. ".repeat(12)}' where id = '${x}'`);
+    await tab.reload();
+    await sheet(x).waitFor();
+    const tall = await sheet(x).evaluate((paper) => {
+      const page = paper.getBoundingClientRect();
+      const copies = [...paper.querySelectorAll("[data-awb-copy]")];
+      const pt = (px) => (px - page.top) * 0.75;
+      return [pt(copies[0].querySelector(".awb-table").getBoundingClientRect().bottom), pt(copies[1].querySelector(".awb-table").getBoundingClientRect().bottom)];
+    });
+    check("create awb: long instructions and a long address stay inside the label (above the line to cut along, and on the sheet)", tall[0] > 336 && tall[0] < 384 && tall[1] < 717, tall.join(" "));
+    sql(`update orders set instruction = 'Call before coming', street = 'Flat 7, Palm Tower' where id = '${x}'`);
+
+    // Orders that are gone, and anything that is not an order, make no label.
+    await tab.goto(`${BASE}/awb?ids=${z},nonsense,${crypto.randomUUID()}`);
+    await tab.locator("[data-awb-empty]").waitFor();
+    check("create awb: a cancelled order, or anything that is not an order, makes no label", (await tab.locator("[data-awb-sheet]").count()) === 0 && (await flat(tab.locator("[data-awb-count]"))) === "0 airway bills");
+    await tab.close();
+    await boss.keyboard.press("Escape");
+
+    // The number on the label finds the order on the board (typed or scanned).
+    await boss.goto(`${BASE}/orders?view=board&q=${awb(x)}`);
+    await boss.locator(`[data-board]:visible [data-card]:has-text("${ref(x)}")`).waitFor();
+    check("create awb: the airway bill number finds its order on the board", (await boss.locator("[data-board]:visible [data-card]").count()) === 1);
+
+    // Staff make labels too, but the shipper's details are not theirs to change.
+    await staff.goto(BASE + "/orders?view=board");
+    await staff.locator("main:visible [data-create-awb]").click();
+    await staff.locator("[data-own-awb-shipper]").waitFor();
+    check("create awb: staff can make labels, but not change the shipper's details", (await staff.locator("[data-own-awb-edit]").count()) === 0 && (await staff.locator("[data-own-awb-save]").count()) === 0 && (await staff.locator(`[data-own-awb-order="${ref(x)}"] [data-own-awb-made]`).count()) === 1);
+    await staff.keyboard.press("Escape");
+
+    // The Logistics Manager has it; a rider and a stranger do not.
+    const desk = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const lm = await desk.newPage();
+    lm.on("pageerror", (err) => errors.push(String(err)));
+    await lm.goto(BASE + "/login");
+    await lm.fill("[name=email]", "kamran.logistics@example.com");
+    await lm.fill("[name=password]", "logistics-pass-123");
+    await lm.click("button[type=submit]");
+    await lm.waitForURL(BASE + "/orders?view=board");
+    await lm.locator("main:visible [data-create-awb]").click();
+    await lm.locator("[data-own-awb-edit]").waitFor();
+    await lm.locator(`[data-own-awb-order="${ref(x)}"] input`).check();
+    const [theirs] = await Promise.all([desk.waitForEvent("page"), lm.locator("[data-own-awb-create]").click()]);
+    await theirs.waitForURL(/\/awb\?ids=/);
+    await theirs.locator("[data-awb-sheet]").first().waitFor();
+    const fits = await lm.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+    check("create awb: the Logistics Manager makes labels from the board too", (await theirs.locator(`[data-awb-sheet="${ref(x)}"]`).count()) === 1 && made(x) === "true|Kamran Logistics" && fits, made(x) + " fits " + fits);
+    await desk.close();
+    const road = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const rider = await road.newPage();
+    await rider.goto(BASE + "/login");
+    await rider.fill("[name=email]", "bilal.rider@example.com");
+    await rider.fill("[name=password]", "rider-pass-123");
+    await rider.click("button[type=submit]");
+    await rider.waitForURL(BASE + "/rider");
+    await rider.goto(`${BASE}/awb?ids=${x}`);
+    await rider.waitForURL(BASE + "/rider");
+    const riderSees = await rider.locator("[data-awb-sheet]").count();
+    await road.close();
+    const street = await browser.newContext();
+    const stranger = await street.newPage();
+    await stranger.goto(`${BASE}/awb?ids=${x}`);
+    check("create awb: a rider and someone not signed in get no labels", riderSees === 0 && stranger.url().startsWith(BASE + "/login") && (await stranger.locator("[data-awb-sheet]").count()) === 0, stranger.url());
+    await street.close();
+  }
+
   check("no problems recorded on the server", sql("select count(*) from error_log where at > now() - interval '10 minutes'") === "0", sql("select message from error_log order by at desc limit 1"));
   check("no browser errors", errors.length === 0, errors.slice(0, 4).join(" | "));
   await browser.close();

@@ -30,6 +30,7 @@ import {
   isUuid,
   likeTerm,
   orderName,
+  orderOfOwnAwb,
   phoneTerms,
   sortSizes,
   variantLabel,
@@ -47,6 +48,7 @@ import { FindDuplicates } from "./find-duplicates";
 import { ItemCount } from "./item-count";
 import { ProductFilter } from "./product-filter";
 import { CompareSnapshot } from "./compare-snapshot";
+import { CreateAwb } from "./create-awb";
 import { AwbWaiting, ExportAwb } from "./export-awb";
 import { CustomPeriod } from "./order-period";
 import { OrderSearch } from "./order-search";
@@ -141,7 +143,9 @@ export default async function OrdersPage({
   // The same orders as cards in columns, one column per step.
   const board = params.view === "board";
   const { currency, timezone } = await getPrefs();
-  const number = /^#?\d+$/.test(q) ? Number(q.replace("#", "")) : null;
+  // A plain number is an order's own; so is the one inside the number of
+  // our own airway bill ("FL00001253"), typed or scanned from the label.
+  const number = /^#?\d+$/.test(q) ? Number(q.replace("#", "")) : orderOfOwnAwb(q);
 
   // Opened from a product page: only the orders that contain that product.
   const productId =
@@ -690,7 +694,7 @@ export default async function OrdersPage({
         // The board is one screen: only its search, beside a line on how
         // it is used. (Create Order and the list are in the menu.)
         <div
-          className="mb-2 flex items-center gap-2 max-md:flex-col-reverse max-md:items-stretch"
+          className="mb-2 flex items-center gap-2 max-md:flex-col-reverse max-md:items-stretch md:flex-wrap"
           data-order-controls
         >
           {awbWaiting > 0 ? (
@@ -704,11 +708,13 @@ export default async function OrdersPage({
               </span>
             </p>
           )}
-          {/* The board's tools: on a phone they slide sideways in one row. */}
-          <div className="m-slide flex shrink-0 items-center gap-2 md:order-3" data-board-tools>
+          {/* The board's tools: on a phone they slide sideways in one row; on
+              a narrow laptop they take a line of their own, on the right. */}
+          <div className="m-slide flex shrink-0 items-center gap-2 md:order-3 md:ml-auto md:max-w-full md:flex-wrap md:justify-end" data-board-tools>
             <FindDuplicates />
             <CompareSnapshot />
             <ExportAwb waiting={awbWaiting} />
+            <CreateAwb />
           </div>
           <div className="flex shrink-0 gap-2 max-md:flex-col md:order-2">
             <BoardFilter

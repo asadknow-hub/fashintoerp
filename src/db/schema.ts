@@ -38,6 +38,10 @@ export const settings = pgTable("settings", {
   // set out to (so a copy that fails is tried again, but not at once).
   lastAutoBackupAt: timestamp("last_auto_backup_at", { withTimezone: true }),
   autoBackupTriedAt: timestamp("auto_backup_tried_at", { withTimezone: true }),
+  // Our own airway bills ("Create AWB"): the phone number and address
+  // printed on them as the shipper's.
+  shipperPhone: text("shipper_phone"),
+  shipperAddress: text("shipper_address"),
   createdAt: createdAt(),
 }).enableRLS();
 
@@ -402,6 +406,10 @@ export const orders = pgTable(
     riderMessaged2At: timestamp("rider_messaged2_at", { withTimezone: true }),
     // The customer asked for another day: the day the rider put it on.
     riderScheduledFor: date("rider_scheduled_for", { mode: "string" }),
+    // "Create AWB": when our own airway bill (the label on the parcel) was
+    // last made for this order, and by whom.
+    ownAwbAt: timestamp("own_awb_at", { withTimezone: true }),
+    ownAwbByName: text("own_awb_by_name"),
     // A return (after delivery). The delivery company charges for the trip
     // back (returnCharge), which comes off the payout. The customer gets
     // their money back by bank transfer, less the part of that delivery
