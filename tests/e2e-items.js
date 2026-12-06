@@ -2078,6 +2078,84 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await street.close();
   }
 
+  /* ---------- The rider's map: a pin for each city, with how many deliveries ---------- */
+  {
+    const bilal = sql("select id from users where email = 'bilal.rider@example.com'");
+    const made = [];
+    for (const n of [1, 2, 3, 4]) made.push(await newOrder(staff, `Map Customer ${n}`, `+97150111003${n}`, [["White", "M", 1]], null));
+    const put = (id, status, city, area) =>
+      sql(`update orders set status = '${status}', portal_at = now(), dispatched_at = ${status === "shipped" ? "now()" : "null"}, rider_id = '${bilal}', rider_name = 'Bilal Rider', city = '${city}', area = '${area}' where id = '${id}'`);
+    put(made[0], "shipped", "Dubai", "Business Bay");
+    put(made[1], "confirmed", "Sharjah", "Al Nahda");
+    // (a city written the delivery company's way, and a place that is no city of the map)
+    put(made[2], "shipped", "ras al kaimah", "Al Nakheel");
+    put(made[3], "shipped", "Hatta Town", "Hatta");
+    // What the map should say, counted straight from the orders.
+    const counted = () => {
+      const byCity = {};
+      for (const line of sql(`select coalesce(city, '') || '|' || count(*) from orders where rider_id = '${bilal}' and status in ('new', 'confirmed', 'packed', 'shipped') group by city`).split("\n").filter(Boolean)) {
+        const [city, n] = line.split("|");
+        const name = city === "ras al kaimah" ? "Ras Al Khaimah" : ["Dubai", "Sharjah", "Ajman", "Abu Dhabi", "Al Ain", "Fujairah", "Umm Al Quwain", "Ras Al Khaimah"].includes(city) ? city : "Other places";
+        byCity[name] = (byCity[name] ?? 0) + Number(n);
+      }
+      return byCity;
+    };
+    const want = counted();
+    const total = Object.values(want).reduce((a, b) => a + b, 0);
+    const cities = Object.keys(want).filter((name) => name !== "Other places").length;
+
+    const road = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    const rider = await road.newPage();
+    rider.on("pageerror", (err) => errors.push(String(err)));
+    rider.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+    await rider.goto(BASE + "/login");
+    await rider.fill("[name=email]", "bilal.rider@example.com");
+    await rider.fill("[name=password]", "rider-pass-123");
+    await rider.click("button[type=submit]");
+    await rider.waitForURL(BASE + "/rider");
+    const button = rider.locator("[data-rider-map]");
+    await button.waitFor();
+    const says = await flat(button);
+    await button.click();
+    const sheet = rider.locator("[data-rider-map-sheet]");
+    await sheet.locator("[data-map]").waitFor();
+    const pins = await sheet.locator("[data-map-pin]").evaluateAll((all) => all.map((pin) => {
+      const box = pin.getBoundingClientRect();
+      const [x, y] = pin.dataset.mapAt.split(" ").map(Number);
+      return { name: pin.dataset.mapPin, count: Number(pin.dataset.mapCount), x, y, said: pin.innerText.replace(/\s+/g, " ").trim(), box: [box.left, box.top, box.right, box.bottom] };
+    }));
+    const shown = Object.fromEntries(pins.map((pin) => [pin.name, pin.count]));
+    const wantPins = Object.fromEntries(Object.entries(want).filter(([name]) => name !== "Other places"));
+    check("rider map: the Map button says how many deliveries in how many cities, and the map has a pin for each city with its count", says === `Map ${total} deliveries in ${cities} cities ${total}` && JSON.stringify(Object.entries(shown).sort()) === JSON.stringify(Object.entries(wantPins).sort()) && pins.every((pin) => pin.said === `${pin.count} ${pin.name}`) && (await flat(rider.locator('[role="dialog"]'))).includes(`${total} still to deliver, in ${cities} cities`), says + " | " + JSON.stringify(shown) + " want " + JSON.stringify(want));
+
+    const at = Object.fromEntries(pins.map((pin) => [pin.name, pin]));
+    const frame = await sheet.locator("[data-map]").evaluate((map) => { const b = map.getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom]; });
+    const apart = pins.every((a, i) => pins.every((b, j) => i >= j || a.box[2] <= b.box[0] || b.box[2] <= a.box[0] || a.box[3] <= b.box[1] || b.box[3] <= a.box[1]));
+    const inside = pins.every((pin) => pin.x >= 0 && pin.x <= 360 && pin.y >= 0 && pin.y <= 270 && pin.box[0] >= frame[0] && pin.box[2] <= frame[2] && pin.box[1] >= frame[1] && pin.box[3] <= frame[3]);
+    check("rider map: the cities are where they are (Sharjah up the coast from Dubai, Ras Al Khaimah beyond it); the names fit on the map without covering each other", at.Sharjah.x > at.Dubai.x && at.Sharjah.y < at.Dubai.y && at["Ras Al Khaimah"].x > at.Sharjah.x && at["Ras Al Khaimah"].y < at.Sharjah.y && apart && inside, JSON.stringify(pins.map((pin) => [pin.name, pin.x, pin.y, pin.box.map(Math.round)])));
+
+    const dubai = await flat(sheet.locator('[data-map-city="Dubai"]'));
+    const other = await flat(sheet.locator('[data-map-city="Other places"]'));
+    const order = (await sheet.locator("[data-map-city]").evaluateAll((rows) => rows.map((row) => row.dataset.mapCity))).join("|");
+    check("rider map: under the map each city has its areas and what is still to do; a place that is no city of the map is listed last, without a pin", dubai.startsWith(`${want.Dubai} Dubai`) && dubai.includes("out for delivery") && dubai.includes("Business Bay") && other.includes("Hatta, Hatta Town") && other.includes("Not in a city of the map.") && order.endsWith("|Other places") && (await sheet.locator('[data-map-pin="Other places"]').count()) === 0 && (await flat(sheet.locator('[data-map-city="Ras Al Khaimah"]'))).includes("Al Nakheel"), dubai + " | " + other + " | " + order);
+
+    await sheet.locator('[data-map-pin="Sharjah"]').click();
+    const pressed = (await sheet.locator('[data-map-pin="Sharjah"]').getAttribute("aria-pressed")) === "true" && (await sheet.locator('[data-map-city="Sharjah"]').getAttribute("class")).includes("border-brand") && !(await sheet.locator('[data-map-city="Dubai"]').getAttribute("class")).includes("border-brand");
+    const fits = await rider.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+    check("rider map: tapping a pin picks out its city in the list; the map fits a phone", pressed && fits);
+    await rider.locator('[role="dialog"] button[aria-label="Close"]').click();
+
+    // A delivery made is off the map by itself.
+    sql(`update orders set status = 'delivered', delivered_at = now(), rider_cash = cod_amount where id = '${made[0]}'`);
+    const after = counted();
+    await rider.locator(`[data-rider-map]:has-text("${total - 1} deliveries")`).waitFor({ timeout: 15000 });
+    await button.click();
+    await sheet.locator("[data-map]").waitFor();
+    const dubaiNow = (await sheet.locator('[data-map-pin="Dubai"]').count()) ? Number(await sheet.locator('[data-map-pin="Dubai"]').getAttribute("data-map-count")) : 0;
+    check("rider map: after a delivery the count goes down by itself", dubaiNow === (after.Dubai ?? 0) && dubaiNow === want.Dubai - 1, dubaiNow + " " + JSON.stringify(after));
+    await road.close();
+  }
+
   check("no problems recorded on the server", sql("select count(*) from error_log where at > now() - interval '10 minutes'") === "0", sql("select message from error_log order by at desc limit 1"));
   check("no browser errors", errors.length === 0, errors.slice(0, 4).join(" | "));
   await browser.close();

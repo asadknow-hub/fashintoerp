@@ -168,6 +168,8 @@ export default async function RiderPage() {
       phone: row.phone,
       phone2: row.phone2,
       place: [row.area, row.city].filter(Boolean).join(", "),
+      city: row.city,
+      area: row.area,
       street: row.street ?? (row.city || row.area ? null : row.address),
       instruction: row.instruction,
       exchange: row.exchangeOfId !== null,

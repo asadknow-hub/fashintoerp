@@ -25,6 +25,7 @@ import {
   riderSchedules,
   riderTakesBack,
 } from "./actions";
+import { RiderMap } from "./rider-map";
 
 // An order as the rider sees it: who, where, what is in the parcel and what
 // to collect. (No prices of the pieces, and nothing of any other order.)
@@ -36,6 +37,8 @@ export type RiderOrderCard = {
   phone2: string | null;
   // "Khalifa City, Abu Dhabi", and the street or building.
   place: string;
+  city: string | null;
+  area: string | null;
   street: string | null;
   instruction: string | null;
   // It replaces an earlier order: the old pieces come back with the rider.
@@ -553,6 +556,7 @@ export function RiderHome({
         people={people}
         handovers={handovers}
       />
+      <RiderMap cards={now.cards} />
       {lists.map((list) => {
         const mine = now.cards.filter((one) => one.state === list.key);
         if (mine.length === 0 && !list.empty) return null;
