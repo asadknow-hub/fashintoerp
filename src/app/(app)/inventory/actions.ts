@@ -842,6 +842,8 @@ export async function saveBatch(
     ...added.sizes.map((size) => `size ${size}`),
     ...added.colors.map((color) => `color ${color}`),
   ];
+  // Sold pieces left with no stock behind them by what was taken out.
+  let leftPending = 0;
 
   try {
     await db.transaction(async (tx) => {
@@ -926,24 +928,53 @@ export async function saveBatch(
       }
 
       const name = note ?? (batch ? null : "Stock received");
+      // What the batch has less of than before. Taking pieces out follows
+      // the rules of deleting a batch (see batchRemoval): the ones already
+      // sold on orders stay as pending allocation, and the next stock that
+      // comes in covers them first. That is done only when it was asked for:
+      // the pop-up says what will happen and gets a yes first.
+      const less = items.flatMap((item) => {
+        const was = before.find((line) => line.variantId === item.id)?.quantity ?? 0;
+        const now = lines.find((line) => line.variantId === item.id)?.quantity ?? 0;
+        return now < was ? [{ variantId: item.id, quantity: was - now }] : [];
+      });
+      const effect = await batchRemoval(tx, productId, less, true);
+      const goesShort = effect.some((line) => line.pending > 0 || line.dropped > 0 || line.short);
+      if (goesShort && text(form, "short") !== "yes") {
+        throw new StockError(
+          "Some of the pieces you are taking out were already sold or taken off. Press Save changes again and say yes to the question: the sold ones then stay as pending allocation.",
+        );
+      }
+      const corrected = `Batch corrected${name ? `: ${name}` : ""}`;
+      for (const line of effect) {
+        await changeStock(tx, {
+          variantId: line.variantId,
+          change: -line.quantity,
+          reason: "purchase",
+          note: corrected,
+          userId: user.id,
+          short: true,
+        });
+        await changeStock(tx, {
+          variantId: line.variantId,
+          change: line.dropped,
+          reason: "adjustment",
+          note: `${corrected}: pieces written off from it no longer count`,
+          userId: user.id,
+        });
+      }
+      leftPending = sumOf(effect, (line) => line.pending);
       for (const item of items) {
         const was = before.find((line) => line.variantId === item.id)?.quantity ?? 0;
         const now = lines.find((line) => line.variantId === item.id)?.quantity ?? 0;
-        if (now === was) continue;
-        try {
-          await changeStock(tx, {
-            variantId: item.id,
-            change: now - was,
-            reason: "purchase",
-            note: batch ? `Batch corrected${name ? `: ${name}` : ""}` : name,
-            userId: user.id,
-          });
-        } catch (err) {
-          if (!(err instanceof StockError)) throw err;
-          throw new StockError(
-            `${err.message} Some of these pieces were already sold or taken off, so the batch can't go that low.`,
-          );
-        }
+        if (now <= was) continue;
+        await changeStock(tx, {
+          variantId: item.id,
+          change: now - was,
+          reason: "purchase",
+          note: batch ? corrected : name,
+          userId: user.id,
+        });
       }
 
       let purchaseId = batch?.id;
@@ -978,7 +1009,10 @@ export async function saveBatch(
       (batchId ? "Changed a purchase batch" : "Added a purchase batch (stock received)") +
       (note ? `: ${note}` : "") +
       (totalCost !== null ? `, total cost ${totalCost}` : "") +
-      (addedNames.length ? `; added ${addedNames.join(", ")}` : ""),
+      (addedNames.length ? `; added ${addedNames.join(", ")}` : "") +
+      (leftPending
+        ? `; ${leftPending} ${leftPending === 1 ? "piece" : "pieces"} sold on orders ${leftPending === 1 ? "is" : "are"} pending allocation`
+        : ""),
     productId,
   });
   pagesChanged();
@@ -1132,6 +1166,8 @@ async function batchRemoval(
       {
         variantId: line.variantId,
         quantity: line.quantity,
+        // More is taken out than there is.
+        short: plain < 0 && plain < item.stock,
         dropped: after - plain,
         // Sold pieces this leaves with no stock behind them.
         pending: below(after) - below(item.stock),
@@ -1171,6 +1207,43 @@ export async function batchDeleteEffect(
       pending: sumOf(effect, (line) => line.pending),
       waiting: sumOf(effect, (line) => line.waiting),
       dropped: sumOf(effect, (line) => line.dropped),
+    };
+  });
+}
+
+// What saving a batch with these numbers would do to the pieces it has less
+// of, for the question that is asked first. Changes nothing. `asks` says
+// whether there is anything to ask about.
+export async function batchChangeEffect(
+  purchaseId: string,
+  quantities: Record<string, number>,
+): Promise<{ out: number; pending: number; waiting: number; dropped: number; asks: boolean } | null> {
+  const user = await requireUser();
+  if (user.role === "staff" || !isUuid(String(purchaseId))) return null;
+  if (typeof quantities !== "object" || quantities === null) return null;
+  return db.transaction(async (tx) => {
+    const [batch] = await tx
+      .select({ productId: stockPurchases.productId })
+      .from(stockPurchases)
+      .where(eq(stockPurchases.id, purchaseId));
+    if (!batch) return null;
+    const before = await tx
+      .select({ variantId: stockPurchaseLines.variantId, quantity: stockPurchaseLines.quantity })
+      .from(stockPurchaseLines)
+      .where(eq(stockPurchaseLines.purchaseId, purchaseId));
+    const less = before.flatMap((line) => {
+      const typed = Number(quantities[line.variantId]);
+      // (A size that was not sent keeps what it has.)
+      const now = Object.hasOwn(quantities, line.variantId) && Number.isInteger(typed) && typed >= 0 ? typed : line.quantity;
+      return now < line.quantity ? [{ variantId: line.variantId, quantity: line.quantity - now }] : [];
+    });
+    const effect = await batchRemoval(tx, batch.productId, less, false);
+    return {
+      out: sumOf(effect, (line) => line.quantity),
+      pending: sumOf(effect, (line) => line.pending),
+      waiting: sumOf(effect, (line) => line.waiting),
+      dropped: sumOf(effect, (line) => line.dropped),
+      asks: effect.some((line) => line.pending > 0 || line.dropped > 0 || line.short),
     };
   });
 }

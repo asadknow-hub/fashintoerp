@@ -1,7 +1,7 @@
 "use client";
 
 import { askText, confirmBox } from "@/components/ask";
-import { Boxes, Pencil, Plus, Trash2 } from "lucide-react";
+import { Boxes, Pencil, Plus, Trash2, X } from "lucide-react";
 import { startTransition, useActionState, useEffect, useState } from "react";
 import { RemoveOption } from "./option-remove";
 import type { ActionState } from "@/components/action-form";
@@ -9,7 +9,7 @@ import { Modal } from "@/components/modal";
 import { Block } from "@/components/ui";
 import { colorDot } from "@/lib/colors";
 import { formatMoney, plainNumber } from "@/lib/format";
-import { batchDeleteEffect, deletePurchase, saveBatch } from "../actions";
+import { batchChangeEffect, batchDeleteEffect, deletePurchase, saveBatch } from "../actions";
 
 export type Batch = {
   id: string;
@@ -389,8 +389,59 @@ function BatchModal({
   const totalShown =
     cost.by === "total" ? cost.text : total === null || !pieces ? "" : total.toFixed(2);
 
-  const submit = () => {
+  // The cross beside a size or color that has pieces in this batch: its
+  // boxes go to 0, and saving takes those pieces out of the batch.
+  const [takenOut, setTakenOut] = useState<string | null>(null);
+  const takeOut = (part: "size" | "color", name: string) => {
+    const mine = variants.filter((v) => (part === "color" ? v.color : v.size) === name);
+    setTyped((current) => ({ ...current, ...Object.fromEntries(mine.map((v) => [v.id, "0"])) }));
+    setAddError(null);
+    setTakenOut(
+      batch
+        ? `"${name}" is now 0 in this batch. Press Save changes to take its pieces out of stock.`
+        : `"${name}" is now 0 in this batch.`,
+    );
+  };
+  const inBatch = (part: "size" | "color", name: string) =>
+    sum(variants.filter((v) => (part === "color" ? v.color : v.size) === name)) > 0;
+
+  const [checking, setChecking] = useState(false);
+  const submit = async () => {
     const data = new FormData();
+    // Pieces taken out that are no longer there (sold, most often): the
+    // question says what happens to them, and is asked before saving.
+    if (batch && !recordOnly && variants.some((v) => v.stock + now(v) - was(v) < 0 && now(v) < was(v))) {
+      setChecking(true);
+      try {
+        const effect = await batchChangeEffect(batch.id, Object.fromEntries(variants.map((v) => [v.id, now(v)])));
+        if (effect?.asks) {
+          const few = (n: number, one: string, many: string) => (n === 1 ? one : many);
+          const sure = await confirmBox(
+            [
+              `Take ${effect.out} ${few(effect.out, "piece", "pieces")} out of this batch?`,
+              effect.pending > 0
+                ? `${effect.pending} of them ${few(effect.pending, "was", "were")} already sold on orders: ${few(effect.pending, "that one stays", "those stay")} as pending allocation, and the next stock you add covers ${few(effect.pending, "it", "them")} first.`
+                : null,
+              effect.waiting > 0
+                ? `${effect.waiting} ${few(effect.waiting, "is", "are")} on orders not sent out yet: those orders will show as waiting for stock.`
+                : null,
+              effect.dropped > 0
+                ? `${effect.dropped} ${few(effect.dropped, "piece", "pieces")} written off as damaged or corrected will no longer count.`
+                : null,
+            ]
+              .filter(Boolean)
+              .join(" "),
+            { title: "Take pieces out of the batch", yes: "Yes, save", no: "Not yet", danger: true },
+          );
+          if (!sure) return;
+          data.set("short", "yes");
+        }
+      } catch {
+        // (Saving says what is wrong, if anything is.)
+      } finally {
+        setChecking(false);
+      }
+    }
     data.set("note", note);
     // Anything typed that is not a number goes as it is, so it gets refused.
     data.set(
@@ -442,7 +493,7 @@ function BatchModal({
         data-batch-form
         onSubmit={(event) => {
           event.preventDefault();
-          if (!pending) submit();
+          if (!pending && !checking) submit();
         }}
       >
         <div className="space-y-4 p-4">
@@ -514,9 +565,12 @@ function BatchModal({
                             <NewMark onRemove={() => dropOption("size", size)} what={`size ${size}`} />
                           )}
                           {/* A size the product already has: the cross takes it off the product. */}
-                          {size !== null && !moreSizes.includes(size) && (
-                            <RemoveOption productId={productId} part="size" name={size} onError={setAddError} always />
-                          )}
+                          {size !== null && !moreSizes.includes(size) &&
+                            (inBatch("size", size) ? (
+                              <TakeOut part="size" name={size} onClick={() => takeOut("size", size)} />
+                            ) : (
+                              <RemoveOption productId={productId} part="size" name={size} onError={setAddError} always />
+                            ))}
                         </th>
                       ))}
                       <th className="th w-10 px-1 text-center">
@@ -547,9 +601,12 @@ function BatchModal({
                             {color !== null && moreColors.includes(color) && (
                               <NewMark onRemove={() => dropOption("color", color)} what={`color ${color}`} />
                             )}
-                            {color !== null && !moreColors.includes(color) && (
-                              <RemoveOption productId={productId} part="color" name={color} onError={setAddError} always />
-                            )}
+                            {color !== null && !moreColors.includes(color) &&
+                              (inBatch("color", color) ? (
+                                <TakeOut part="color" name={color} onClick={() => takeOut("color", color)} />
+                              ) : (
+                                <RemoveOption productId={productId} part="color" name={color} onError={setAddError} always />
+                              ))}
                           </span>
                         </th>
                         {allSizes.map((size) => {
@@ -583,15 +640,17 @@ function BatchModal({
                             );
                           }
                           const after = v.stock + now(v) - was(v);
-                          // Red only when this change would be refused: it
-                          // takes pieces out and leaves fewer than none. (A
-                          // size that is owed to orders is below zero already.)
+                          // Marked when this change takes out pieces that are
+                          // no longer there (sold, most often): saving asks
+                          // first. (A size that is owed to orders is below
+                          // zero already.)
                           const refused = after < 0 && after < v.stock;
                           return (
                             <td key={v.id} className="px-1 py-1 text-center">
                               <input
                                 inputMode="numeric"
                                 aria-label={`${color ?? ""} ${size ?? ""}`.trim() || "Quantity"}
+                                data-goes-short={refused || undefined}
                                 value={typed[v.id] ?? ""}
                                 placeholder="0"
                                 onChange={(event) =>
@@ -599,13 +658,13 @@ function BatchModal({
                                 }
                                 className={
                                   "input mx-auto w-16 px-1 py-1 text-center " +
-                                  (refused ? "border-rose-500 text-rose-700" : "")
+                                  (refused ? "border-amber-500 text-amber-800" : "")
                                 }
                               />
                               <span
                                 className={
                                   "mt-0.5 block text-[11px] " +
-                                  (refused ? "font-semibold text-rose-700" : "text-stone-400")
+                                  (refused ? "font-semibold text-amber-700" : "text-stone-400")
                                 }
                               >
                                 {after === v.stock ? `stock ${v.stock}` : `stock ${v.stock} → ${after}`}
@@ -655,9 +714,16 @@ function BatchModal({
                   ? "Changing a number here changes the stock by the difference."
                   : "Saving adds these pieces to your stock."}{" "}
                 A size or color that is new can be added with the + buttons: it is saved with the
-                batch. The small cross beside a size or color removes it from the product, when it
-                has no stock and was never ordered.
+                batch. The small cross beside a size or color takes it out of this batch (its boxes
+                go to 0). Pieces of it that were already sold stay as pending allocation, and the
+                next stock you add covers them first. On one that is not in this batch, the cross
+                removes it from the product, when it has no stock and was never ordered.
               </p>
+              {takenOut && !addError && (
+                <p role="status" data-taken-out className="mt-1 text-sm font-semibold text-amber-800">
+                  {takenOut}
+                </p>
+              )}
               {addError && (
                 <p role="alert" className="mt-1 text-sm font-semibold text-rose-700">
                   {addError}
@@ -697,12 +763,29 @@ function BatchModal({
           <button type="button" onClick={onClose} className="btn-secondary">
             Cancel
           </button>
-          <button type="submit" disabled={pending} className="btn px-5">
-            {pending ? "Saving…" : batch ? "Save changes" : "Save batch"}
+          <button type="submit" disabled={pending || checking} className="btn px-5">
+            {pending || checking ? "Saving…" : batch ? "Save changes" : "Save batch"}
           </button>
         </footer>
       </form>
     </Modal>
+  );
+}
+
+// The small cross beside a size or a color that has pieces in this batch:
+// it takes them out of the batch (the boxes go to 0, to be saved).
+function TakeOut({ part, name, onClick }: { part: "size" | "color"; name: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      data-take-out={part}
+      aria-label={`Take the ${part} ${name} out of this batch`}
+      title={`Take this ${part} out of this batch`}
+      onClick={onClick}
+      className="ml-0.5 inline-flex size-5 cursor-pointer items-center justify-center rounded align-middle text-stone-400 hover:bg-amber-100 hover:text-amber-800"
+    >
+      <X className="size-3" strokeWidth={2.6} />
+    </button>
   );
 }
 

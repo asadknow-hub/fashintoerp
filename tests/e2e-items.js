@@ -1890,6 +1890,84 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await desk.close();
   }
 
+  /* ---------- A color taken out of a batch: what was sold of it stays as pending allocation ---------- */
+  {
+    const tee = sql("insert into products (name) values ('Batch Fix Tee') returning id").split("\n")[0];
+    const piece = (color, size) => sql(`insert into variants (product_id, sku, size, color, price) values ('${tee}', 'BF-${color}-${size}', '${size}', '${color}', 50) returning id`).split("\n")[0];
+    const blackS = piece("Black", "S"), blackM = piece("Black", "M"), navyS = piece("Navy", "S"), navyM = piece("Navy", "M");
+    const move = (variant, change, reason, order = "null") => sql(`with m as (insert into stock_movements (variant_id, change, reason, order_id) values ('${variant}', ${change}, '${reason}', ${order})) update variants set stock = stock + (${change}) where id = '${variant}'`);
+    const lines = [[blackS, 10], [blackM, 10], [navyS, 5], [navyM, 8]];
+    const lot = sql(`insert into stock_purchases (product_id, units, note) values ('${tee}', 33, 'Batch 02') returning id`).split("\n")[0];
+    for (const [variant, n] of lines) {
+      sql(`insert into stock_purchase_lines (purchase_id, variant_id, quantity) values ('${lot}', '${variant}', ${n})`);
+      move(variant, n, "purchase");
+    }
+    // three navy S went out to a customer; one navy M is on an order not sent out yet
+    const someone = sql("select id from customers order by created_at limit 1");
+    const sell = (ref, status, variant, n) => {
+      const id = sql(`insert into orders (customer_id, status, payment, total, cod_amount, tracking_number ${status === "shipped" ? ", dispatched_at" : ""}) values ('${someone}', '${status}', 'cod', ${n * 50}, ${n * 50}, '${ref}' ${status === "shipped" ? ", now()" : ""}) returning id`).split("\n")[0];
+      sql(`insert into order_items (order_id, variant_id, quantity, unit_price) values ('${id}', '${variant}', ${n}, 50)`);
+      move(variant, -n, "sale", `'${id}'`);
+    };
+    sell("FO981", "shipped", navyS, 3);
+    sell("FO982", "new", navyM, 1);
+    const stock = () => sql(`select string_agg(color || ' ' || size || ' ' || stock, ', ' order by sku) from variants where product_id = '${tee}'`);
+    const inLot = () => sql(`select units || ': ' || (select coalesce(string_agg(v.color || ' ' || v.size || ' ' || l.quantity, ', ' order by v.sku), 'nothing') from stock_purchase_lines l join variants v on v.id = l.variant_id where l.purchase_id = p.id) from stock_purchases p where p.id = '${lot}'`);
+    await boss.goto(BASE + "/inventory/" + tee);
+    const lots = boss.locator("main:visible [data-purchase]");
+    await lots.first().waitFor();
+    const form = boss.locator("[data-batch-form]:visible");
+    const asked = boss.locator("[role=alertdialog]");
+    const box = (name) => form.locator(`input[aria-label="${name}"]`);
+    await lots.filter({ hasText: "Batch 02" }).click();
+    await form.waitFor();
+    // A change that the stock covers is saved without a question.
+    await box("Black S").fill("8");
+    await form.locator("button[type=submit]").click();
+    await form.waitFor({ state: "detached" });
+    check("batch: lowering a number the stock covers just saves", stock() === "Black M 10, Black S 8, Navy M 7, Navy S 2" && inLot() === "31: Black M 10, Black S 8, Navy M 8, Navy S 5" && (await asked.count()) === 0, stock() + " | " + inLot());
+
+    // The cross beside a color that is in the batch takes it out of the batch.
+    await lots.filter({ hasText: "Batch 02" }).click();
+    await form.waitFor();
+    const offered = (await form.locator('button[aria-label="Take the color Navy out of this batch"]').count()) === 1 && (await form.locator('button[aria-label="Remove the color Navy"]').count()) === 0;
+    await form.locator('button[aria-label="Take the color Navy out of this batch"]').click();
+    await form.locator("[data-taken-out]").waitFor();
+    const cells = await flat(form.locator("[data-batch-grid] tbody"));
+    check("batch: the cross beside a color takes it out of this batch: its boxes go to 0 and say what the stock becomes", offered && (await box("Navy S").inputValue()) === "0" && (await box("Navy M").inputValue()) === "0" && (await box("Black M").inputValue()) === "10" && (await flat(form.locator("[data-taken-out]"))).includes('"Navy" is now 0 in this batch. Press Save changes') && cells.includes("stock 2 → -3") && cells.includes("stock 7 → -1") && (await form.locator("[data-goes-short]").count()) === 2 && (await flat(form.locator("[data-batch-units]"))) === "18" && stock() === "Black M 10, Black S 8, Navy M 7, Navy S 2", cells);
+
+    // Saving asks first, and says what happens to the pieces already sold.
+    await form.locator("button[type=submit]").click();
+    await asked.waitFor();
+    const question = await flat(asked);
+    await asked.locator("[data-ask-no]").click();
+    await asked.waitFor({ state: "detached" });
+    check("batch: saving asks first, and 'Not yet' changes nothing", question.includes("Take 13 pieces out of this batch? 4 of them were already sold on orders: those stay as pending allocation, and the next stock you add covers them first. 1 is on orders not sent out yet: those orders will show as waiting for stock.") && stock() === "Black M 10, Black S 8, Navy M 7, Navy S 2" && (await form.count()) === 1 && (await box("Navy S").inputValue()) === "0", question + " | " + stock());
+    await form.locator("button[type=submit]").click();
+    await asked.locator("[data-ask-yes]").click();
+    await form.waitFor({ state: "detached" });
+    await boss.locator("main:visible [data-pending-allocation]").waitFor();
+    check("batch: after yes the color is out of the batch; what was sold of it stays as pending allocation", stock() === "Black M 10, Black S 8, Navy M -1, Navy S -3" && inLot() === "18: Black M 10, Black S 8" && (await flat(boss.locator("main:visible [data-pending-allocation]"))).startsWith("4 pieces pending allocation.") && sql(`select summary from audit_log where action = 'stock.batch_changed' and product_id = '${tee}' order by at desc limit 1`) === "Changed a purchase batch: Batch 02; 4 pieces sold on orders are pending allocation", stock() + " | " + inLot() + " | " + sql(`select summary from audit_log where action = 'stock.batch_changed' and product_id = '${tee}' order by at desc limit 1`));
+    await boss.goto(BASE + "/orders?status=nostock");
+    await boss.locator("main:visible [data-orders]").waitFor();
+    const waits = await flat(boss.locator("main:visible [data-orders] tbody"));
+    check("batch: the order not sent out yet waits for stock; the one sent out does not", waits.includes("FO982") && !waits.includes("FO981"), waits);
+
+    // The color comes back in a batch of its own, and covers those pieces first.
+    await boss.goto(BASE + "/inventory/" + tee);
+    await lots.first().waitFor();
+    await boss.locator('main:visible button:has-text("Add batch")').click();
+    await form.waitFor();
+    const crossNow = (await form.locator('button[aria-label="Remove the color Navy"]').count()) === 1 && (await form.locator('button[aria-label="Take the color Black out of this batch"]').count()) === 0;
+    await form.locator('input[aria-label="Supplier / Batch"]').fill("Batch 03");
+    await box("Navy S").fill("10");
+    await box("Navy M").fill("10");
+    await form.locator("button[type=submit]").click();
+    await form.waitFor({ state: "detached" });
+    await boss.locator('main:visible [data-purchase]:has-text("Batch 03")').waitFor();
+    check("batch: the color added again as a batch of its own covers the pending pieces first", crossNow && stock() === "Black M 10, Black S 8, Navy M 9, Navy S 7" && (await boss.locator("main:visible [data-pending-allocation]").count()) === 0 && (await lots.count()) === 2, stock());
+  }
+
   /* ---------- Create AWB: our own airway bills ---------- */
   {
     const bilal = sql("select id from users where email = 'bilal.rider@example.com'");
