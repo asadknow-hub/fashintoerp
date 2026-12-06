@@ -1600,7 +1600,55 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await rider.goto(BASE + "/rider");
     const chat = new URL(await card(a).locator("[data-rider-whatsapp]").getAttribute("href"));
     const hello = chat.searchParams.get("text");
-    check("riders: WhatsApp opens the customer's chat with the rider's message written: who they are, the order, its items and the cash to pay", chat.origin + chat.pathname === "https://wa.me/971501110001" && hello.startsWith(`Hi Rider Customer A, I am Bilal Rider from `) && hello.includes(` Logistics with your order ${ref(a)}:\n• 1 × `) && hello.includes(`Cash to pay on delivery: ${aed(due)}`) && hello.includes("Please share your location"), chat.pathname + " " + hello);
+    check("riders: WhatsApp opens the customer's chat with the rider's message written: who they are, the order, its items and the cash to pay", chat.origin + chat.pathname === "https://wa.me/971501110001" && hello.startsWith("Hi *Rider Customer A*,\n\nI am *Bilal Rider* from *") && hello.includes(` Logistics* with your order *${ref(a)}*.\n\n*Your items*\n• 1 × `) && hello.includes(`\n\n*Cash to pay on delivery:* ${aed(due)}\n\n`) && hello.endsWith("_Please share your location, or tell me a good time to deliver._"), chat.pathname + " " + hello);
+    // WhatsApp, once opened, stays marked: who has been written to is plain.
+    {
+      const [chatTab] = await Promise.all([rider.waitForEvent("popup"), card(a).locator("[data-rider-whatsapp]").click()]);
+      await chatTab.close();
+      await card(a).locator("[data-rider-whatsapp][data-messaged]").waitFor();
+      await rider.waitForFunction(() => !document.querySelector("[data-saving]"));
+      const unmarked = await card(b).locator("[data-rider-whatsapp][data-messaged]").count();
+      // The second number is for WhatsApp too, not for a call.
+      sql(`update orders set phone2 = '0507654321' where id = '${b}'`);
+      await rider.reload();
+      await rider.locator("[data-rider-screen]").waitFor();
+      const second = await card(b).locator('[data-rider-whatsapp="second"]').getAttribute("href");
+      const calls = await card(b).locator("[data-rider-call]").evaluateAll((links) => links.map((link) => link.getAttribute("href")).join(" "));
+      check("riders: the WhatsApp button stays marked once used, on that order only, also after the screen is opened again", unmarked === 0 && (await card(a).locator("[data-rider-whatsapp][data-messaged]").count()) === 1 && order(a, "(rider_messaged_at is not null) || '|' || (rider_messaged2_at is null)") === "true|true" && order(b, "rider_messaged_at is null") === "t", order(a, "rider_messaged_at"));
+      check("riders: a second number opens WhatsApp with the same message; only the first number is called", second.startsWith("https://wa.me/971507654321?text=Hi%20*Rider%20Customer%20B*") && calls === "tel:" + sql(`select c.phone from customers c join orders o on o.customer_id = c.id where o.id = '${b}'`).replace(/[^\d+]/g, "") && (await card(b).locator("[data-rider-whatsapp]").count()) === 2, second.slice(0, 80) + " " + calls);
+      const [chatTab2] = await Promise.all([rider.waitForEvent("popup"), card(b).locator('[data-rider-whatsapp="second"]').click()]);
+      await chatTab2.close();
+      await card(b).locator('[data-rider-whatsapp="second"][data-messaged]').waitFor();
+      check("riders: each number is marked by itself", (await card(b).locator('[data-rider-whatsapp="first"][data-messaged]').count()) === 0);
+
+      // The customer wants it another day: off today's lists until then.
+      const zone = sql("select timezone from settings");
+      const dayIn = (n) => sql(`select ((now() at time zone '${zone}')::date + ${n})::text`);
+      await card(b).locator("[data-rider-later]").click();
+      const offered = await card(b).locator("[data-rider-day]").evaluateAll((buttons) => buttons.map((one) => one.getAttribute("data-rider-day") + ":" + one.textContent.trim()));
+      await card(b).locator(`[data-rider-day="${dayIn(1)}"]`).click();
+      await settled(b, "later");
+      const inList = await rider.locator(`[data-rider-list="later"] [data-rider-order="${ref(b)}"]`).count();
+      const laterText = await flat(card(b));
+      check("riders: an order is put on another day and leaves today's lists", offered.length === 7 && offered[0] === dayIn(1) + ":Tomorrow" && inList === 1 && laterText.includes("Scheduled for") && (await card(b).locator("[data-rider-pick], [data-rider-deliver]").count()) === 0 && order(b, "rider_scheduled_for::text || '|' || status") === dayIn(1) + "|confirmed" && (await flat(rider.locator('[data-rider-list="later"] h2'))).startsWith("Scheduled for another day"), offered.join(" ") + " / " + laterText.slice(0, 160));
+      await staff.goto(BASE + "/riders");
+      await staff.locator(`main:visible [data-rider-order="${ref(b)}"] [data-rider-later]`).waitFor();
+      await staff.goto(BASE + "/orders?view=board");
+      const badge = await flat(staff.locator(`[data-board]:visible [data-card="${order(b, "number")}"] [data-rider]`));
+      check("riders: the office sees the day it was put on, on the Riders page and on the board", badge.startsWith("Scheduled ") && badge.endsWith("· Bilal Rider") && sql(`select count(*) from audit_log where order_id = '${b}' and action = 'order.rider_scheduled'`) === "1", badge);
+      await card(b).locator("[data-rider-today]").click();
+      await settled(b, "waiting");
+      check("riders: 'Back to today's list' undoes it", order(b, "rider_scheduled_for is null") === "t" && (await card(b).locator("[data-rider-pick]").count()) === 1);
+      // On the day itself it is back among today's orders, marked.
+      sql(`update orders set rider_scheduled_for = '${dayIn(0)}' where id = '${b}'`);
+      await card(b).locator("[data-rider-planned]").waitFor({ timeout: 20000 });
+      check("riders: on the day itself the order is back on today's list by itself, marked as asked for today", (await card(b).getAttribute("data-state")) === "waiting");
+      sql(`update orders set rider_scheduled_for = null, phone2 = null where id = '${b}'`);
+      await card(b).locator("[data-rider-planned]").waitFor({ state: "detached", timeout: 20000 });
+      // (A fresh screen for what follows.)
+      await rider.reload();
+      await rider.locator("[data-rider-screen]").waitFor();
+    }
     check("riders: an order to pick up can only be picked up", (await card(a).getAttribute("data-state")) === "waiting" && (await card(a).locator("[data-rider-deliver]").count()) === 0);
     await card(a).locator("[data-rider-pick]").click();
     await settled(a, "out");

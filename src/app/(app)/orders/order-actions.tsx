@@ -75,6 +75,8 @@ export type OrderCard = {
   rider?: string | null;
   riderCash?: number | null;
   riderNote?: string | null;
+  // The day the rider put it on, when the customer asked for another day.
+  riderLater?: string | null;
   // What the customer owes at the door (nothing when paid beforehand).
   codDue?: number;
   // When each step was done; null if not yet.

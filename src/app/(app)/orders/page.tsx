@@ -305,6 +305,8 @@ export default async function OrdersPage({
         riderCash: orders.riderCash,
         // What the rider said when they could not deliver it.
         riderNote: sql<string | null>`case when ${orders.riderFailedAt} is not null then coalesce(nullif(${orders.riderNote}, ''), 'no reason given') end`,
+        // Put on another day by the rider ("Dec 8"), while that day is to come.
+        riderLater: sql<string | null>`case when ${orders.riderScheduledFor} > (now() at time zone ${timezone})::date then to_char(${orders.riderScheduledFor}, 'FMMon FMDD') end`,
         portalAt: orders.portalAt,
         dispatchedAt: orders.dispatchedAt,
         deliveredAt: orders.deliveredAt,
@@ -524,6 +526,7 @@ export default async function OrdersPage({
     rider: row.riderName,
     riderCash: row.riderCash === null ? null : Number(row.riderCash),
     riderNote: row.riderNote,
+    riderLater: row.riderLater,
     codDue: row.payment === "cod" || row.exchangeOfId ? Number(row.codAmount) : 0,
     portalAt: when(row.portalAt),
     dispatchedAt: when(row.dispatchedAt),

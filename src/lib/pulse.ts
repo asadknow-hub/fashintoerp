@@ -20,7 +20,9 @@ export const riderPulse = (riderId: string) =>
       coalesce((
         select string_agg(
           o.id::text || o.status || o.cod_amount::text || coalesce(o.rider_cash::text, '')
-            || coalesce(o.rider_failed_at::text, '') || coalesce(o.instruction, ''),
+            || coalesce(o.rider_failed_at::text, '') || coalesce(o.instruction, '')
+            || coalesce(o.rider_scheduled_for::text, '') || (o.rider_messaged_at is not null)::text
+            || (o.rider_messaged2_at is not null)::text,
           ',' order by o.id)
         from orders o
         where o.rider_id = ${riderId}
@@ -38,7 +40,10 @@ export const ridersPulse = () =>
   one(sql`
     select md5(
       coalesce((
-        select string_agg(o.id::text || o.status || o.rider_id::text || coalesce(o.rider_failed_at::text, ''), ',' order by o.id)
+        select string_agg(
+          o.id::text || o.status || o.rider_id::text || coalesce(o.rider_failed_at::text, '')
+            || coalesce(o.rider_scheduled_for::text, ''),
+          ',' order by o.id)
         from orders o
         where o.rider_id is not null and o.status in ('confirmed', 'packed', 'shipped')
       ), '')
@@ -61,7 +66,7 @@ export const boardPulse = () =>
         select string_agg(
           o.id::text || o.status || coalesce(o.rider_id::text, o.delivery_company_id::text, '')
             || (o.rider_failed_at is not null)::text || (o.awb_exported_at is not null)::text
-            || o.cod_amount::text || coalesce(o.instruction, ''),
+            || o.cod_amount::text || coalesce(o.instruction, '') || coalesce(o.rider_scheduled_for::text, ''),
           ',' order by o.id)
         from orders o
         where o.status in ('new', 'confirmed', 'packed', 'shipped')

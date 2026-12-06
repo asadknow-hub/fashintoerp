@@ -396,6 +396,12 @@ export const orders = pgTable(
     riderCash: money("rider_cash"),
     riderFailedAt: timestamp("rider_failed_at", { withTimezone: true }),
     riderNote: text("rider_note"),
+    // When the rider opened WhatsApp for the customer's first and second
+    // number: their screen shows who has been written to.
+    riderMessagedAt: timestamp("rider_messaged_at", { withTimezone: true }),
+    riderMessaged2At: timestamp("rider_messaged2_at", { withTimezone: true }),
+    // The customer asked for another day: the day the rider put it on.
+    riderScheduledFor: date("rider_scheduled_for", { mode: "string" }),
     // A return (after delivery). The delivery company charges for the trip
     // back (returnCharge), which comes off the payout. The customer gets
     // their money back by bank transfer, less the part of that delivery

@@ -76,6 +76,8 @@ export default async function RidersPage() {
         dispatchedAt: orders.dispatchedAt,
         failedAt: orders.riderFailedAt,
         note: orders.riderNote,
+        // Put on another day by the rider (only while that day is to come).
+        later: sql<string | null>`case when ${orders.riderScheduledFor} > (now() at time zone ${timezone})::date then ${orders.riderScheduledFor}::text end`,
         customer: customers.name,
       })
       .from(orders)
@@ -233,6 +235,13 @@ export default async function RidersPage() {
                           <Badge tone="red">Could not deliver</Badge>
                           <span className="mt-0.5 block text-xs text-rose-800">
                             {row.note || "no reason given"} · {formatDateTime(row.failedAt, timezone)}
+                          </span>
+                        </span>
+                      ) : row.later ? (
+                        <span className="block" data-rider-later={row.later}>
+                          <Badge tone="purple">Scheduled</Badge>
+                          <span className="mt-0.5 block text-xs text-stone-500">
+                            for {dayWords(row.later)}: the customer asked for another day
                           </span>
                         </span>
                       ) : row.status === "shipped" ? (

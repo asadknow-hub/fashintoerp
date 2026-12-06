@@ -51,6 +51,9 @@ export default async function RiderPage() {
         riderCash: orders.riderCash,
         riderFailedAt: orders.riderFailedAt,
         riderNote: orders.riderNote,
+        messagedAt: orders.riderMessagedAt,
+        messaged2At: orders.riderMessaged2At,
+        scheduledFor: orders.riderScheduledFor,
         customer: customers.name,
         phone: customers.phone,
       })
@@ -112,6 +115,29 @@ export default async function RiderPage() {
         .orderBy(asc(products.name), asc(variants.createdAt))
     : [];
 
+  // The business's own day, and the days an order can be put on.
+  const todayIs = new Intl.DateTimeFormat("en-CA", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+  const dayWords = (day: string) =>
+    new Date(day + "T00:00:00Z").toLocaleDateString("en-US", {
+      timeZone: "UTC",
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+    });
+  const days = Array.from({ length: 7 }, (_, index) => {
+    const value = new Date(new Date(todayIs + "T00:00:00Z").getTime() + (index + 1) * 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    return { value, label: index === 0 ? "Tomorrow" : dayWords(value), words: dayWords(value) };
+  });
+
+  // A name inside *bold*: the marks WhatsApp reads as formatting are left out.
+  const mark = (words: string) => words.replace(/[*_~`]/g, "").replace(/\s+/g, " ").trim();
   const card = (row: (typeof rows)[number]): RiderOrderCard => {
     const due = row.payment === "cod" || row.exchangeOfId ? Number(row.codAmount) : 0;
     const pieces = items
@@ -119,12 +145,22 @@ export default async function RiderPage() {
       .map((item) => `${item.quantity} × ${item.product} · ${variantLabel(item)}`);
     return {
       // What the WhatsApp button starts the chat with: who is writing, the
-      // order and its pieces, and what is to be paid at the door.
+      // order and its pieces, and what is to be paid at the door. Written
+      // the way WhatsApp shows it: *bold*, _italic_, a blank line between
+      // the parts.
       hello: [
-        `Hi ${row.customer}, I am ${rider.name} from ${company} with your order ${orderName(row.ref, row.number)}:`,
+        `Hi *${mark(row.customer)}*,`,
+        "",
+        `I am *${mark(rider.name)}* from *${mark(company)}* with your order *${orderName(row.ref, row.number)}*.`,
+        "",
+        "*Your items*",
         ...pieces.map((piece) => `• ${piece}`),
-        due > 0 ? `Cash to pay on delivery: ${formatMoney(due, currency)}` : "It is already paid: nothing to pay on delivery.",
-        "Please share your location, or tell me a good time to deliver.",
+        "",
+        due > 0
+          ? `*Cash to pay on delivery:* ${formatMoney(due, currency)}`
+          : "*Payment:* already paid, nothing to pay on delivery",
+        "",
+        "_Please share your location, or tell me a good time to deliver._",
       ].join("\n"),
       id: row.id,
       name: orderName(row.ref, row.number),
@@ -138,14 +174,22 @@ export default async function RiderPage() {
       items: pieces,
       due,
       dueText: formatMoney(due, currency),
+      messaged: row.messagedAt !== null,
+      messaged2: row.messaged2At !== null,
+      base: row.status === "shipped" ? "out" : "waiting",
+      // Put on another day by the rider: off today's lists until then.
+      later: row.scheduledFor && row.scheduledFor > todayIs ? dayWords(row.scheduledFor) : null,
+      planned: row.scheduledFor !== null && row.scheduledFor <= todayIs,
       state:
-        row.status === "shipped"
-          ? "out"
-          : row.status === "delivered"
-            ? "delivered"
-            : row.status === "cancelled"
-              ? "back"
-              : "waiting",
+        row.status === "delivered"
+          ? "delivered"
+          : row.status === "cancelled"
+            ? "back"
+            : row.scheduledFor && row.scheduledFor > todayIs
+              ? "later"
+              : row.status === "shipped"
+                ? "out"
+                : "waiting",
       problem: row.riderFailedAt && row.status === "shipped" ? row.riderNote || "no reason given" : null,
       cashText: row.riderCash === null ? null : formatMoney(row.riderCash, currency),
       when:
@@ -162,6 +206,7 @@ export default async function RiderPage() {
   const lists = [
     { key: "out", title: "Out for delivery", empty: "Nothing out with you right now.", tone: "bg-sky-600" },
     { key: "waiting", title: "To pick up", empty: "Nothing waiting to be picked up.", tone: "bg-amber-500" },
+    { key: "later", title: "Scheduled for another day", empty: "", tone: "bg-violet-500" },
     { key: "back", title: "Bring back to the office", empty: "", tone: "bg-rose-600" },
     { key: "delivered", title: "Delivered today", empty: "Nothing delivered yet today.", tone: "bg-emerald-600" },
   ] as const;
@@ -198,6 +243,7 @@ export default async function RiderPage() {
       <RiderHome
         cards={cards}
         lists={lists}
+        days={days}
         currency={currency}
         holds={cash.holds}
         today={collectedToday}

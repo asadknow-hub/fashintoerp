@@ -10,6 +10,7 @@ import { pagesChanged } from "@/lib/changed";
 import { formatMoney, isUuid, orderName, plainNumber } from "@/lib/format";
 import { riderCash } from "@/lib/riders";
 import { roleLabel } from "@/lib/roles";
+import { realDay } from "@/lib/salary";
 import { getPrefs } from "@/lib/settings";
 
 // Everything a rider can do, from their own screen. Each of these asks for
@@ -123,6 +124,7 @@ export async function riderDelivered(orderId: string, cashTyped: string): Promis
           riderCash: cash,
           riderFailedAt: null,
           riderNote: null,
+          riderScheduledFor: null,
         })
         .where(eq(orders.id, orderId));
     });
@@ -287,4 +289,102 @@ export async function riderTakesBack(handoverId: string): Promise<ActionState> {
   });
   pagesChanged();
   return { ok: "Removed." };
+}
+
+// The business's own day, and the days after it ("2026-12-07").
+async function daysAhead(count: number) {
+  const { timezone } = await getPrefs();
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+  const start = new Date(today + "T00:00:00Z").getTime();
+  return Array.from({ length: count + 1 }, (_, index) => new Date(start + index * 86_400_000).toISOString().slice(0, 10));
+}
+
+// How far ahead a rider can put an order.
+const SCHEDULE_DAYS = 14;
+
+// "Schedule for another day": the customer asked for tomorrow, or a day
+// after. The order leaves the rider's lists of today and waits in the
+// scheduled one until that day. An empty day puts it back on today.
+export async function riderSchedules(orderId: string, dayTyped: string): Promise<ActionState> {
+  const rider = await requireRider();
+  if (!isUuid(String(orderId))) return { error: "Order not found." };
+  const day = String(dayTyped ?? "");
+  if (day) {
+    const [, ...later] = await daysAhead(SCHEDULE_DAYS);
+    if (!realDay(day) || !later.includes(day)) {
+      return { error: "Choose a day from tomorrow on, within two weeks." };
+    }
+  }
+  let name = "";
+  let was: string | null = null;
+  try {
+    await db.transaction(async (tx) => {
+      const order = await mine(tx, orderId, rider.id);
+      if (order.status !== "shipped" && !waiting.includes(order.status)) {
+        throw new Refused("This order can't be scheduled any more.");
+      }
+      name = orderName(order.ref, order.number);
+      const [now] = await tx
+        .select({ day: orders.riderScheduledFor })
+        .from(orders)
+        .where(eq(orders.id, orderId));
+      was = now?.day ?? null;
+      await tx
+        .update(orders)
+        .set({
+          riderScheduledFor: day || null,
+          // A day agreed with the customer settles an earlier failed try.
+          ...(day ? { riderFailedAt: null, riderNote: null } : {}),
+        })
+        .where(eq(orders.id, orderId));
+    });
+  } catch (err) {
+    if (err instanceof Refused) {
+      pagesChanged();
+      return { error: err.message };
+    }
+    throw err;
+  }
+  if ((day || null) !== was) {
+    const words = (one: string) =>
+      new Date(one + "T00:00:00Z").toLocaleDateString("en-US", {
+        timeZone: "UTC",
+        weekday: "short",
+        day: "numeric",
+        month: "short",
+      });
+    await audit(rider, {
+      area: "orders",
+      action: "order.rider_scheduled",
+      subject: `Order ${name}`,
+      summary: day
+        ? `The rider ${rider.name} scheduled the delivery for ${words(day)}: the customer asked for another day`
+        : `The rider ${rider.name} put the delivery back on today's list`,
+      orderId,
+    });
+  }
+  pagesChanged();
+  return null;
+}
+
+// The rider opened WhatsApp for the customer's first or second number: the
+// button stays marked, so they can tell whom they have written to.
+export async function riderMessaged(orderId: string, second: boolean): Promise<ActionState> {
+  const rider = await requireRider();
+  if (!isUuid(String(orderId))) return null;
+  await db
+    .update(orders)
+    .set(
+      second
+        ? { riderMessaged2At: sql`coalesce(${orders.riderMessaged2At}, now())` }
+        : { riderMessagedAt: sql`coalesce(${orders.riderMessagedAt}, now())` },
+    )
+    .where(and(eq(orders.id, orderId), eq(orders.riderId, rider.id)));
+  pagesChanged();
+  return null;
 }

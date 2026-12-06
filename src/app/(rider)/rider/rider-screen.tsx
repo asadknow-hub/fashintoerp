@@ -1,10 +1,30 @@
 "use client";
 
-import { Banknote, Check, MapPin, MessageCircle, PackageCheck, Phone, Truck, Undo2, X } from "lucide-react";
+import {
+  Banknote,
+  CalendarClock,
+  Check,
+  CheckCheck,
+  MapPin,
+  MessageCircle,
+  PackageCheck,
+  Phone,
+  Truck,
+  Undo2,
+  X,
+} from "lucide-react";
 import { useActionState, useOptimistic, useState, useTransition } from "react";
 import { confirmBox } from "@/components/ask";
 import { formatMoney } from "@/lib/format";
-import { riderCouldNot, riderDelivered, riderHandsOver, riderPickedUp, riderTakesBack } from "./actions";
+import {
+  riderCouldNot,
+  riderDelivered,
+  riderHandsOver,
+  riderMessaged,
+  riderPickedUp,
+  riderSchedules,
+  riderTakesBack,
+} from "./actions";
 
 // An order as the rider sees it: who, where, what is in the parcel and what
 // to collect. (No prices of the pieces, and nothing of any other order.)
@@ -26,9 +46,19 @@ export type RiderOrderCard = {
   // What to collect at the door (0 when it was paid beforehand).
   due: number;
   dueText: string;
-  // waiting – to pick up; out – picked up, on its way; delivered; back –
-  // cancelled after it was picked up, to bring back.
-  state: "waiting" | "out" | "delivered" | "back";
+  // waiting – to pick up; out – picked up, on its way; later – put on
+  // another day by the rider; delivered; back – cancelled after it was
+  // picked up, to bring back.
+  state: "waiting" | "out" | "later" | "delivered" | "back";
+  // Where it is when it is not put on another day.
+  base: "waiting" | "out";
+  // The day it was put on ("Tue, Dec 8"), while that day is still to come.
+  later: string | null;
+  // It was put on today (or a day now past): due now.
+  planned: boolean;
+  // WhatsApp was opened for the first / the second number.
+  messaged: boolean;
+  messaged2: boolean;
   // What the rider said when a try failed.
   problem: string | null;
   // The cash collected, once delivered.
@@ -39,7 +69,14 @@ export type RiderOrderCard = {
 };
 
 // What a tap does to a card, shown at once (the office's answer follows).
-type Change = { id: string; state: RiderOrderCard["state"]; cash?: number; problem?: string | null };
+type Change = {
+  id: string;
+  state: RiderOrderCard["state"];
+  cash?: number;
+  problem?: string | null;
+  later?: string | null;
+};
+export type Day = { value: string; label: string; words: string };
 type Act = (change: Change | null, id: string, action: () => Promise<{ error?: string } | null>) => void;
 
 export type Handover = { id: string; amount: string; to: string; day: string; confirmed: boolean };
@@ -59,18 +96,25 @@ const dayWords = (day: string) =>
 function RiderOrder({
   order,
   currency,
+  days,
   error,
   act,
 }: {
   order: RiderOrderCard;
   currency: string;
+  // The days an order can be put on.
+  days: Day[];
   // What the office answered when the last tap could not be saved.
   error: string | null;
   act: Act;
 }) {
   const working = order.saving === true;
   // Which question is open under the buttons.
-  const [asking, setAsking] = useState<"delivered" | "failed" | null>(null);
+  const [asking, setAsking] = useState<"delivered" | "failed" | "later" | null>(null);
+  // WhatsApp opened from this screen just now (the office hears of it too).
+  const [written, setWritten] = useState({ first: false, second: false });
+  const messaged = order.messaged || written.first;
+  const messaged2 = order.messaged2 || written.second;
   const [cash, setCash] = useState(order.due.toFixed(2));
   const [reason, setReason] = useState("");
   // The card changes at once; the saving goes on behind it.
@@ -82,6 +126,18 @@ function RiderOrder({
   const phones = [order.phone, order.phone2].filter((one): one is string => !!one);
   const where = [order.street, order.place].filter(Boolean).join(", ");
   const link = "flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-stone-200 bg-white px-2 py-2 text-xs font-bold text-stone-800 active:bg-stone-100";
+  const linkUsed =
+    "flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-emerald-600 bg-emerald-600 px-2 py-2 text-xs font-bold text-white active:bg-emerald-700";
+  const map = (
+    <a
+      href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(where)}`}
+      target="_blank"
+      rel="noreferrer"
+      className={link}
+    >
+      <MapPin className="size-3.5" /> Map
+    </a>
+  );
   const big = "flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl px-3 py-3 text-sm font-extrabold text-white disabled:opacity-60";
 
   return (
@@ -157,6 +213,11 @@ function RiderOrder({
             This order was cancelled. Bring the parcel back to the office.
           </p>
         )}
+        {order.planned && (order.state === "waiting" || order.state === "out") && (
+          <p data-rider-planned className="rounded-lg bg-violet-50 px-2.5 py-1.5 text-xs font-bold text-violet-900">
+            <CalendarClock className="mr-1 inline size-3.5 align-text-bottom" /> The customer asked for today
+          </p>
+        )}
         {order.problem && (
           <p data-rider-said className="rounded-lg bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-900">
             You reported: {order.problem}. The office will tell you what to do next.
@@ -164,40 +225,51 @@ function RiderOrder({
         )}
         {order.when && order.state !== "waiting" && (
           <p className="text-[11px] text-stone-500">
-            {order.state === "delivered" ? "Delivered" : order.state === "out" ? "Picked up" : "Given to you"} {order.when}
+            {order.state === "delivered"
+              ? "Delivered"
+              : order.state === "out" || (order.state === "later" && order.base === "out")
+                ? "Picked up"
+                : "Given to you"}{" "}
+            {order.when}
           </p>
         )}
       </div>
 
       {order.state !== "delivered" && (
-        <div className="flex gap-1.5 px-3.5 pt-2.5">
-          {phones.map((phone) => (
-            <a key={"call" + phone} href={`tel:${phone.replace(/[^\d+]/g, "")}`} className={link} data-rider-call>
-              <Phone className="size-3.5" /> {phones.length > 1 ? phone : "Call"}
-            </a>
-          ))}
+        // With a second number: two rows, calls and the map above, a
+        // WhatsApp button for each number below.
+        <div className={(phones.length > 1 ? "grid grid-cols-2" : "flex") + " gap-1.5 px-3.5 pt-2.5"}>
           {phones[0] && (
-            <a
-              // Opens the chat with the message written, ready to send.
-              href={`https://wa.me/${forWhatsApp(phones[0])}?text=${encodeURIComponent(order.hello)}`}
-              target="_blank"
-              rel="noreferrer"
-              data-rider-whatsapp
-              className={link}
-            >
-              <MessageCircle className="size-3.5" /> WhatsApp
+            <a href={`tel:${phones[0].replace(/[^\d+]/g, "")}`} className={link} data-rider-call>
+              <Phone className="size-3.5" /> Call
             </a>
           )}
-          {where && (
-            <a
-              href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(where)}`}
-              target="_blank"
-              rel="noreferrer"
-              className={link}
-            >
-              <MapPin className="size-3.5" /> Map
-            </a>
-          )}
+          {phones.length > 1 && where && map}
+          {phones.map((phone, index) => {
+            const sent = index === 0 ? messaged : messaged2;
+            return (
+              <a
+                key={phone}
+                // Opens the chat with the message written, ready to send.
+                href={`https://wa.me/${forWhatsApp(phone)}?text=${encodeURIComponent(order.hello)}`}
+                target="_blank"
+                rel="noreferrer"
+                data-rider-whatsapp={index === 0 ? "first" : "second"}
+                data-messaged={sent ? "" : undefined}
+                title={sent ? "You opened WhatsApp for this number" : undefined}
+                // Marked once used, so it is plain who has been written to.
+                onClick={() => {
+                  setWritten((was) => (index === 0 ? { ...was, first: true } : { ...was, second: true }));
+                  if (!sent) void riderMessaged(order.id, index === 1).catch(() => {});
+                }}
+                className={sent ? linkUsed : link}
+              >
+                {sent ? <CheckCheck className="size-3.5" /> : <MessageCircle className="size-3.5" />}
+                {phones.length > 1 ? (index === 0 ? "WhatsApp 1" : "WhatsApp 2") : "WhatsApp"}
+              </a>
+            );
+          })}
+          {phones.length < 2 && where && map}
         </div>
       )}
 
@@ -340,6 +412,62 @@ function RiderOrder({
           </form>
         )}
 
+        {/* The customer wants it another day: off today's lists until then. */}
+        {(order.state === "waiting" || order.state === "out") && asking === null && (
+          <button
+            type="button"
+            data-rider-later
+            disabled={working}
+            onClick={() => setAsking("later")}
+            className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs font-bold text-stone-700 active:bg-stone-100"
+          >
+            <CalendarClock className="size-3.5" /> Customer wants another day
+          </button>
+        )}
+        {(order.state === "waiting" || order.state === "out") && asking === "later" && (
+          <div data-rider-later-form className="rounded-xl border border-violet-200 bg-violet-50 p-3">
+            <p className="mb-1.5 text-xs font-bold text-violet-900">Which day did the customer ask for?</p>
+            <div className="grid grid-cols-2 gap-1.5">
+              {days.map((day) => (
+                <button
+                  key={day.value}
+                  type="button"
+                  data-rider-day={day.value}
+                  onClick={() =>
+                    run({ id: order.id, state: "later", later: day.words }, () => riderSchedules(order.id, day.value))
+                  }
+                  className="cursor-pointer rounded-lg border border-violet-200 bg-white px-2 py-2 text-xs font-bold text-violet-900 active:bg-violet-100"
+                >
+                  {day.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setAsking(null)}
+              className="mt-2 w-full cursor-pointer rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm font-bold text-stone-700"
+            >
+              Back
+            </button>
+          </div>
+        )}
+        {order.state === "later" && (
+          <>
+            <p data-rider-scheduled className="rounded-lg bg-violet-50 px-2.5 py-2 text-sm font-bold text-violet-900">
+              <CalendarClock className="mr-1 inline size-4 align-text-bottom" /> Scheduled for {order.later}
+            </p>
+            <button
+              type="button"
+              data-rider-today
+              disabled={working}
+              onClick={() => run({ id: order.id, state: order.base, later: null }, () => riderSchedules(order.id, ""))}
+              className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-2.5 text-sm font-bold text-stone-800 active:bg-stone-100"
+            >
+              <Undo2 className="size-4" /> {working ? "Saving…" : "Back to today's list"}
+            </button>
+          </>
+        )}
+
         {error && (
           <p role="alert" className="text-sm font-semibold text-rose-700">
             {error}
@@ -359,6 +487,7 @@ type List = { key: RiderOrderCard["state"]; title: string; empty: string; tone: 
 export function RiderHome({
   cards,
   lists,
+  days,
   currency,
   holds,
   today,
@@ -368,6 +497,7 @@ export function RiderHome({
 }: {
   cards: RiderOrderCard[];
   lists: readonly List[];
+  days: Day[];
   currency: string;
   // The cash with the rider, and what they collected today.
   holds: number;
@@ -387,6 +517,7 @@ export function RiderHome({
             saving: true,
             cashText: one.cash === undefined ? card.cashText : formatMoney(one.cash, currency),
             problem: one.problem === undefined ? (one.state === "out" ? card.problem : null) : one.problem,
+            later: one.later === undefined ? card.later : one.later,
           }
         : card,
     ),
@@ -441,7 +572,14 @@ export function RiderHome({
             ) : (
               <ul className="space-y-2.5">
                 {mine.map((one) => (
-                  <RiderOrder key={one.id} order={one} currency={currency} error={errors[one.id] ?? null} act={act} />
+                  <RiderOrder
+                    key={one.id}
+                    order={one}
+                    currency={currency}
+                    days={days}
+                    error={errors[one.id] ?? null}
+                    act={act}
+                  />
                 ))}
               </ul>
             )}

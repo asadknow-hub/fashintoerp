@@ -534,7 +534,16 @@ function stamps(status: Status) {
 }
 const closed = ["cancelled", "returned"];
 // An order that is not (or no longer) with one of our riders.
-const noRider = { riderId: null, riderName: null, riderCash: null, riderFailedAt: null, riderNote: null };
+const noRider = {
+  riderId: null,
+  riderName: null,
+  riderCash: null,
+  riderFailedAt: null,
+  riderNote: null,
+  riderMessagedAt: null,
+  riderMessaged2At: null,
+  riderScheduledFor: null,
+};
 // What the customer owes at the door: the COD (nothing when it was paid
 // beforehand).
 const codDue = (order: { payment: string; codAmount: string; exchangeOfId: string | null }) =>
@@ -1490,6 +1499,11 @@ export async function setOrderProgress(
           // What a rider reported about a try that failed is past once the
           // order is delivered, goes another way, or goes back a step.
           ...(sameRider && status === "shipped" ? {} : { riderFailedAt: null, riderNote: null }),
+          // Whom the rider wrote to and the day they planned it for are that
+          // rider's own: gone with another rider (or none), and the day
+          // also once it is delivered.
+          ...(sameRider ? {} : { riderMessagedAt: null, riderMessaged2At: null }),
+          ...(sameRider && status !== "delivered" ? {} : { riderScheduledFor: null }),
           deliveryCharge: charge,
           // Moved on by hand: it no longer waits in an AWB export.
           ...(status === "new" ? {} : notInExport),
@@ -2317,6 +2331,7 @@ export async function correctJourney(
                   deliveryCompanyId: null,
                   riderCash: reached ? (order.riderCash ?? codDue(order)) : null,
                   ...(target === "dispatched" ? {} : { riderFailedAt: null, riderNote: null }),
+                  ...(reached ? { riderScheduledFor: null } : {}),
                 }
               : { deliveryCompanyId: companyId, ...noRider }
             : target === "new"

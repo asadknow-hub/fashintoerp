@@ -287,7 +287,11 @@ export function OrderBoard({
                                 (card.riderNote ? "bg-rose-100 text-rose-800" : "bg-violet-100 text-violet-800")
                               }
                             >
-                              {card.riderNote ? `Not delivered · ${card.rider}` : `Rider · ${card.rider}`}
+                              {card.riderNote
+                                ? `Not delivered · ${card.rider}`
+                                : card.riderLater
+                                  ? `Scheduled ${card.riderLater} · ${card.rider}`
+                                  : `Rider · ${card.rider}`}
                             </span>
                           )}
                           {card.missing > 0 && card.dispatchedAt === null && (
