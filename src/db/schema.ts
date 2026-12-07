@@ -4,6 +4,7 @@ import {
   boolean,
   check,
   date,
+  doublePrecision,
   index,
   integer,
   numeric,
@@ -583,6 +584,21 @@ export const riderRuns = pgTable(
     check("rider_runs_ended_with_outcome", sql`(${t.endedAt} IS NULL) = (${t.outcome} IS NULL)`),
   ],
 ).enableRLS();
+
+// Where each rider is: the place their phone last said, while their own
+// screen is open and they have turned "Share my location" on. One line for
+// each rider, written over each time (no trail of where they were is kept).
+// The office sees it on the Riders page's map.
+export const riderPlaces = pgTable("rider_places", {
+  riderId: uuid("rider_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  lat: doublePrecision("lat").notNull(),
+  lon: doublePrecision("lon").notNull(),
+  // How sure the phone was, in metres.
+  accuracy: integer("accuracy"),
+  at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+}).enableRLS();
 
 // The Timetable: when each Customer Support person works, week after week.
 // One line is one shift on one day of the week (0 = Monday … 6 = Sunday).

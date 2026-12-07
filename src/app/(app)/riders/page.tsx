@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
-import { Banknote, Bike, ListChecks, PackageCheck } from "lucide-react";
+import { Banknote, Bike, List, ListChecks, MapPinned, PackageCheck } from "lucide-react";
 import { Fresh } from "@/components/fresh";
 import { Live } from "@/components/live";
 import { IntentLink as Link } from "@/components/intent-link";
@@ -13,6 +13,7 @@ import { ridersPulse } from "@/lib/pulse";
 import { riderCashSql } from "@/lib/riders";
 import { manages } from "@/lib/roles";
 import { getPrefs } from "@/lib/settings";
+import { RidersMapView } from "./map-view";
 import { HandoverButtons, ReceiveCash } from "./riders-controls";
 
 const dayWords = (day: string) =>
@@ -33,11 +34,58 @@ const dayWords = (day: string) =>
 //
 // Everyone of the office sees it. A handover is confirmed by the person the
 // cash was given to, or by an Owner or the System Admin.
-export default async function RidersPage() {
+//
+// "Map view" shows where each rider is and the places they still have to go
+// to (see map-view.tsx) instead of the lists.
+export default async function RidersPage({ searchParams }: PageProps<"/riders">) {
   "use cache: private";
   heldPage();
-  const [user, { currency, timezone }] = await Promise.all([requireDesk(), getPrefs()]);
+  const [user, { currency, timezone }, params] = await Promise.all([requireDesk(), getPrefs(), searchParams]);
   const manager = manages(user.role);
+  const map = params.view === "map";
+  const head = (
+    <>
+      <PageHeader
+        title="Riders"
+        subtitle={
+          map
+            ? "Where your riders are, and the places they still have orders for."
+            : "Your own delivery riders: the orders they have and the cash they hold."
+        }
+        {...(manager ? { action: { href: "/staff/new", label: "Add rider" } } : {})}
+      />
+      <div
+        data-view-toggle
+        className="mb-3 flex w-fit overflow-hidden rounded-lg border border-stone-200 bg-white text-xs font-semibold"
+      >
+        {[
+          { on: !map, href: "/riders", label: "List", icon: List },
+          { on: map, href: "/riders?view=map", label: "Map view", icon: MapPinned },
+        ].map((view) => (
+          <Link
+            key={view.label}
+            href={view.href}
+            aria-current={view.on ? "true" : undefined}
+            className={
+              "flex items-center gap-1.5 px-3 py-1.5 " +
+              (view.on ? "bg-brand text-white" : "text-stone-700 hover:bg-stone-100")
+            }
+          >
+            <view.icon className="size-3.5" /> {view.label}
+          </Link>
+        ))}
+      </div>
+    </>
+  );
+  if (map) {
+    return (
+      <>
+        <Fresh at={builtAt()} />
+        {head}
+        <RidersMapView timezone={timezone} />
+      </>
+    );
+  }
   const [stamp, riders, withRiders, handovers, delivered] = await Promise.all([
     ridersPulse(),
     db.execute<{
@@ -190,11 +238,7 @@ export default async function RidersPage() {
       <Fresh at={builtAt()} />
       {/* What riders do on their phones shows here by itself within seconds. */}
       <Live of="riders" stamp={stamp} every={6000} />
-      <PageHeader
-        title="Riders"
-        subtitle="Your own delivery riders: the orders they have and the cash they hold."
-        {...(manager ? { action: { href: "/staff/new", label: "Add rider" } } : {})}
-      />
+      {head}
 
       {riders.length === 0 ? (
         <Empty title="No riders yet">

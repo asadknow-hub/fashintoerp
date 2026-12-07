@@ -146,16 +146,29 @@ function MapSheet({ stops, off, later }: { stops: Stop[]; off: RiderOrderCard[];
     }
     setAsking(true);
     setRefused(false);
+    const found = (place: GeolocationPosition) => {
+      setMe({ lat: place.coords.latitude, lon: place.coords.longitude });
+      setAsking(false);
+      remember(true);
+    };
+    const failed = () => {
+      setAsking(false);
+      setRefused(true);
+      remember(false);
+    };
     navigator.geolocation.getCurrentPosition(
-      (found) => {
-        setMe({ lat: found.coords.latitude, lon: found.coords.longitude });
-        setAsking(false);
-        remember(true);
-      },
-      () => {
-        setAsking(false);
-        setRefused(true);
-        remember(false);
+      found,
+      (error) => {
+        // Some phones only answer when asked for the exact place (GPS):
+        // asked once more that way, unless the rider said no.
+        if (error.code === 1) failed();
+        else {
+          navigator.geolocation.getCurrentPosition(found, failed, {
+            enableHighAccuracy: true,
+            timeout: 25000,
+            maximumAge: 60000,
+          });
+        }
       },
       { enableHighAccuracy: false, timeout: 12000, maximumAge: 120000 },
     );

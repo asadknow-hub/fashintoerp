@@ -2470,6 +2470,67 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     check("rider map: after a delivery it is off the map by itself, and the map still starts from where the rider is",
       counted() === total - 1 && after.reduce((sum, pin) => sum + pin.count, 0) === onMap - 1 && (bay?.count ?? 0) === at["Business Bay"].count - 1 && (await sheet.locator('[data-map-from-me][aria-pressed="true"]').count()) === 1,
       JSON.stringify(after.map((pin) => [pin.name, pin.count])));
+    await rider.locator('[role="dialog"] button[aria-label="Close"]').click();
+
+    // "Share my location": the rider's phone tells the office where it is, and the Riders page has a map of it.
+    const place = () => sql(`select round(lat::numeric, 3) || ',' || round(lon::numeric, 3) from rider_places where rider_id = '${bilal}'`);
+    const offAtFirst = (await rider.locator('[data-rider-location="off"]').count()) === 1 && place() === "";
+    await rider.locator("[data-location-on]").click();
+    await rider.locator('[data-rider-location="on"] [data-location-said]:has-text("Last sent")').waitFor({ timeout: 20000 });
+    check("location: a rider turns on “Share my location”, and the phone's place is sent to the office", offAtFirst && place() === "25.800,55.975", place());
+    // The Logistics Manager opens the Riders page and its Map view.
+    const office = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    await office.route(/tile\.openstreetmap\.org/, (route) => route.fulfill({ contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64") }));
+    const lm = await office.newPage();
+    lm.on("pageerror", (err) => errors.push(String(err)));
+    lm.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+    await lm.goto(BASE + "/login");
+    await lm.fill("[name=email]", "kamran.logistics@example.com");
+    await lm.fill("[name=password]", "logistics-pass-123");
+    await lm.click("button[type=submit]");
+    await lm.waitForURL(BASE + "/orders?view=board");
+    await lm.goto(BASE + "/riders");
+    await lm.locator("main:visible [data-riders]").waitFor();
+    await lm.locator('main:visible [data-view-toggle] a:has-text("Map view")').click();
+    await lm.waitForURL(BASE + "/riders?view=map");
+    const board = lm.locator("[data-riders-map]:visible");
+    await board.locator("[data-map][data-map-ready]").waitFor();
+    const pin = board.locator('[data-rider-pin="Bilal Rider"]');
+    await pin.waitFor();
+    const line = board.locator('[data-map-rider="Bilal Rider"]');
+    const lineSaid = await flat(line);
+    const dots = await board.locator('[data-map-stop-rider="Bilal Rider"]').evaluateAll((all) => all.reduce((sum, dot) => sum + Number(dot.dataset.mapCount), 0));
+    const notOnMap = Number((lineSaid.match(/(\d+) orders? not on the map/) ?? [0, 0])[1]);
+    const withHim = Number(sql(`select count(*) from orders where rider_id = '${bilal}' and status in ('confirmed', 'packed', 'shipped')`));
+    const outNow = Number(sql(`select count(*) from orders where rider_id = '${bilal}' and status = 'shipped'`));
+    check("location: the Logistics Manager has a Map view on the Riders page: where the rider is now, and a dot for each place he still has orders for",
+      (await pin.getAttribute("data-fresh")) === "true" && (await line.getAttribute("data-sharing")) === "now" && lineSaid.includes("Here now") && lineSaid.includes(`${outNow} out · ${withHim - outNow} to pick up`) && dots + notOnMap === withHim && dots > 0 && (await flat(board.locator("[data-map-sharing]"))).startsWith("1 rider is sharing his location."),
+      lineSaid + " | " + dots + " + " + notOnMap + " of " + withHim);
+    // The rider drives on: the map follows by itself.
+    const before = await pin.boundingBox();
+    await road.setGeolocation({ latitude: 25.2, longitude: 55.27 });
+    for (let i = 0; i < 40 && place() !== "25.200,55.270"; i++) await rider.waitForTimeout(500);
+    let movedOn = false;
+    for (let i = 0; i < 50 && !movedOn; i++) {
+      await lm.waitForTimeout(500);
+      const now = await pin.boundingBox().catch(() => null);
+      movedOn = !!now && !!before && (Math.abs(now.x - before.x) > 2 || Math.abs(now.y - before.y) > 2);
+    }
+    check("location: when the rider moves on, his pin moves on the office's map by itself", place() === "25.200,55.270" && movedOn, place());
+    // Picking a rider in the list shows only him.
+    await line.locator("button[aria-pressed]").click();
+    const onlyHim = (await line.locator('button[aria-pressed="true"]').count()) === 1 && (await board.locator("[data-map-stop-rider]").evaluateAll((all) => all.every((dot) => dot.dataset.mapStopRider === "Bilal Rider")));
+    await line.locator("button[aria-pressed]").click();
+    // Nobody but the rider himself can say where he is.
+    const refused = (await office.request.post(BASE + "/api/rider-place", { data: { lat: 1, lon: 1 } })).status();
+    const nonsense = (await road.request.post(BASE + "/api/rider-place", { data: { lat: "25", lon: 400 } })).status();
+    check("location: picking a rider shows only him; only a rider's own phone can say where he is", onlyHim && refused === 401 && nonsense === 400 && place() === "25.200,55.270", `${onlyHim} ${refused} ${nonsense}`);
+    // The rider stops sharing: the office no longer sees where he was.
+    await rider.locator("[data-location-off]").click();
+    await rider.locator('[data-rider-location="off"]').waitFor();
+    await board.locator('[data-map-rider="Bilal Rider"][data-sharing="no"]').waitFor({ timeout: 30000 });
+    check("location: when the rider stops sharing, his place is gone from the office's map by itself", place() === "" && (await pin.count()) === 0 && (await flat(line)).includes("Not sharing his location"));
+    await office.close();
     await road.close();
   }
 
@@ -2486,6 +2547,13 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await rider.fill("[name=password]", "rider-pass-123");
     await rider.click("button[type=submit]");
     await rider.waitForURL(BASE + "/rider");
+    // (a phone that does not allow the site to read its place says so, and how to allow it)
+    await rider.locator("[data-location-on]").click();
+    await rider.locator('[data-rider-location="blocked"]').waitFor({ timeout: 15000 });
+    const blockedSaid = await flat(rider.locator('[data-rider-location="blocked"]'));
+    await rider.locator("[data-location-off]").click();
+    await rider.locator('[data-rider-location="off"]').waitFor();
+    check("location: a phone that blocks location says so, with what to do, and nothing is sent", blockedSaid.includes("Location is blocked for this site") && blockedSaid.includes("allow Location for this site") && blockedSaid.includes("Try again") && sql(`select count(*) from rider_places where rider_id = '${bilal}'`) === "0", blockedSaid);
     const rail = rider.locator("[data-rider-rail]");
     await rail.waitFor();
     const pills = () => rail.locator("[data-rail-pill]").evaluateAll((all) => all.map((pill) => pill.dataset.railGroup + ":" + pill.dataset.railName));
@@ -2501,7 +2569,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     // A tap goes to that order; the strip stays where it is.
     const third = out[2].split(":")[1];
     await rail.locator(`[data-rail-name="${third}"]`).tap();
-    await rider.waitForFunction((name) => { const top = document.querySelector(`[data-rider-order="${name}"]`).getBoundingClientRect().top; return top >= 0 && top < 40; }, third, { timeout: 5000 }).catch(() => {});
+    await rider.waitForFunction((name) => { const top = document.querySelector(`[data-rider-order="${name}"]`).getBoundingClientRect().top; return top >= 0 && top < 20; }, third, { timeout: 5000 }).catch(() => {});
     const cardTop = await rider.locator(`[data-rider-order="${third}"]`).evaluate((card) => Math.round(card.getBoundingClientRect().top));
     await rail.locator(`[data-rail-name="${third}"][aria-current="true"]`).waitFor({ timeout: 5000 }).catch(() => {});
     check("rider strip: a tap on a button brings that order's card to the top and marks the button; the strip stays put while the page moves",

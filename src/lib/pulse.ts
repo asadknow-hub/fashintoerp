@@ -73,3 +73,22 @@ export const boardPulse = () =>
       ), '')
       || '|' || (select count(*)::text from orders o where o.status = 'delivered' and o.delivered_at > now() - interval '7 days')
     ) as stamp`);
+
+// The map of the Riders page: where each rider is, and the orders that are
+// with riders now.
+export const ridersMapPulse = () =>
+  one(sql`
+    select md5(
+      coalesce((
+        select string_agg(p.rider_id::text || p.at::text, ',' order by p.rider_id) from rider_places p
+      ), '')
+      || '|' || coalesce((
+        select string_agg(
+          o.id::text || o.status || o.rider_id::text || coalesce(o.rider_failed_at::text, '')
+            || coalesce(o.city, '') || coalesce(o.area, ''),
+          ',' order by o.id)
+        from orders o
+        where o.rider_id is not null and o.status in ('confirmed', 'packed', 'shipped')
+      ), '')
+      || '|' || (select count(*)::text || ':' || count(*) filter (where u.active)::text from users u where u.role = 'rider')
+    ) as stamp`);

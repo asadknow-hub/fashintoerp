@@ -26,6 +26,7 @@ import {
   riderSorts,
   riderTakesBack,
 } from "./actions";
+import { RiderLocation } from "./rider-location";
 import { RiderMap } from "./rider-map";
 import { RiderRail } from "./rider-rail";
 
@@ -597,6 +598,7 @@ export function RiderHome({
         people={people}
         handovers={handovers}
       />
+      <RiderLocation />
       <RiderMap cards={now.cards} />
       {lists.map((list) => {
         const mine = now.cards.filter((one) => one.state === list.key);

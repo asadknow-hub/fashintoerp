@@ -15,7 +15,7 @@ export function Live({
   stamp,
   every = 5000,
 }: {
-  of: "rider" | "riders" | "board";
+  of: "rider" | "riders" | "riders-map" | "board";
   stamp: string;
   every?: number;
 }) {

@@ -233,7 +233,7 @@ function PlaceField({
 // order's place in). It is large, so it is fetched after the page is up;
 // until then the best-known areas are offered.
 let allAreas: Record<string, string[]> | null = null;
-function useAreas(city: string): string[] {
+function useAreas(city: string): { areas: string[]; ready: boolean } {
   const [all, setAll] = useState(allAreas);
   useEffect(() => {
     if (allAreas) return;
@@ -249,7 +249,7 @@ function useAreas(city: string): string[] {
       gone = true;
     };
   }, []);
-  return all?.[city] ?? UAE_AREAS[city] ?? [];
+  return { areas: all?.[city] ?? UAE_AREAS[city] ?? [], ready: all !== null };
 }
 
 // No more than this many names are put in the list at once: the rest come
@@ -257,7 +257,8 @@ function useAreas(city: string): string[] {
 const SHOWN = 100;
 
 // A dropdown with a search box inside it: click it, type a few letters, pick.
-// A name that is not in the list can be used as typed.
+// With `anyName`, a name that is not in the list can be used as typed;
+// without it only the names of the list can be picked.
 function SearchSelect({
   icon,
   label,
@@ -265,6 +266,7 @@ function SearchSelect({
   options,
   placeholder,
   emptyText,
+  anyName = false,
   onChange,
 }: {
   icon: typeof User;
@@ -273,6 +275,7 @@ function SearchSelect({
   options: string[];
   placeholder: string;
   emptyText: string;
+  anyName?: boolean;
   onChange: (value: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -285,7 +288,7 @@ function SearchSelect({
   const matches = fitting.slice(0, words ? SHOWN / 2 : SHOWN);
   // Typed something that is not in the list: offer to use it as it is.
   const custom =
-    typed && !options.some((option) => option.toLowerCase() === words) ? typed : null;
+    anyName && typed && !options.some((option) => option.toLowerCase() === words) ? typed : null;
   const choices = custom ? [...matches, custom] : matches;
 
   useEffect(() => {
@@ -365,7 +368,9 @@ function SearchSelect({
           </div>
           <ul role="listbox" className="max-h-60 overflow-y-auto py-1">
             {choices.length === 0 && (
-              <li className="px-3 py-2 text-sm text-stone-500">{emptyText}</li>
+              <li data-search-none className="px-3 py-2 text-sm text-stone-500">
+                {emptyText}
+              </li>
             )}
             {choices.map((choice, index) => (
               <li
@@ -1313,7 +1318,11 @@ function Editor({
   };
 
   const inUae = customer.country === DEFAULT_COUNTRY;
-  const areas = useAreas(customer.city);
+  const { areas, ready: areasReady } = useAreas(customer.city);
+  // A city of the UAE has its list of areas (every area the riders' map
+  // knows): the area is picked from it, never typed, so each order has a
+  // place on the map. Only a city typed under "Other…" has no list.
+  const listedCity = UAE_CITIES.includes(customer.city);
   const set = (change: Partial<Customer>) => setCustomer((current) => ({ ...current, ...change }));
   const sectionHead = "flex items-center gap-2.5 rounded-t-xl bg-brand-50 px-4 py-3";
   const th = "px-2 py-2.5 text-left text-[13px] font-semibold text-stone-800";
@@ -1829,10 +1838,15 @@ function Editor({
                   placeholder="Choose Area"
                   value={customer.area}
                   options={areas}
+                  anyName={!!customer.city && !listedCity}
                   emptyText={
-                    customer.city
-                      ? "No area matches. Type its name to add it."
-                      : "Choose the city first, or type the area's name."
+                    !customer.city
+                      ? "Choose the city first."
+                      : !listedCity
+                        ? "Type the area's name."
+                        : areasReady
+                          ? `No area of ${customer.city} has that name. Pick the nearest area, and write the exact place in the address.`
+                          : "The list of areas is loading…"
                   }
                   onChange={(area) => set({ area })}
                 />
