@@ -1,9 +1,9 @@
 "use server";
 
-import { eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import type { ActionState } from "@/components/action-form";
 import { db } from "@/db";
-import { orders, settings } from "@/db/schema";
+import { orders, ownAwbPrints, settings } from "@/db/schema";
 import { audit } from "@/lib/audit";
 import { requireDesk } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
@@ -63,11 +63,18 @@ export async function createOwnAwb(orderIds: string[]): Promise<{ error: string 
   }
   let made: { id: string; number: number; ref: string | null }[];
   try {
-    made = await db
-      .update(orders)
-      .set({ ownAwbAt: sql`now()`, ownAwbByName: user.name })
-      .where(sql`${inArray(orders.id, ids)} and ${orders.status} <> 'cancelled'`)
-      .returning({ id: orders.id, number: orders.number, ref: orders.trackingNumber });
+    made = await db.transaction(async (tx) => {
+      const done = await tx
+        .update(orders)
+        .set({ ownAwbAt: sql`now()`, ownAwbByName: user.name })
+        .where(sql`${inArray(orders.id, ids)} and ${orders.status} <> 'cancelled'`)
+        .returning({ id: orders.id, number: orders.number, ref: orders.trackingNumber });
+      // Each print is kept, so an order can say every time its label was made.
+      if (done.length > 0) {
+        await tx.insert(ownAwbPrints).values(done.map((order) => ({ orderId: order.id, byName: user.name })));
+      }
+      return done;
+    });
   } catch (err) {
     console.error("Create AWB failed", err);
     return { error: "The labels could not be made. Check the connection and try again." };
@@ -87,4 +94,32 @@ export async function createOwnAwb(orderIds: string[]): Promise<{ error: string 
   });
   pagesChanged();
   return { url: `/awb?ids=${kept.join(",")}`, count: kept.length };
+}
+
+// "Print" beside the AWB in an order's pop-up: the label of that one order,
+// for the orders Create AWB lists (with one of our riders and not delivered
+// yet, or still New).
+export async function printOwnAwb(orderId: string): Promise<{ error: string } | { url: string; count: number }> {
+  await requireDesk();
+  if (!isUuid(orderId)) return { error: "Order not found." };
+  const [from, [order]] = await Promise.all([
+    shipper(),
+    db
+      .select({ id: orders.id })
+      .from(orders)
+      .where(
+        and(
+          eq(orders.id, orderId),
+          or(
+            and(isNotNull(orders.riderId), inArray(orders.status, ["new", "confirmed", "packed", "shipped"])),
+            eq(orders.status, "new"),
+          ),
+        ),
+      ),
+  ]);
+  if (!order) return { error: "Our airway bill can no longer be printed for this order." };
+  if (!from.phone) {
+    return { error: "The shipper's phone is not set yet. Press Create AWB on the Order Board and save it there first." };
+  }
+  return createOwnAwb([orderId]);
 }

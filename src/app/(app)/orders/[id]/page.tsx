@@ -350,6 +350,14 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
     dispatchedAt: when(order.dispatchedAt),
     deliveredAt: when(order.deliveredAt),
     deliveryCharge: order.deliveryCharge === null ? null : Number(order.deliveryCharge),
+    packing: {
+      packedAt: order.packedAt
+        ? `${when(order.packedAt)}${order.packedByName ? ` by ${order.packedByName}` : ""}`
+        : null,
+      holdAt: order.packHoldAt
+        ? `since ${when(order.packHoldAt)}${order.packHoldByName ? ` by ${order.packHoldByName}` : ""}`
+        : null,
+    },
   };
 
   // The last stop on the road: how the order ended, if it has.
@@ -990,6 +998,23 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                       </>
                     ) : (
                       <span className="text-stone-600">Not printed yet</span>
+                    )}
+                  </dd>
+                </div>
+              )}
+              {(order.packedAt || (order.packHoldAt && !order.dispatchedAt)) && (
+                <div className={detail} data-order-packing={order.packedAt ? "packed" : "hold"}>
+                  <dt className="text-stone-500">Packing</dt>
+                  <dd>
+                    {order.packedAt ? (
+                      <>
+                        <span className="font-semibold text-emerald-700">Packed</span> {card.packing?.packedAt}
+                      </>
+                    ) : (
+                      <>
+                        <span className="font-semibold text-amber-700">On hold for packing</span>{" "}
+                        {card.packing?.holdAt}
+                      </>
                     )}
                   </dd>
                 </div>

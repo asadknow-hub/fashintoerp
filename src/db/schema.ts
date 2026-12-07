@@ -434,6 +434,12 @@ export const orders = pgTable(
     // last made for this order, and by whom.
     ownAwbAt: timestamp("own_awb_at", { withTimezone: true }),
     ownAwbByName: text("own_awb_by_name"),
+    // Packing, ticked in the order's pop-up: the parcel is packed, or its
+    // packing is on hold (one or the other, or neither), when and by whom.
+    packedAt: timestamp("packed_at", { withTimezone: true }),
+    packedByName: text("packed_by_name"),
+    packHoldAt: timestamp("pack_hold_at", { withTimezone: true }),
+    packHoldByName: text("pack_hold_by_name"),
     // A return (after delivery). The delivery company charges for the trip
     // back (returnCharge), which comes off the payout. The customer gets
     // their money back by bank transfer, less the part of that delivery
@@ -566,6 +572,22 @@ export const riderHandovers = pgTable(
     check("rider_handovers_amount_not_negative", sql`${t.amount} >= 0`),
     check("rider_handovers_commission_not_negative", sql`${t.commission} IS NULL OR ${t.commission} >= 0`),
   ],
+).enableRLS();
+
+// Each time our own airway bill of an order was printed ("Create AWB", or
+// Print in the order's pop-up): when, and by whom. The order itself keeps
+// the latest one (ownAwbAt).
+export const ownAwbPrints = pgTable(
+  "own_awb_prints",
+  {
+    id: id(),
+    orderId: uuid("order_id")
+      .notNull()
+      .references(() => orders.id, { onDelete: "cascade" }),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+    byName: text("by_name"),
+  },
+  (t) => [index("own_awb_prints_order_idx").on(t.orderId, t.at)],
 ).enableRLS();
 
 // Each time an order was with a rider: one line from the moment it was given

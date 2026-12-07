@@ -286,6 +286,24 @@ export function OrderBoard({
                               {card.ownAwb.printed ? "AWB printed" : "AWB not printed"}
                             </span>
                           )}
+                          {(card.stage === "new" || card.stage === "portal") && card.packing?.packedAt && (
+                            <span
+                              data-packed
+                              title={`Packed ${card.packing.packedAt}`}
+                              className="mt-0.5 mr-1 inline-block rounded bg-emerald-100 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-800"
+                            >
+                              Packed
+                            </span>
+                          )}
+                          {(card.stage === "new" || card.stage === "portal") && card.packing?.holdAt && (
+                            <span
+                              data-pack-hold
+                              title={`On hold for packing ${card.packing.holdAt}`}
+                              className="mt-0.5 mr-1 inline-block rounded bg-amber-200 px-1.5 py-0.5 text-[11px] font-semibold text-amber-900"
+                            >
+                              On hold for packing
+                            </span>
+                          )}
                           {card.rider && (
                             <span
                               data-rider={card.rider}

@@ -2460,6 +2460,77 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await boss.locator(`[data-board]:visible [data-card]:has-text("${ref(x)}")`).waitFor();
     check("create awb: the airway bill number finds its order on the board", (await boss.locator("[data-board]:visible [data-card]").count()) === 1);
 
+    // The order's pop-up says its airway bill: the number, each time it was
+    // printed (pressed open), and a button to print it again.
+    {
+      const openCard = async (id) => {
+        await boss.locator(`[data-board]:visible [data-card] button[aria-label="Open order ${ref(id)}"]`).click();
+        await dialog(boss).locator("[data-first-step]").waitFor();
+      };
+      const save = async () => {
+        await dialog(boss).locator('button[type=submit]').click();
+        await dialog(boss).waitFor({ state: "hidden" });
+      };
+      const prints = (id) => sql(`select count(*) from own_awb_prints where order_id = '${id}'`);
+      await openCard(x);
+      const line = dialog(boss).locator("[data-facts-awb]");
+      const before = await flat(line);
+      const closedAt = await line.locator("[data-awb-history]").count();
+      await line.locator("[data-awb-history-open]").click();
+      const history = await flat(line.locator("[data-awb-history]"));
+      check("order pop-up: it says the airway bill number and that it was printed; pressed, when and by whom", (await line.getAttribute("data-facts-awb")) === "printed" && before.includes(awb(x)) && before.includes("AWB printed once") && closedAt === 0 && (await line.locator("[data-awb-history] li").count()) === 1 && history.includes(`by ${bossName}`) && prints(x) === "1", before + " || " + history);
+      const [again] = await Promise.all([boss.context().waitForEvent("page"), line.locator("[data-awb-print]").click()]);
+      again.on("pageerror", (err) => errors.push(String(err)));
+      await again.waitForURL(/\/awb\?ids=/);
+      await again.locator(`[data-awb-sheet="${ref(x)}"]`).waitFor();
+      await line.locator("[data-awb-history-open]:has-text('2 times')").waitFor();
+      check("order pop-up: Print again opens the order's label in a new tab, and the history counts it", again.url() === `${BASE}/awb?ids=${x}` && (await again.locator("[data-awb-sheet]").count()) === 1 && prints(x) === "2" && (await line.locator("[data-awb-history] li").count()) === 2 && made(x) === `true|${bossName}`, await flat(line));
+      await again.close();
+      await boss.keyboard.press("Escape");
+      await dialog(boss).waitFor({ state: "hidden" });
+
+      // Packing: packed, or on hold for packing (one or the other).
+      await boss.goto(`${BASE}/orders?view=board&q=${awb(y)}`);
+      const cardOf = (id) => boss.locator(`[data-board]:visible [data-card]:has-text("${ref(id)}")`);
+      await cardOf(y).waitFor();
+      const packingOf = (id) => order(id, "(packed_at is not null) || '|' || coalesce(packed_by_name, 'nobody') || '|' || (pack_hold_at is not null) || '|' || coalesce(pack_hold_by_name, 'nobody')");
+      await openCard(y);
+      const packedBox = dialog(boss).locator('[data-packing] input[name="packed"]');
+      const holdBox = dialog(boss).locator('[data-packing] input[name="packHold"]');
+      const startedAs = `${await packedBox.isChecked()}|${await holdBox.isChecked()}`;
+      await packedBox.check();
+      await holdBox.check();
+      const afterHold = `${await packedBox.isChecked()}|${await holdBox.isChecked()}`;
+      await packedBox.check();
+      check("packing: the pop-up has a tick for Packed and one for On hold for packing, and only one of them can be on", startedAs === "false|false" && afterHold === "false|true" && (await packedBox.isChecked()) && !(await holdBox.isChecked()) && (await flat(dialog(boss).locator("[data-packing]"))) === "Packed On hold for packing", startedAs + " " + afterHold);
+      await save();
+      await cardOf(y).locator("[data-packed]").waitFor();
+      check("packing: Packed is saved with who ticked it, shown on the card, and written in the activity log", packingOf(y) === `true|${bossName}|false|nobody` && order(y, "status") === "new" && (await cardOf(y).locator("[data-pack-hold]").count()) === 0 && sql(`select count(*) from audit_log where order_id = '${y}' and action = 'order.packed' and summary = 'Marked as packed'`) === "1", packingOf(y));
+      await openCard(y);
+      const saysPacked = await flat(dialog(boss).locator("[data-packing]"));
+      await holdBox.check();
+      await save();
+      await cardOf(y).locator("[data-pack-hold]").waitFor();
+      check("packing: putting it on hold takes Packed off", saysPacked.includes(`by ${bossName}`) && packingOf(y) === `false|nobody|true|${bossName}` && (await cardOf(y).locator("[data-packed]").count()) === 0 && (await flat(cardOf(y).locator("[data-pack-hold]"))) === "On hold for packing" && sql(`select string_agg(summary, ' / ' order by at, summary) from audit_log where order_id = '${y}' and action in ('order.packed', 'order.pack_hold')`).includes("Put on hold for packing"), packingOf(y) + " " + saysPacked);
+
+      // A parcel that goes out is no longer on hold.
+      await openCard(y);
+      await dialog(boss).locator("label:has-text('Created in delivery portal')").click();
+      await dialog(boss).locator('select[aria-label="Delivery company"]').selectOption({ index: 1 });
+      await dialog(boss).locator("label:text-is('Dispatched')").click();
+      const offHold = !(await holdBox.isChecked()) && (await holdBox.isDisabled());
+      await save();
+      await boss.locator(`[data-board]:visible [data-column="dispatched"] [data-card]:has-text("${ref(y)}")`).waitFor();
+      check("packing: an order that is dispatched is no longer on hold, and its card no longer says so", offHold && order(y, "status") === "shipped" && packingOf(y) === "false|nobody|false|nobody" && (await cardOf(y).locator("[data-pack-hold]").count()) === 0, packingOf(y));
+      // (Back to New, as the rest of the test expects it.)
+      await openCard(y);
+      const gone = await dialog(boss).locator("[data-packing]").count();
+      await dialog(boss).locator("label:has-text('Created in delivery portal')").click();
+      await save();
+      await boss.locator(`[data-board]:visible [data-column="new"] [data-card]:has-text("${ref(y)}")`).waitFor();
+      check("packing: the ticks are only there until the parcel has gone out", gone === 0 && order(y, "status || '|' || coalesce(delivery_company_id::text, 'no company')") === "new|no company");
+    }
+
     // Staff make labels too, but the shipper's details are not theirs to change.
     await staff.goto(BASE + "/orders?view=board");
     await staff.locator("main:visible [data-create-awb]").click();

@@ -1392,6 +1392,14 @@ export async function setOrderProgress(
   }
   // The state the pop-up was opened on.
   const was = text(form, "was");
+  // Packing (only a pop-up that shows these ticks sends them): packed, or
+  // its packing on hold. A parcel that went out is no longer on hold.
+  const packingSaid = form.get("packing") === "1";
+  const packedSaid = form.get("packed") === "on";
+  if (packingSaid && packedSaid && form.get("packHold") === "on") {
+    return { error: "Choose one: packed, or on hold for packing." };
+  }
+  const holdSaid = !dispatched && form.get("packHold") === "on";
 
   let moved: {
     from: Status;
@@ -1400,6 +1408,9 @@ export async function setOrderProgress(
     rider: string | null;
     newRider: boolean;
     cash: string | null;
+    // Newly ticked (true), newly unticked (false), or as it was (null).
+    packed: boolean | null;
+    hold: boolean | null;
   } | null = null;
   try {
     await db.transaction(async (tx) => {
@@ -1411,6 +1422,8 @@ export async function setOrderProgress(
           payment: orders.payment,
           codAmount: orders.codAmount,
           exchangeOfId: orders.exchangeOfId,
+          packedAt: orders.packedAt,
+          packHoldAt: orders.packHoldAt,
         })
         .from(orders)
         .where(eq(orders.id, orderId))
@@ -1479,6 +1492,10 @@ export async function setOrderProgress(
       const cash =
         withRider && delivered ? (cashSaid ?? order.riderCash ?? codDue(order)) : null;
       const sameRider = withRider && order.riderId === riderId;
+      const wasPacked = order.packedAt !== null;
+      const wasHeld = order.packHoldAt !== null;
+      const packedNow = packingSaid ? packedSaid : wasPacked;
+      const heldNow = packingSaid ? holdSaid : wasHeld && !dispatched;
       moved = {
         from: order.status,
         to: status,
@@ -1486,6 +1503,8 @@ export async function setOrderProgress(
         rider: riderName,
         newRider: withRider && !sameRider,
         cash: cash !== null && (order.riderCash === null || Number(order.riderCash) !== Number(cash)) ? cash : null,
+        packed: packedNow === wasPacked ? null : packedNow,
+        hold: heldNow === wasHeld ? null : heldNow,
       };
       await tx
         .update(orders)
@@ -1507,6 +1526,12 @@ export async function setOrderProgress(
           deliveryCharge: charge,
           // Moved on by hand: it no longer waits in an AWB export.
           ...(status === "new" ? {} : notInExport),
+          ...(packedNow === wasPacked
+            ? {}
+            : { packedAt: packedNow ? sql`now()` : null, packedByName: packedNow ? user.name : null }),
+          ...(heldNow === wasHeld
+            ? {}
+            : { packHoldAt: heldNow ? sql`now()` : null, packHoldByName: heldNow ? user.name : null }),
         })
         .where(eq(orders.id, orderId));
     });
@@ -1525,6 +1550,8 @@ export async function setOrderProgress(
     rider: string | null;
     newRider: boolean;
     cash: string | null;
+    packed: boolean | null;
+    hold: boolean | null;
   } | null;
   if (change) {
     const subject = await orderSubject(orderId);
@@ -1533,6 +1560,13 @@ export async function setOrderProgress(
     const names = ["New", "In portal", "Dispatched", "Delivered"];
     const line = (action: string, summary: string) =>
       audit(user, { area: "orders", action, subject, summary, orderId });
+    if (change.packed !== null) {
+      await line("order.packed", change.packed ? "Marked as packed" : "No longer marked as packed");
+    }
+    // (A hold that ended because the parcel went out needs no line of its own.)
+    if (change.hold !== null && (change.hold || after < 2)) {
+      await line("order.pack_hold", change.hold ? "Put on hold for packing" : "Taken off hold for packing");
+    }
     const collected = change.cash !== null ? `; the rider collected ${formatMoney(change.cash)}` : "";
     if (after > before) {
       if (before < 1) {

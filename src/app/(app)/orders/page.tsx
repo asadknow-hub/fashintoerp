@@ -17,6 +17,7 @@ import {
   deliveryCompanies,
   orderItems,
   orders,
+  ownAwbPrints,
   products,
   users,
   variants,
@@ -31,6 +32,7 @@ import {
   likeTerm,
   orderName,
   orderOfOwnAwb,
+  ownAwbNumber,
   phoneTerms,
   sortSizes,
   variantLabel,
@@ -338,6 +340,10 @@ export default async function OrdersPage({
         // Our own airway bill ("Create AWB"): when its label was last made.
         ownAwbAt: orders.ownAwbAt,
         ownAwbByName: orders.ownAwbByName,
+        packedAt: orders.packedAt,
+        packedByName: orders.packedByName,
+        packHoldAt: orders.packHoldAt,
+        packHoldByName: orders.packHoldByName,
         ref: orders.trackingNumber,
         instruction: orders.instruction,
         // The latest note on the order.
@@ -565,6 +571,31 @@ export default async function OrdersPage({
       : row.riderId && ["new", "confirmed", "packed", "shipped"].includes(row.status)
         ? { printed: false, words: "Our AWB is not printed yet for this order. Print it with Create AWB on the Order Board." }
         : null;
+  // Packing, as the pop-up and the cards say it.
+  const packing = (row: (typeof rows)[number]): NonNullable<OrderCard["packing"]> => ({
+    packedAt: row.packedAt
+      ? `${formatDateTime(row.packedAt, timezone)}${row.packedByName ? ` by ${row.packedByName}` : ""}`
+      : null,
+    holdAt: row.packHoldAt
+      ? `since ${formatDateTime(row.packHoldAt, timezone)}${row.packHoldByName ? ` by ${row.packHoldByName}` : ""}`
+      : null,
+  });
+  // Every time our own airway bill of an order on the board was printed,
+  // the latest first.
+  const printed = new Map<string, { at: string; by: string | null }[]>();
+  const withAwb = board ? rows.filter((row) => row.ownAwbAt).map((row) => row.id) : [];
+  if (withAwb.length > 0) {
+    const prints = await db
+      .select({ orderId: ownAwbPrints.orderId, at: ownAwbPrints.at, by: ownAwbPrints.byName })
+      .from(ownAwbPrints)
+      .where(inArray(ownAwbPrints.orderId, withAwb))
+      .orderBy(desc(ownAwbPrints.at));
+    for (const print of prints) {
+      const list = printed.get(print.orderId) ?? [];
+      list.push({ at: formatDateTime(print.at, timezone), by: print.by });
+      printed.set(print.orderId, list);
+    }
+  }
   const card = (row: (typeof rows)[number]): OrderCard => ({
     id: row.id,
     number: row.number,
@@ -596,6 +627,7 @@ export default async function OrdersPage({
     // In the file for the delivery company's system, and not confirmed yet.
     exported: row.status === "new" && row.awbExportedAt !== null,
     ownAwb: ownAwb(row),
+    packing: packing(row),
     // The board's pop-up shows the rest of the order too.
     ...(board && {
       facts: {
@@ -611,6 +643,17 @@ export default async function OrdersPage({
         codPlain:
           row.payment === "cod" || row.exchangeOfId ? Number(row.codAmount).toFixed(2) : null,
         note: row.notes,
+        awb: {
+          number: ownAwbNumber(row.number),
+          // The orders Create AWB lists: with one of our riders and not
+          // delivered yet, or still New.
+          canPrint:
+            row.status === "new" ||
+            (!!row.riderId && ["confirmed", "packed", "shipped"].includes(row.status)),
+          prints:
+            printed.get(row.id) ??
+            (row.ownAwbAt ? [{ at: formatDateTime(row.ownAwbAt, timezone), by: row.ownAwbByName }] : []),
+        },
       },
     }),
   });
@@ -1014,6 +1057,24 @@ export default async function OrdersPage({
                           }
                         >
                           {ownAwb(row)?.printed ? "AWB printed" : "AWB not printed"}
+                        </span>
+                      )}
+                      {["new", "confirmed", "packed"].includes(row.status) && row.packedAt && (
+                        <span
+                          data-packed
+                          title={`Packed ${packing(row).packedAt}`}
+                          className="mt-1 mr-1 inline-block rounded bg-emerald-100 px-1.5 py-0.5 text-[11px] font-semibold whitespace-nowrap text-emerald-800"
+                        >
+                          Packed
+                        </span>
+                      )}
+                      {["new", "confirmed", "packed"].includes(row.status) && row.packHoldAt && (
+                        <span
+                          data-pack-hold
+                          title={`On hold for packing ${packing(row).holdAt}`}
+                          className="mt-1 mr-1 inline-block rounded bg-amber-200 px-1.5 py-0.5 text-[11px] font-semibold whitespace-nowrap text-amber-900"
+                        >
+                          On hold for packing
                         </span>
                       )}
                       {waiting.has(row.id) && (

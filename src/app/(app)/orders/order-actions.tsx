@@ -1,8 +1,8 @@
 "use client";
 
-import { ArrowLeft, Ban, ListChecks, Repeat, Undo2 } from "lucide-react";
+import { ArrowLeft, Ban, ChevronDown, ListChecks, Printer, Repeat, Undo2 } from "lucide-react";
 import { IntentLink as Link } from "@/components/intent-link";
-import { startTransition, useActionState, useEffect, useState } from "react";
+import { startTransition, useActionState, useEffect, useState, useTransition } from "react";
 import { CopyButton } from "@/components/copy-button";
 import { Modal } from "@/components/modal";
 import {
@@ -14,6 +14,7 @@ import {
 } from "@/lib/held";
 import { cancelOrder, createReturn, customerHolds, ridersForOrders, setOrderProgress } from "./actions";
 import { EditInstruction } from "./instruction-edit";
+import { printOwnAwb } from "./own-awb-actions";
 
 // A delivery company: what it usually charges for a delivery, and for a
 // parcel that was opened and then refused.
@@ -90,6 +91,10 @@ export type OrderCard = {
   // Our own airway bill: printed, or still to print (an order with one of
   // our riders). Nothing when it is not one of ours to print.
   ownAwb?: { printed: boolean; words: string } | null;
+  // Packing: when it was marked packed, or put on hold for packing (one or
+  // the other, or neither), written out with who did it. Only where the
+  // pop-up may change it.
+  packing?: { packedAt: string | null; holdAt: string | null };
   // The rest of what was typed on the order, shown in the pop-up beside
   // the steps with a copy button each (the board sends it; the list has
   // all of this in its own columns).
@@ -113,6 +118,9 @@ export type OrderFacts = {
   codPlain: string | null;
   // The latest note on the order.
   note: string | null;
+  // Our own airway bill: its number, whether its label can be printed from
+  // here, and every time it was printed (the latest first).
+  awb?: { number: string; canPrint: boolean; prints: { at: string; by: string | null }[] };
 };
 
 // Which part of the pop-up to open on.
@@ -223,6 +231,12 @@ export function StepsModal({
   );
   const [delivered, setDelivered] = useState(
     preset ? rank[preset] >= 3 : order.deliveredAt !== null,
+  );
+  // Packing: packed, or on hold for packing (never both). A parcel that
+  // goes out is no longer on hold.
+  const [packed, setPacked] = useState(!!order.packing?.packedAt);
+  const [onHold, setOnHold] = useState(
+    !!order.packing?.holdAt && !(preset ? rank[preset] >= 2 : order.dispatchedAt !== null),
   );
   const [companyId, setCompanyId] = useState(
     order.companyId ?? (companies.length === 1 ? companies[0].id : ""),
@@ -732,6 +746,53 @@ export function StepsModal({
             )}
           </div>
 
+          {/* Packing, until the parcel has gone out. */}
+          {order.packing && order.dispatchedAt === null && (
+            <div data-packing className="grid grid-cols-2 gap-2">
+              <input type="hidden" name="packing" value="1" />
+              <div className={row + (packed ? " border-emerald-300 bg-emerald-50/70" : "")}>
+                <input
+                  id={`packed-${order.id}`}
+                  type="checkbox"
+                  name="packed"
+                  checked={packed}
+                  onChange={(event) => {
+                    setPacked(event.target.checked);
+                    if (event.target.checked) setOnHold(false);
+                  }}
+                  className={box}
+                />
+                <label htmlFor={`packed-${order.id}`} className="min-w-0 cursor-pointer font-semibold">
+                  Packed
+                  {order.packing.packedAt && (
+                    <span className="block text-xs font-normal text-stone-500">{order.packing.packedAt}</span>
+                  )}
+                </label>
+              </div>
+              <div className={row + (onHold ? " border-amber-300 bg-amber-50/70" : "")}>
+                <input
+                  id={`pack-hold-${order.id}`}
+                  type="checkbox"
+                  name="packHold"
+                  checked={onHold}
+                  disabled={dispatched}
+                  title={dispatched ? "It is ticked as dispatched, so it is not on hold." : undefined}
+                  onChange={(event) => {
+                    setOnHold(event.target.checked);
+                    if (event.target.checked) setPacked(false);
+                  }}
+                  className={box}
+                />
+                <label htmlFor={`pack-hold-${order.id}`} className="min-w-0 cursor-pointer font-semibold">
+                  On hold for packing
+                  {order.packing.holdAt && (
+                    <span className="block text-xs font-normal text-stone-500">{order.packing.holdAt}</span>
+                  )}
+                </label>
+              </div>
+            </div>
+          )}
+
           <div className={row}>
             <input
               id={`dispatched-${order.id}`}
@@ -740,8 +801,10 @@ export function StepsModal({
               checked={dispatched}
               onChange={(event) => {
                 setDispatched(event.target.checked);
-                if (event.target.checked) setPortal(!viaRider);
-                else setDelivered(false);
+                if (event.target.checked) {
+                  setPortal(!viaRider);
+                  setOnHold(false);
+                } else setDelivered(false);
               }}
               className={box}
             />
@@ -762,6 +825,7 @@ export function StepsModal({
                 if (event.target.checked) {
                   setPortal(!viaRider);
                   setDispatched(true);
+                  setOnHold(false);
                 }
               }}
               className={box}
@@ -1024,7 +1088,97 @@ function Facts({ order, facts }: { order: OrderCard; facts: OrderFacts }) {
         </div>
         {line("Note", facts.note)}
         {line("Delivery by", order.company)}
+        {facts.awb && <AwbLine orderId={order.id} awb={facts.awb} />}
       </dl>
+    </div>
+  );
+}
+
+// Our own airway bill in the pop-up: its number, a button to print its
+// label, and (pressed) every time it was printed.
+function AwbLine({ orderId, awb }: { orderId: string; awb: NonNullable<OrderFacts["awb"]> }) {
+  const [shown, setShown] = useState(false);
+  const [printing, work] = useTransition();
+  const [error, setError] = useState<string | null>(null);
+  const print = () => {
+    // The new tab is opened at once, while the click still counts as the
+    // person's own (a browser stops tabs that open by themselves later).
+    const tab = window.open("", "_blank");
+    work(async () => {
+      setError(null);
+      try {
+        const result = await printOwnAwb(orderId);
+        if ("error" in result) {
+          tab?.close();
+          return setError(result.error);
+        }
+        if (tab) tab.location.href = result.url;
+        else window.location.href = result.url;
+      } catch {
+        tab?.close();
+        setError("That did not go through. Check the connection and try again.");
+      }
+    });
+  };
+  const times = awb.prints.length;
+  return (
+    <div
+      className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-2 py-1.5"
+      data-facts-awb={times > 0 ? "printed" : "missing"}
+    >
+      <dt className="text-xs leading-5 text-stone-500">AWB</dt>
+      <dd className="min-w-0">
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="font-semibold tabular-nums" data-awb-number>
+            {awb.number}
+            <CopyButton text={awb.number} label="AWB number" />
+          </span>
+          {awb.canPrint && (
+            <button
+              type="button"
+              onClick={print}
+              disabled={printing}
+              data-awb-print
+              className="btn-secondary btn-sm ml-auto"
+            >
+              <Printer className="size-3.5" /> {printing ? "Opening…" : times > 0 ? "Print again" : "Print"}
+            </button>
+          )}
+        </span>
+        {times === 0 ? (
+          <span className="block text-xs text-stone-500" data-awb-never>
+            Not printed yet
+          </span>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => setShown(!shown)}
+              aria-expanded={shown}
+              data-awb-history-open
+              className="mt-0.5 inline-flex cursor-pointer items-center gap-1 rounded bg-emerald-100 px-1.5 py-0.5 text-left text-[11px] font-semibold text-emerald-800 hover:bg-emerald-200"
+            >
+              AWB printed {times === 1 ? "once" : `${times} times`} · last {awb.prints[0].at}
+              <ChevronDown className={"size-3.5 shrink-0 transition-transform " + (shown ? "rotate-180" : "")} />
+            </button>
+            {shown && (
+              <ol data-awb-history className="mt-1 space-y-0.5 border-l-2 border-emerald-200 pl-2 text-xs text-stone-700">
+                {awb.prints.map((one, index) => (
+                  <li key={index}>
+                    <b className="font-semibold">{one.at}</b>
+                    {one.by ? ` · by ${one.by}` : ""}
+                  </li>
+                ))}
+              </ol>
+            )}
+          </>
+        )}
+        {error && (
+          <span role="alert" className="mt-1 block text-xs font-semibold text-rose-700">
+            {error}
+          </span>
+        )}
+      </dd>
     </div>
   );
 }
