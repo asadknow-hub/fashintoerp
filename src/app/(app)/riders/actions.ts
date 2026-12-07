@@ -1,17 +1,19 @@
 "use server";
 
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { ActionState } from "@/components/action-form";
-import { db } from "@/db";
-import { orders, riderHandovers, users } from "@/db/schema";
+import { db, type Tx } from "@/db";
+import { auditLog, customers, deliveryCompanies, orderItems, orders, products, riderHandovers, users, variants } from "@/db/schema";
 import { audit } from "@/lib/audit";
 import { requireDesk } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
-import { formatMoney, isUuid, plainNumber, text } from "@/lib/format";
+import { formatDateTime, formatMoney, isUuid, orderName, plainNumber, text } from "@/lib/format";
 import { lockedByPayout } from "@/lib/payouts";
 import { cameBackUnsettled, cents, endTrip, goingCommission, riderCash } from "@/lib/riders";
 import { manages } from "@/lib/roles";
+import { realDay } from "@/lib/salary";
 import { getPrefs } from "@/lib/settings";
+import type { Company, OrderCard } from "../orders/order-actions";
 
 // The office's side of the riders' cash: confirming what a rider says they
 // handed over, saying it was not received, and writing down cash taken from
@@ -243,4 +245,317 @@ export async function receiveCash(riderId: string, _state: ReceiveState, form: F
   });
   pagesChanged();
   return { bill };
+}
+
+/* ---------- An order that is with a rider: what the rider did, and the office's corrections ---------- */
+
+// How far ahead a delivery can be put (the same as on the rider's screen).
+const SCHEDULE_DAYS = 14;
+const dayWords = (day: string) =>
+  new Date(day + "T00:00:00Z").toLocaleDateString("en-US", {
+    timeZone: "UTC",
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+  });
+// The days from tomorrow on that a delivery can be put on.
+function daysFromTomorrow(timezone: string) {
+  const start = new Date(todayIn(timezone) + "T00:00:00Z").getTime();
+  return Array.from({ length: SCHEDULE_DAYS }, (_, index) =>
+    new Date(start + (index + 1) * 86_400_000).toISOString().slice(0, 10),
+  );
+}
+
+const withRider = ["confirmed", "packed", "shipped"] as const;
+
+export type RiderOrderStory = {
+  // The order as the usual pop-up of an order takes it (to give it to
+  // another rider, mark it delivered or cancel it), and its companies.
+  card: OrderCard;
+  companies: Company[];
+  phone: string | null;
+  // Where it stands with the rider.
+  state: "pick" | "out" | "failed" | "later";
+  given: string | null;
+  picked: string | null;
+  failed: { at: string; note: string } | null;
+  later: { day: string; words: string } | null;
+  // When the rider wrote to the customer on WhatsApp (first, second number).
+  messaged: string | null;
+  messaged2: string | null;
+  // The days it can be scheduled for.
+  days: { day: string; words: string }[];
+  // What was done to the order, the latest first.
+  history: { at: string; who: string; summary: string }[];
+};
+
+// Everything the pop-up of an order on the Riders page shows.
+export async function riderOrderStory(orderId: string): Promise<RiderOrderStory | { error: string }> {
+  await requireDesk();
+  if (!isUuid(String(orderId))) return { error: "Order not found." };
+  const { timezone, currency } = await getPrefs();
+  const [order] = await db
+    .select({
+      id: orders.id,
+      number: orders.number,
+      ref: orders.trackingNumber,
+      status: orders.status,
+      payment: orders.payment,
+      codAmount: orders.codAmount,
+      total: orders.total,
+      refundBase: orders.refundBase,
+      exchangeOfId: orders.exchangeOfId,
+      city: orders.city,
+      area: orders.area,
+      riderId: orders.riderId,
+      riderName: orders.riderName,
+      riderCash: orders.riderCash,
+      riderNote: orders.riderNote,
+      riderFailedAt: orders.riderFailedAt,
+      riderMessagedAt: orders.riderMessagedAt,
+      riderMessaged2At: orders.riderMessaged2At,
+      later: sql<string | null>`case when ${orders.riderScheduledFor} > (now() at time zone ${timezone})::date then ${orders.riderScheduledFor}::text end`,
+      portalAt: orders.portalAt,
+      dispatchedAt: orders.dispatchedAt,
+      deliveredAt: orders.deliveredAt,
+      deliveryCharge: orders.deliveryCharge,
+      packedAt: orders.packedAt,
+      packedByName: orders.packedByName,
+      packHoldAt: orders.packHoldAt,
+      packHoldByName: orders.packHoldByName,
+      customer: customers.name,
+      phone: customers.phone,
+    })
+    .from(orders)
+    .innerJoin(customers, eq(customers.id, orders.customerId))
+    .where(and(eq(orders.id, orderId), isNotNull(orders.riderId), inArray(orders.status, [...withRider])));
+  if (!order) return { error: "This order is no longer with a rider." };
+  const [items, companies, history] = await Promise.all([
+    db
+      .select({ quantity: orderItems.quantity, product: products.name, size: variants.size, color: variants.color })
+      .from(orderItems)
+      .innerJoin(variants, eq(variants.id, orderItems.variantId))
+      .innerJoin(products, eq(products.id, variants.productId))
+      .where(eq(orderItems.orderId, orderId))
+      .orderBy(asc(products.name)),
+    db
+      .select({
+        id: deliveryCompanies.id,
+        name: deliveryCompanies.name,
+        rate: deliveryCompanies.rate,
+        openedFee: deliveryCompanies.openedFee,
+      })
+      .from(deliveryCompanies)
+      .where(eq(deliveryCompanies.active, true))
+      .orderBy(asc(deliveryCompanies.name)),
+    db
+      .select({ at: auditLog.at, who: auditLog.userName, summary: auditLog.summary })
+      .from(auditLog)
+      .where(eq(auditLog.orderId, orderId))
+      .orderBy(desc(auditLog.at))
+      .limit(40),
+  ]);
+  const when = (date: Date | null) => (date ? formatDateTime(date, timezone) : null);
+  const owes = order.payment === "cod" || order.exchangeOfId !== null;
+  const name = orderName(order.ref, order.number);
+  return {
+    card: {
+      id: order.id,
+      number: order.number,
+      name,
+      customer: order.customer,
+      phone: order.phone,
+      stage: order.status === "shipped" ? "dispatched" : "portal",
+      status: order.status,
+      exchangedWith: null,
+      place: [order.city, order.area].filter(Boolean).join(" · "),
+      contents: items
+        .map((item) => `${item.product}: ${[item.quantity, item.size, item.color].filter(Boolean).join(" ")}`)
+        .join(" · "),
+      cod: owes ? formatMoney(order.codAmount, currency) : "Paid",
+      paid: Number(order.refundBase ?? (owes ? order.codAmount : order.total)),
+      exchangeOf: null,
+      missing: 0,
+      company: order.riderName ? `Rider · ${order.riderName}` : null,
+      companyId: null,
+      riderId: order.riderId,
+      rider: order.riderName,
+      riderCash: order.riderCash === null ? null : Number(order.riderCash),
+      riderNote: order.riderFailedAt ? order.riderNote || "no reason given" : null,
+      codDue: owes ? Number(order.codAmount) : 0,
+      portalAt: when(order.portalAt),
+      dispatchedAt: when(order.dispatchedAt),
+      deliveredAt: when(order.deliveredAt),
+      deliveryCharge: order.deliveryCharge === null ? null : Number(order.deliveryCharge),
+      packing: {
+        packedAt: order.packedAt
+          ? `${when(order.packedAt)}${order.packedByName ? ` by ${order.packedByName}` : ""}`
+          : null,
+        holdAt: order.packHoldAt
+          ? `since ${when(order.packHoldAt)}${order.packHoldByName ? ` by ${order.packHoldByName}` : ""}`
+          : null,
+      },
+    },
+    companies: companies.map((company) => ({
+      id: company.id,
+      name: company.name,
+      rate: Number(company.rate),
+      openedFee: Number(company.openedFee),
+    })),
+    phone: order.phone,
+    state: order.riderFailedAt ? "failed" : order.later ? "later" : order.status === "shipped" ? "out" : "pick",
+    given: when(order.portalAt),
+    picked: order.status === "shipped" ? when(order.dispatchedAt) : null,
+    failed: order.riderFailedAt
+      ? { at: formatDateTime(order.riderFailedAt, timezone), note: order.riderNote || "no reason given" }
+      : null,
+    later: order.later ? { day: order.later, words: dayWords(order.later) } : null,
+    messaged: when(order.riderMessagedAt),
+    messaged2: when(order.riderMessaged2At),
+    days: daysFromTomorrow(timezone).map((day) => ({ day, words: dayWords(day) })),
+    history: history.map((line) => ({
+      at: formatDateTime(line.at, timezone),
+      who: line.who,
+      summary: line.summary,
+    })),
+  };
+}
+
+class NotThere extends Error {}
+
+// The order, held still while the office corrects it: it must still be
+// with a rider and not delivered.
+async function riderOrder(tx: Tx, orderId: string) {
+  const [order] = await tx
+    .select({
+      number: orders.number,
+      ref: orders.trackingNumber,
+      status: orders.status,
+      rider: orders.riderName,
+      failedAt: orders.riderFailedAt,
+      note: orders.riderNote,
+      day: orders.riderScheduledFor,
+    })
+    .from(orders)
+    .where(and(eq(orders.id, orderId), isNotNull(orders.riderId), inArray(orders.status, [...withRider])))
+    .for("update");
+  if (!order) throw new NotThere();
+  return { ...order, name: orderName(order.ref, order.number), rider: order.rider ?? "the rider" };
+}
+const GONE = { error: "This order is no longer with a rider. Look at the list again." };
+
+// The rider said the order could not be delivered, and that was not so (or
+// is settled): the report is taken off, and the order is out for delivery
+// again.
+export async function officeClearsFailed(orderId: string): Promise<ActionState> {
+  const user = await requireDesk();
+  if (!isUuid(String(orderId))) return { error: "Order not found." };
+  let done: { name: string; rider: string; note: string | null } | null = null;
+  try {
+    await db.transaction(async (tx) => {
+      const order = await riderOrder(tx, orderId);
+      if (!order.failedAt) return;
+      await tx.update(orders).set({ riderFailedAt: null, riderNote: null }).where(eq(orders.id, orderId));
+      done = { name: order.name, rider: order.rider, note: order.note };
+    });
+  } catch (err) {
+    if (err instanceof NotThere) {
+      pagesChanged();
+      return GONE;
+    }
+    throw err;
+  }
+  const cleared = done as { name: string; rider: string; note: string | null } | null;
+  if (cleared) {
+    await audit(user, {
+      area: "orders",
+      action: "order.rider_failed_cleared",
+      subject: `Order ${cleared.name}`,
+      summary: `Took off ${cleared.rider}'s report that it could not be delivered${cleared.note ? ` (${cleared.note})` : ""}: it is out for delivery again`,
+      orderId,
+    });
+  }
+  pagesChanged();
+  return { ok: "The report is taken off." };
+}
+
+// The office puts the delivery on another day (the customer asked for it),
+// or, with no day, back on today's list. A day settles a failed try, as it
+// does when the rider sets it.
+export async function officeSchedules(orderId: string, dayTyped: string): Promise<ActionState> {
+  const user = await requireDesk();
+  if (!isUuid(String(orderId))) return { error: "Order not found." };
+  const day = String(dayTyped ?? "");
+  const { timezone } = await getPrefs();
+  if (day && (!realDay(day) || !daysFromTomorrow(timezone).includes(day))) {
+    return { error: "Choose a day from tomorrow on, within two weeks." };
+  }
+  let done: { name: string; rider: string; was: string | null } | null = null;
+  try {
+    await db.transaction(async (tx) => {
+      const order = await riderOrder(tx, orderId);
+      await tx
+        .update(orders)
+        .set({ riderScheduledFor: day || null, ...(day ? { riderFailedAt: null, riderNote: null } : {}) })
+        .where(eq(orders.id, orderId));
+      done = { name: order.name, rider: order.rider, was: order.day };
+    });
+  } catch (err) {
+    if (err instanceof NotThere) {
+      pagesChanged();
+      return GONE;
+    }
+    throw err;
+  }
+  const set = done as { name: string; rider: string; was: string | null } | null;
+  if (set && (day || null) !== set.was) {
+    await audit(user, {
+      area: "orders",
+      action: "order.rider_scheduled",
+      subject: `Order ${set.name}`,
+      summary: day
+        ? `Scheduled the delivery with ${set.rider} for ${dayWords(day)} (set by the office)`
+        : `Put the delivery with ${set.rider} back on today's list (set by the office)`,
+      orderId,
+    });
+  }
+  pagesChanged();
+  return { ok: day ? "Scheduled." : "Back on today's list." };
+}
+
+// The rider marked the parcel picked up by mistake: it is back with the
+// orders they still have to pick up.
+export async function officeUndoesPickup(orderId: string): Promise<ActionState> {
+  const user = await requireDesk();
+  if (!isUuid(String(orderId))) return { error: "Order not found." };
+  let done: { name: string; rider: string } | null = null;
+  try {
+    await db.transaction(async (tx) => {
+      const order = await riderOrder(tx, orderId);
+      if (order.status !== "shipped") return;
+      await tx
+        .update(orders)
+        .set({ status: "confirmed", dispatchedAt: null, riderFailedAt: null, riderNote: null })
+        .where(eq(orders.id, orderId));
+      done = { name: order.name, rider: order.rider };
+    });
+  } catch (err) {
+    if (err instanceof NotThere) {
+      pagesChanged();
+      return GONE;
+    }
+    throw err;
+  }
+  const back = done as { name: string; rider: string } | null;
+  if (back) {
+    await audit(user, {
+      area: "orders",
+      action: "order.steps_undone",
+      subject: `Order ${back.name}`,
+      summary: `Moved back to "to pick up" with ${back.rider}: it had been marked picked up`,
+      orderId,
+    });
+  }
+  pagesChanged();
+  return { ok: "Back to the orders to pick up." };
 }

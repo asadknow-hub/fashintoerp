@@ -14,6 +14,7 @@ import { cameBackUnsettled, riderCashSql } from "@/lib/riders";
 import { manages } from "@/lib/roles";
 import { getPrefs } from "@/lib/settings";
 import { RidersMapView } from "./map-view";
+import { RiderOrders } from "./rider-orders";
 import { HandoverButtons, ReceiveCash } from "./riders-controls";
 
 const dayWords = (day: string) =>
@@ -440,79 +441,36 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
       {withRiders.length > 0 && (
         <Block
           title="Orders with riders now"
-          subtitle="Given to a rider and not delivered yet. A rider's report that an order could not be delivered comes first."
+          subtitle="Given to a rider and not delivered yet. A rider's report that an order could not be delivered comes first. Click an order to see what the rider did on it, and to change it."
           icon={<ListChecks />}
           flush
           className="mb-4"
         >
-          <div className="overflow-x-auto">
-            <table className="m-cards w-full" data-rider-orders>
-              <thead className="border-b border-stone-200">
-                <tr>
-                  <th className="th">Order</th>
-                  <th className="th">Rider</th>
-                  <th className="th">Customer</th>
-                  <th className="th">Where</th>
-                  <th className="th text-right">COD</th>
-                  <th className="th">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-stone-100">
-                {withRiders.map((row) => (
-                  <tr key={row.id} data-rider-order={orderName(row.ref, row.number)} className="hover:bg-brand-50/60">
-                    <td data-main className="td font-bold whitespace-nowrap">
-                      <Link href={`/orders/${row.id}`} className="text-brand hover:underline">
-                        {orderName(row.ref, row.number)}
-                      </Link>
-                    </td>
-                    <td data-label="Rider" className="td">{row.rider}</td>
-                    <td data-label="Customer" className="td">{row.customer}</td>
-                    <td data-label="Where" className="td text-stone-600">
-                      {[row.area, row.city].filter(Boolean).join(", ") || "—"}
-                    </td>
-                    <td data-label="COD" className="td text-right font-semibold whitespace-nowrap tabular-nums">
-                      {row.payment === "cod" || row.exchangeOfId ? formatMoney(row.codAmount, currency) : "Paid"}
-                    </td>
-                    <td data-label="Status" className="td">
-                      {row.failedAt ? (
-                        <span className="block">
-                          <Badge tone="red">Could not deliver</Badge>
-                          <span className="mt-0.5 block text-xs text-rose-800">
-                            {row.note || "no reason given"} · {formatDateTime(row.failedAt, timezone)}
-                          </span>
-                        </span>
-                      ) : row.later ? (
-                        <span className="block" data-rider-later={row.later}>
-                          <Badge tone="purple">Scheduled</Badge>
-                          <span className="mt-0.5 block text-xs text-stone-500">
-                            for {dayWords(row.later)}: the customer asked for another day
-                          </span>
-                        </span>
-                      ) : row.status === "shipped" ? (
-                        <span className="block">
-                          <Badge tone="blue">Out for delivery</Badge>
-                          {row.dispatchedAt && (
-                            <span className="mt-0.5 block text-xs text-stone-500">
-                              since {formatDateTime(row.dispatchedAt, timezone)}
-                            </span>
-                          )}
-                        </span>
-                      ) : (
-                        <span className="block">
-                          <Badge tone="amber">To pick up</Badge>
-                          {row.portalAt && (
-                            <span className="mt-0.5 block text-xs text-stone-500">
-                              given {formatDateTime(row.portalAt, timezone)}
-                            </span>
-                          )}
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <RiderOrders
+            currency={currency}
+            limited={user.role === "logistics"}
+            rows={withRiders.map((row) => ({
+              id: row.id,
+              name: orderName(row.ref, row.number),
+              rider: row.rider ?? "Rider",
+              customer: row.customer,
+              where: [row.area, row.city].filter(Boolean).join(", ") || "—",
+              cod: row.payment === "cod" || row.exchangeOfId ? formatMoney(row.codAmount, currency) : "Paid",
+              state: row.failedAt ? "failed" : row.later ? "later" : row.status === "shipped" ? "out" : "pick",
+              words: row.failedAt
+                ? `${row.note || "no reason given"} · ${formatDateTime(row.failedAt, timezone)}`
+                : row.later
+                  ? `for ${dayWords(row.later)}: the customer asked for another day`
+                  : row.status === "shipped"
+                    ? row.dispatchedAt
+                      ? `since ${formatDateTime(row.dispatchedAt, timezone)}`
+                      : null
+                    : row.portalAt
+                      ? `given ${formatDateTime(row.portalAt, timezone)}`
+                      : null,
+              later: row.failedAt ? null : row.later,
+            }))}
+          />
         </Block>
       )}
 

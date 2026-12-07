@@ -1741,6 +1741,58 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await staff.locator('a:visible:has-text("order a rider could not deliver")').waitFor();
     check("riders: the bell tells the office about an order a rider could not deliver", true);
     await staff.keyboard.press("Escape");
+
+    // An order in "Orders with riders now" opens: what the rider did on it,
+    // and what the office can put right.
+    {
+      const row = staff.locator(`main:visible [data-rider-order="${ref(b)}"]`);
+      const peek = dialog(staff).locator("[data-rider-peek]");
+      const state = () => order(b, "status || '|' || (rider_failed_at is not null) || '|' || coalesce(rider_scheduled_for::text, 'no day') || '|' || (dispatched_at is not null)");
+      const zone = sql("select timezone from settings");
+      const dayIn = (n) => sql(`select ((now() at time zone '${zone}')::date + ${n})::text`);
+      // (anywhere on the row, not only on its number)
+      await row.locator("td").nth(2).click();
+      await peek.locator('[data-peek-state="failed"]').waitFor();
+      const facts = await flat(peek.locator("[data-peek-facts]"));
+      const story = await flat(peek.locator("[data-peek-history]"));
+      check("riders: an order with a rider opens from the list, with what the rider did on it", (await dialog(staff).getAttribute("aria-label")) === `Order ${ref(b)}` && (await flat(peek.locator("[data-peek-reason]"))) === "Bilal Rider said: Customer not answering" && facts.includes("Customer Rider Customer B") && facts.includes("Given to Bilal Rider") && !facts.includes("Picked up Not yet") && facts.includes("Wrote on WhatsApp") && story.includes("The rider Bilal Rider could not deliver it: Customer not answering") && story.includes("Picked up by the rider Bilal Rider") && story.includes("Assigned to the rider Bilal Rider"), facts + " || " + story);
+
+      // The rider said "not delivered", but the customer asked for another day.
+      const days = await peek.locator("[data-peek-days] option").evaluateAll((all) => all.map((one) => one.value));
+      const cannotYet = await peek.locator("[data-peek-schedule]").isDisabled();
+      await peek.locator("[data-peek-days]").selectOption(dayIn(2));
+      await peek.locator("[data-peek-schedule]").click();
+      await peek.locator('[data-peek-state="later"]').waitFor();
+      await row.locator(`[data-rider-later="${dayIn(2)}"]`).waitFor();
+      check("riders: the office puts a 'could not deliver' order on another day instead, and the report is gone", days.length === 15 && days[1] === dayIn(1) && days[14] === dayIn(14) && cannotYet && state() === `shipped|false|${dayIn(2)}|true` && (await peek.locator("[data-peek-clear]").count()) === 0 && !(await flat(row)).includes("Could not deliver") && sql(`select summary from audit_log where order_id = '${b}' and action = 'order.rider_scheduled' order by at desc limit 1`).endsWith("(set by the office)") && (await flat(peek.locator("[data-peek-history]"))).includes("Scheduled the delivery with Bilal Rider for"), state());
+      await peek.locator("[data-peek-unschedule]").click();
+      await peek.locator('[data-peek-state="out"]').waitFor();
+      const backToday = state();
+      // A pick-up marked by mistake.
+      await peek.locator("[data-peek-unpick]").click();
+      await peek.locator('[data-peek-state="pick"]').waitFor();
+      check("riders: the office takes an order back off its day, and undoes a pick-up marked by mistake", backToday === "shipped|false|no day|true" && state() === "confirmed|false|no day|false" && (await peek.locator("[data-peek-unpick]").count()) === 0 && (await flat(peek.locator("[data-peek-facts]"))).includes("Picked up Not yet") && (await flat(row)).includes("To pick up") && sql(`select count(*) from audit_log where order_id = '${b}' and action = 'order.steps_undone' and summary like 'Moved back to %to pick up% with Bilal Rider%'`) === "1", backToday + " " + state());
+
+      // A wrong "could not deliver" is simply taken off.
+      sql(`update orders set status = 'shipped', dispatched_at = now(), rider_failed_at = now(), rider_note = 'Customer not answering' where id = '${b}'`);
+      await dialog(staff).locator('button:has-text("Close")').click();
+      await dialog(staff).waitFor({ state: "hidden" });
+      await staff.reload();
+      await row.locator("[data-rider-order-open]").click();
+      await peek.locator("[data-peek-clear]").click();
+      await peek.locator('[data-peek-state="out"]').waitFor();
+      const cleared = state();
+      // Everything else goes through the order's usual pop-up.
+      await peek.locator("[data-peek-more]").click();
+      await dialog(staff).locator("[data-first-step]").waitFor();
+      check("riders: the office takes a wrong 'could not deliver' off; another rider, delivered or cancelled go through the order's usual pop-up", cleared === "shipped|false|no day|true" && sql(`select count(*) from audit_log where order_id = '${b}' and action = 'order.rider_failed_cleared'`) === "1" && (await dialog(staff).locator("input[name=rider]").isChecked()) && (await dialog(staff).locator("input[name=dispatched]").isChecked()) && (await dialog(staff).locator('select[aria-label="Rider"]').inputValue()) === bilal, cleared);
+      await dialog(staff).locator('button:has-text("Close")').click();
+      await dialog(staff).waitFor({ state: "hidden" });
+      // (As the rest of the test expects it: reported as not delivered.)
+      sql(`update orders set rider_failed_at = now(), rider_note = 'Customer not answering' where id = '${b}'`);
+      await rider.reload();
+      await card(b).locator("[data-rider-deliver]").waitFor();
+    }
     await staff.goto(BASE + "/orders/" + b);
     await main(staff).locator("[data-order-rider]").waitFor();
     check("riders: the order's page names the rider", (await flat(main(staff).locator("[data-order-rider]"))).includes("Bilal Rider"));
