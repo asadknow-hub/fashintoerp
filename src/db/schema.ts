@@ -545,6 +545,45 @@ export const riderHandovers = pgTable(
   ],
 ).enableRLS();
 
+// Each time an order was with a rider: one line from the moment it was given
+// to them until it left them. An order that goes from one rider to another
+// has a line for each of them, so a rider's report can say what they took
+// out and what became of it, also once the order is with someone else.
+//   pickedAt – when they took it out (empty: given, never picked up)
+//   outcome  – how it left them: delivered; cancelled (it came back with
+//              them); reassigned (given to another rider); taken_back (to a
+//              delivery company, or back to the office). Empty: still theirs.
+//   wentTo   – the rider or delivery company it went to (reassigned,
+//              taken_back).
+// The lines are kept by the database itself (the trigger rider_runs_follow
+// on orders, see drizzle/0050_rider_runs.sql), whichever screen moves the
+// order; the app only reads them.
+export const riderRuns = pgTable(
+  "rider_runs",
+  {
+    id: id(),
+    orderId: uuid("order_id")
+      .notNull()
+      .references(() => orders.id, { onDelete: "cascade" }),
+    riderId: uuid("rider_id").references(() => users.id, { onDelete: "set null" }),
+    riderName: text("rider_name").notNull(),
+    givenAt: timestamp("given_at", { withTimezone: true }).notNull().defaultNow(),
+    pickedAt: timestamp("picked_at", { withTimezone: true }),
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+    outcome: text("outcome", { enum: ["delivered", "cancelled", "reassigned", "taken_back"] }),
+    wentTo: text("went_to"),
+  },
+  (t) => [
+    index("rider_runs_rider_idx").on(t.riderId, t.givenAt),
+    index("rider_runs_order_idx").on(t.orderId, t.givenAt),
+    check(
+      "rider_runs_outcome_known",
+      sql`${t.outcome} IS NULL OR ${t.outcome} IN ('delivered', 'cancelled', 'reassigned', 'taken_back')`,
+    ),
+    check("rider_runs_ended_with_outcome", sql`(${t.endedAt} IS NULL) = (${t.outcome} IS NULL)`),
+  ],
+).enableRLS();
+
 // The Timetable: when each Customer Support person works, week after week.
 // One line is one shift on one day of the week (0 = Monday … 6 = Sunday).
 // Times are minutes of the day in UAE time (540 = 09:00). A shift whose end

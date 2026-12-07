@@ -93,6 +93,9 @@ function place(pathname: string, params: URLSearchParams): Place {
   }
   if (pathname === "/delivery-status") return { section: "Orders", item: "Delivery Status" };
   if (pathname === "/riders") return { section: "Orders", item: "Riders" };
+  if (pathname.startsWith("/riders/")) {
+    return { section: "Orders", item: "Riders", page: "Rider's Report" };
+  }
   if (pathname.startsWith("/orders/")) {
     return { section: "Orders", item: "All Orders", page: "Order Details" };
   }

@@ -219,30 +219,38 @@ export default async function RidersPage() {
               const trip = going.get(row.id) ?? [];
               const tripSums = sums(trip);
               return (
-                <section key={row.id} className="card p-4" data-rider-card={row.name}>
+                <section
+                  key={row.id}
+                  className="card relative p-4 transition-shadow hover:shadow-md hover:ring-1 hover:ring-brand/30"
+                  data-rider-card={row.name}
+                >
+                  {/* The whole card opens the rider's report. */}
+                  <Link
+                    href={`/riders/${row.id}`}
+                    aria-label={`The report of ${row.name}`}
+                    data-rider-report
+                    className="absolute inset-0 rounded-[inherit] focus-visible:ring-2 focus-visible:ring-brand focus-visible:outline-none"
+                  />
                   <header className="flex items-center gap-2.5">
                     <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand">
                       <Bike className="size-5" />
                     </span>
                     <div className="min-w-0 flex-1">
-                      <h2 className="truncate text-sm font-bold">
-                        {manager ? (
-                          <Link href={`/staff/${row.id}`} className="hover:underline">
-                            {row.name}
-                          </Link>
-                        ) : (
-                          row.name
-                        )}
-                      </h2>
+                      <h2 className="truncate text-sm font-bold">{row.name}</h2>
                       {!row.active && <Badge tone="red">Access off</Badge>}
                     </div>
-                    <ReceiveCash
-                      riderId={row.id}
-                      rider={row.name}
-                      holds={holds}
-                      holdsText={formatMoney(holds, currency)}
-                      currency={currency}
-                    />
+                    {/* Painted over the card's own link (it comes after it), so it
+                        stays a button of its own. No z-index: the pop-up it
+                        opens must not be held under the page's header. */}
+                    <div className="relative">
+                      <ReceiveCash
+                        riderId={row.id}
+                        rider={row.name}
+                        holds={holds}
+                        holdsText={formatMoney(holds, currency)}
+                        currency={currency}
+                      />
+                    </div>
                   </header>
                   <dl className="mt-3 grid grid-cols-4 gap-1.5 text-center text-xs">
                     {(
@@ -317,6 +325,9 @@ export default async function RidersPage() {
                     {Number(row.waiting) > 0 && (
                       <b className="text-amber-800"> · {formatMoney(row.waiting, currency)} to confirm</b>
                     )}
+                  </p>
+                  <p className="mt-2 text-xs font-semibold text-brand" aria-hidden>
+                    Open his report: trips, deliveries, returns →
                   </p>
                 </section>
               );

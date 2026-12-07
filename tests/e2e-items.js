@@ -1831,6 +1831,82 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await dialog(staff).locator('select[aria-label="Delivery company"]').selectOption({ index: 1 });
     await save();
     check("riders: an order can be moved from a rider to a delivery company", order(c, "coalesce(rider_id::text, 'no rider') || '|' || coalesce(rider_name, 'no name') || '|' || (delivery_company_id is not null)") === "no rider|no name|true", order(c, "rider_name"));
+
+    // The rider's report. Each time an order was with a rider is kept by the
+    // database itself, whichever screen moved the order.
+    const runsOf = (id) => sql(`select string_agg(rider_name || ':' || coalesce(outcome, 'open') || ':' || coalesce(went_to, '-') || ':' || (picked_at is not null), ' ' order by given_at, id) from rider_runs where order_id = '${id}'`);
+    const company = sql(`select c.name from orders o join delivery_companies c on c.id = o.delivery_company_id where o.id = '${c}'`);
+    check("report: the database keeps who an order was with: given to another rider, taken back for a delivery company, delivered",
+      runsOf(c) === `Imran Rider:reassigned:Bilal Rider:false Bilal Rider:taken_back:${company}:false` && runsOf(a) === "Bilal Rider:delivered:-:true",
+      runsOf(c) + " | " + runsOf(a));
+    // A rider with two trips: four orders taken out on the first (one delivered, one cancelled, one given
+    // to another rider, one still in the car when the cash was handed over), and on the going one the
+    // order from before delivered and a new one out.
+    const tripRider = sql(`insert into users (name, email, password_hash, role, rider_fee) select 'Trip Rider', 'trip.rider@example.com', password_hash, 'rider', 10 from users where id = '${bilal}' returning id`).split("\n")[0];
+    const trips = [];
+    for (let i = 1; i <= 5; i++) trips.push(await newOrder(staff, `Trip Customer ${i}`, `+97150111004${i}`, [["White", "M", 1]], null));
+    const [t1, t2, t3, t4, t5] = trips;
+    const inList = trips.map((id) => `'${id}'`).join(", ");
+    sql(`update orders set status = 'confirmed', portal_at = now(), rider_id = '${tripRider}', rider_name = 'Trip Rider' where id in (${inList})`);
+    sql(`update orders set status = 'shipped', dispatched_at = now() where id in ('${t1}', '${t2}', '${t3}', '${t4}')`);
+    sql(`update orders set status = 'delivered', delivered_at = now(), rider_cash = 100, delivery_charge = 10 where id = '${t1}'`);
+    sql(`update orders set status = 'cancelled', cancelled_at = now() where id = '${t2}'`);
+    sql(`update orders set rider_id = '${imran}', rider_name = 'Imran Rider' where id = '${t3}'`);
+    const tripCash = sql(`insert into rider_handovers (rider_id, rider_name, amount, to_user_id, to_name, day, created_by_name, confirmed_at, confirmed_by_name) values ('${tripRider}', 'Trip Rider', 100, '${staffId}', '${staffName}', current_date, '${staffName}', now(), '${staffName}') returning id`).split("\n")[0];
+    sql(`update orders set rider_handover_id = '${tripCash}' where id = '${t1}'`);
+    sql(`update orders set status = 'shipped', dispatched_at = now() where id = '${t5}'`);
+    sql(`update orders set status = 'delivered', delivered_at = now(), rider_cash = 50, delivery_charge = 10 where id = '${t4}'`);
+    await boss.goto(BASE + "/riders");
+    const tripCard = boss.locator('main:visible [data-rider-card="Trip Rider"]:visible');
+    await tripCard.waitFor();
+    // (the button on the card is still a button of its own)
+    await tripCard.locator("[data-receive-cash]").click();
+    await boss.locator("[data-receive-form]").waitFor();
+    const popUp = await flat(boss.locator('[role="dialog"]:visible'));
+    await boss.keyboard.press("Escape");
+    await boss.locator("[data-receive-form]").waitFor({ state: "hidden" });
+    const onRiders = boss.url();
+    // (anywhere else on the card opens the report)
+    const spot = await tripCard.locator("[data-rider-money]").boundingBox();
+    await boss.mouse.click(spot.x + spot.width / 2, spot.y + spot.height / 2);
+    await boss.waitForURL(BASE + "/riders/" + tripRider);
+    await boss.locator("main:visible [data-trip-report]:visible").waitFor();
+    check("report: a rider's card on the Riders page opens his report; Receive cash on it still opens its own pop-up",
+      onRiders === BASE + "/riders" && popUp.includes("Trip Rider") && (await flat(boss.locator("main:visible h1:visible"))) === "Trip Rider", popUp.slice(0, 120));
+    const tile = async (name) => (await flat(boss.locator(`main:visible [data-trip-tile="${name}"]:visible`))).split(" ")[0];
+    const tilesNow = async () => `${await tile("out")}/${await tile("delivered")}/${await tile("back")}/${await tile("moved")}/${await tile("still")}/${await tile("rate")}`;
+    const inAll = await flat(boss.locator("main:visible [data-rider-totals]:visible"));
+    check("report: in all, how many he took out, delivered, brought back, how many were reassigned, his delivery rate and his commission",
+      inAll === `1 Trips ended 5 Took out 2 Delivered 1 Returned or cancelled 1 Reassigned 1 Still with him 67% Delivery rate ${aed(20)} His commission` && (await flat(boss.locator("main:visible [data-rider-fee]:visible"))).startsWith(`His fee: ${aed(10)} for each delivery.`),
+      inAll);
+    const goingTiles = await tilesNow();
+    const goingOut = await flat(boss.locator('main:visible [data-trip-tile="out"]:visible'));
+    const goingLists = `${await boss.locator(`main:visible [data-report-list="delivered"] [data-report-order="${ref(t4)}"]:visible`).count()}${await boss.locator(`main:visible [data-report-list="still"] [data-report-order="${ref(t5)}"]:visible`).count()}${await boss.locator("main:visible [data-report-order]:visible").count()}`;
+    check("report: the trip that is going is shown first: what is out with him (new, and still in the car from before), delivered, still with him",
+      (await boss.locator("main:visible [data-trip-report]:visible").getAttribute("data-trip-report")) === "going" && goingTiles === "2/1/0/0/1/100%" && goingOut.includes("1 picked up on this trip, 1 still in the car from the trip before") && goingLists === "112" && (await flat(boss.locator("main:visible [data-trip-money]:visible"))) === `Cash collected ${aed(50)} · his commission ${aed(10)} · after his commission ${aed(40)}`,
+      goingTiles + " | " + goingOut + " | " + goingLists);
+    const picks = await boss.locator("main:visible [data-trip-pick]:visible").evaluateAll((all) => all.map((one) => one.getAttribute("data-trip-pick")).join(","));
+    await boss.locator('main:visible [data-trip-pick="1"]:visible').click();
+    await boss.locator('main:visible [data-trip-report="1"]:visible').waitFor();
+    const firstTiles = await tilesNow();
+    const listed = async (name, id) => flat(boss.locator(`main:visible [data-report-list="${name}"] [data-report-order="${ref(id)}"]:visible`));
+    const moved = await listed("moved", t3);
+    const firstMoney = await flat(boss.locator("main:visible [data-trip-money]:visible"));
+    check("report: a trip that ended is picked from the list: what he took out, delivered, brought back cancelled, what was given to another rider and what stayed in his car",
+      picks === "going,1" && firstTiles === "4/1/1/1/1/50%" && (await listed("delivered", t1)).includes(aed(100)) && (await listed("back", t2)).includes("cancelled") && moved.includes("given to Imran Rider") && moved.includes("after he took it out") && (await listed("still", t4)).includes("taken out") && firstMoney.endsWith(`the trip ended with ${aed(100)} handed to ${staffName}`) && (await boss.locator("main:visible [data-report-order]:visible").count()) === 4,
+      picks + " | " + firstTiles + " | " + moved + " | " + firstMoney);
+    await rider.goto(BASE + "/riders/" + tripRider);
+    await rider.waitForURL(BASE + "/rider");
+    await staff.goto(BASE + "/riders/" + tripRider);
+    await staff.locator("main:visible [data-trip-report]:visible").waitFor();
+    await staff.goto(BASE + "/riders/" + staffId);
+    await staff.locator("[data-not-found]:visible").waitFor();
+    check("report: everyone of the office can open it, a rider can't, and there is none for someone who is not a rider", (await staff.locator("[data-trip-report]:visible").count()) === 0);
+    // (the rider and his orders are taken out again, so what follows starts as before)
+    sql(`update orders set status = 'cancelled', cancelled_at = now(), rider_id = null, rider_name = null, rider_cash = null, rider_handover_id = null where id in (${inList})`);
+    sql(`delete from rider_handovers where id = '${tripCash}'`);
+    sql(`delete from users where id = '${tripRider}'`);
+    await staff.goto(BASE + "/orders?view=board");
     await phone.close();
     await other.close();
   }
