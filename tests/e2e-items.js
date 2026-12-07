@@ -1544,6 +1544,27 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await save();
     check("riders: the delivery portal way works as before", order(d, "status || '|' || (delivery_company_id is not null) || '|' || coalesce(rider_id::text, 'no rider')") === "confirmed|true|no rider", order(d, "status"));
 
+    // The order page says in colour who the delivery is with.
+    {
+      const peek = await staff.context().newPage();
+      const withWhom = async (id) => {
+        await peek.goto(BASE + "/orders/" + id);
+        const strip = peek.locator("main:visible [data-delivery-with]");
+        await strip.waitFor();
+        return `${await strip.getAttribute("data-delivery-with")}:${await flat(strip)}`;
+      };
+      const ofRider = await withWhom(a);
+      const ofCompany = await withWhom(d);
+      const fresh = sql("select id from orders where status = 'new' and rider_id is null and delivery_company_id is null limit 1");
+      const ofNobody = fresh ? await withWhom(fresh) : "none:Delivery with Not assigned yet";
+      await peek.close();
+      const companyOfD = sql(`select c.name from orders o join delivery_companies c on c.id = o.delivery_company_id where o.id = '${d}'`);
+      check("order page: a coloured line says who the delivery is with: the rider, the delivery company, or nobody yet",
+        // (the small heading is shown in capitals)
+        ofRider.toLowerCase() === "rider:delivery with rider · bilal rider" && ofCompany.toLowerCase() === `company:delivery with ${companyOfD}`.toLowerCase() && ofNobody.toLowerCase() === "none:delivery with not assigned yet",
+        [ofRider, ofCompany, ofNobody].join(" / "));
+    }
+
     // The board can be narrowed to one delivery company or one rider.
     {
       const pick = staff.locator("main:visible [data-board-filter] select");
@@ -1950,6 +1971,37 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await staff.goto(BASE + "/riders/" + staffId);
     await staff.locator("[data-not-found]:visible").waitFor();
     check("report: everyone of the office can open it, a rider can't, and there is none for someone who is not a rider", (await staff.locator("[data-trip-report]:visible").count()) === 0);
+    // A back button goes to the screen one came from, not to a fixed one.
+    {
+      await boss.goto(BASE + "/riders");
+      await tripCard.waitFor();
+      const money = await tripCard.locator("[data-rider-money]").boundingBox();
+      await boss.mouse.click(money.x + money.width / 2, money.y + money.height / 2);
+      await boss.waitForURL(BASE + "/riders/" + tripRider);
+      await boss.locator('main:visible a:visible:has-text("Staff details")').click();
+      await boss.waitForURL(BASE + "/staff/" + tripRider);
+      const named = await boss.locator("[data-staff-details]:visible a[data-back]").getAttribute("aria-label");
+      await boss.locator("[data-staff-details]:visible a[data-back]").click();
+      await boss.waitForURL(BASE + "/riders/" + tripRider);
+      await boss.locator("main:visible [data-trip-report]:visible").waitFor();
+      const cameFrom = boss.url();
+      // (the same screen with another trip picked is still the same screen: back leaves it)
+      await boss.locator('main:visible [data-trip-pick="1"]:visible').click();
+      await boss.locator('main:visible [data-trip-report="1"]:visible').waitFor();
+      await boss.locator("main:visible a[data-back]:visible").click();
+      await boss.waitForURL(BASE + "/riders");
+      await tripCard.waitFor();
+      // (opened directly, there is no screen before: it goes to the one it names)
+      const direct = await boss.context().newPage();
+      await direct.goto(BASE + "/staff/" + tripRider);
+      await direct.locator("[data-staff-details]:visible a[data-back]").click();
+      await direct.waitForURL(BASE + "/staff");
+      const directTo = direct.url();
+      await direct.close();
+      check("back: a back button returns to the screen one came from; opened directly, to the screen it names",
+        named === "Back to staff" && cameFrom === BASE + "/riders/" + tripRider && boss.url() === BASE + "/riders" && directTo === BASE + "/staff",
+        named + " " + cameFrom + " " + boss.url() + " " + directTo);
+    }
     // "Receive cash" settles the trip: the deliveries with his rate, the cancelled ones to pay or not,
     // what he keeps and what comes to the company; then the final bill.
     await boss.goto(BASE + "/riders");

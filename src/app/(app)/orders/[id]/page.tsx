@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowLeftRight,
   Ban,
+  Bike,
   Check,
   Clock,
   NotebookPen,
@@ -10,6 +11,7 @@ import {
   ReceiptText,
   Repeat,
   TriangleAlert,
+  Truck,
   Undo2,
   UserRound,
   Wallet,
@@ -485,6 +487,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
       {/* ---------- Title ---------- */}
       <div className="flex items-start gap-3">
         <BackToOrders
+          back
           aria-label="Back to orders"
           title="Back to orders"
           data-back
@@ -884,6 +887,34 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
         </div>
 
         <div className="min-w-0 space-y-4">
+          {/* ---------- Who delivers it ---------- */}
+          {(() => {
+            const rider = !company && order.riderName ? order.riderName : null;
+            const waiting = ["new", "confirmed", "packed"].includes(order.status);
+            if (!company && !rider && !waiting) return null;
+            const tone = company
+              ? "border-sky-200 bg-sky-100 text-sky-950"
+              : rider
+                ? "border-violet-200 bg-violet-100 text-violet-950"
+                : "border-amber-200 bg-amber-50 text-amber-950";
+            const Icon = rider ? Bike : Truck;
+            return (
+              <section
+                data-delivery-with={company ? "company" : rider ? "rider" : "none"}
+                className={"flex items-center gap-3 rounded-xl border px-4 py-3 shadow-sm " + tone}
+              >
+                <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-white/70">
+                  <Icon className="size-5" />
+                </span>
+                <p className="min-w-0 text-sm leading-tight">
+                  <span className="block text-xs font-semibold uppercase opacity-70">Delivery with</span>
+                  <b className="block truncate text-base">
+                    {company ? company.name : rider ? `Rider · ${rider}` : "Not assigned yet"}
+                  </b>
+                </p>
+              </section>
+            );
+          })()}
           <OutcomeActions
             order={card}
             currency={currency}

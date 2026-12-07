@@ -1,8 +1,8 @@
 "use client";
 
 import { usePathname, useSearchParams } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
-import { noteMove } from "@/lib/came-from";
+import { useEffect, useState } from "react";
+import { noteScreen } from "@/lib/came-from";
 import { NAV_STARTED } from "./intent-link";
 
 // A thin moving line under the top bar while a page is on its way. Most
@@ -12,12 +12,10 @@ export function NavProgress() {
   const here = usePathname() + "?" + useSearchParams().toString();
   // The address a click left from; the line shows until the address changes.
   const [from, setFrom] = useState<string | null>(null);
-  // Every change of screen is counted (see came-from.ts): the first screen
-  // shown is not a change.
-  const first = useRef(true);
+  // Every screen shown is noted (see came-from.ts): the back buttons go to
+  // the one before.
   useEffect(() => {
-    if (first.current) first.current = false;
-    else noteMove();
+    noteScreen(here.endsWith("?") ? here.slice(0, -1) : here);
   }, [here]);
   useEffect(() => {
     let wait = 0;

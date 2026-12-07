@@ -1,6 +1,7 @@
 "use client";
 
 import { IntentLink as Link, NAV_STARTED } from "@/components/intent-link";
+import { screenBefore } from "@/lib/came-from";
 import { useRouter } from "next/navigation";
 import { useEffect, useSyncExternalStore } from "react";
 
@@ -77,11 +78,16 @@ const never = () => () => {};
 
 // A link back to the orders list as it was left. A plain click goes there;
 // opening it in a new tab works like any other link.
+//
+// "back": it is the back button of a screen. It then goes to the screen
+// the person came from (a product, the board, a rider's report…), and to
+// the orders list only when there is none.
 export function BackToOrders({
   className,
   children,
+  back = false,
   ...rest
-}: Omit<React.ComponentProps<typeof Link>, "href">) {
+}: Omit<React.ComponentProps<typeof Link>, "href"> & { back?: boolean }) {
   const router = useRouter();
   const href = useSyncExternalStore(never, lastOrdersList, () => "/orders");
   return (
@@ -93,7 +99,13 @@ export function BackToOrders({
       onClick={(event) => {
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
         event.preventDefault();
-        returnToOrders(router);
+        const before = back ? screenBefore() : null;
+        if (!before) return returnToOrders(router);
+        // (Back on the list: at the spot it was left.)
+        const list = before.path === "/orders";
+        if (list) write(RETURN, "1");
+        window.dispatchEvent(new Event(NAV_STARTED));
+        before.go(router, list ? { scroll: false } : undefined);
       }}
     >
       {children}
