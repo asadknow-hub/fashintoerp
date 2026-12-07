@@ -1,6 +1,21 @@
 "use client";
 
-import { LoaderCircle, Lock, RotateCcw } from "lucide-react";
+import {
+  Archive,
+  Bike,
+  Coins,
+  Inbox,
+  Info,
+  LoaderCircle,
+  Lock,
+  Megaphone,
+  Package,
+  RotateCcw,
+  TrendingUp,
+  Truck,
+  Undo2,
+  Wallet,
+} from "lucide-react";
 import { useEffect, useState, useTransition } from "react";
 import { confirmBox } from "@/components/ask";
 import { IntentLink as Link } from "@/components/intent-link";
@@ -339,36 +354,51 @@ export function Payouts({
     });
   };
 
-  // One line of the sum. With `onOpen`, the label opens the list behind it.
-  const line = (
-    key: string,
-    label: React.ReactNode,
-    value: React.ReactNode,
-    options: { minus?: boolean; red?: boolean; sub?: boolean; onOpen?: () => void; note?: React.ReactNode } = {},
-  ) => (
-    <div
-      data-line={key}
-      className={"flex items-baseline justify-between gap-3 px-4 py-2 " + (options.sub ? "pl-8 text-stone-600" : "")}
-    >
-      <dt className="min-w-0">
-        {options.onOpen ? (
+  // The two ways money comes in, each with the stock its orders used: an
+  // order belongs to the side its money came through.
+  const ofRider = (one: OrderLine) => (one.via ?? "").startsWith("Rider ");
+  const side = (rider: boolean) => {
+    const used = open.used.filter((one) => ofRider(one) === rider);
+    const back = open.back.filter((one) => ofRider(one) === rider);
+    const moneyIn = rider ? totals.riderMoney : totals.companyMoney;
+    const stock = cents(
+      used.reduce((sum, one) => sum + one.amount, 0) - back.reduce((sum, one) => sum + one.amount, 0),
+    );
+    return {
+      key: rider ? "riders" : "company",
+      title: rider ? "Private Riders" : "Delivery Companies",
+      Icon: rider ? Bike : Truck,
+      moneyIn,
+      payments: rider ? few(open.handovers.length, "handover") : few(open.statements.length, "statement"),
+      stock,
+      orders: used.length,
+      pieces: used.reduce((sum, one) => sum + one.pieces, 0),
+      payout: cents(moneyIn - stock),
+      anyStock: used.length + back.length > 0,
+    };
+  };
+  const sides = [side(false), side(true)];
+  const tileLook = "flex items-center gap-3 rounded-xl border border-brand-100 px-3 py-2.5";
+  const tileIcon = "flex size-10 shrink-0 items-center justify-center border-r border-brand-200/70 pr-3 text-brand";
+  // A small figure of the line under the profit; with `onOpen`, its name
+  // opens the list behind it.
+  const part = (key: string, label: React.ReactNode, value: React.ReactNode, onOpen?: () => void) => (
+    <div data-line={key} className="flex items-baseline justify-between gap-1.5 sm:justify-start">
+      <dt>
+        {onOpen ? (
           <button
             type="button"
-            onClick={options.onOpen}
+            onClick={onOpen}
             data-line-open={key}
-            className="cursor-pointer text-left font-semibold text-brand underline decoration-dotted underline-offset-4 hover:decoration-solid"
+            className="cursor-pointer text-left underline decoration-dotted underline-offset-4 hover:decoration-solid"
           >
             {label}
           </button>
         ) : (
           label
         )}
-        {options.note}
       </dt>
-      <dd className={"shrink-0 tabular-nums " + (options.minus || options.red ? "text-rose-700" : "")}>
-        {options.minus ? "− " : ""}
-        {value}
-      </dd>
+      <dd className="shrink-0 font-bold whitespace-nowrap tabular-nums">{value}</dd>
     </div>
   );
 
@@ -386,185 +416,263 @@ export function Payouts({
 
   return (
     <>
-      <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
-        <div className="card overflow-hidden text-sm" data-payout-open>
-          <div className="flex items-baseline justify-between gap-3 bg-stone-50 px-4 py-2">
-            <h2 className="text-sm font-bold">
-              Payout {open.number} <span className="font-semibold text-stone-500">· open</span>
-            </h2>
-            <span className="text-xs text-stone-500">
-              {past.length === 0 ? "Everything received so far" : `Since Payout ${open.number - 1} was closed`}
+      <div className="card overflow-hidden text-sm" data-payout-open>
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-5 pt-4 pb-3">
+          <div className="flex items-center gap-2.5">
+            <h2 className="text-lg leading-tight font-extrabold tracking-tight">Open Payout {open.number}</h2>
+            <span className="flex items-center gap-1.5 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-bold text-emerald-800">
+              <span className="size-1.5 rounded-full bg-emerald-600" /> Open
             </span>
           </div>
-          {nothing && (
-            <p className="border-t border-stone-100 bg-amber-50 px-4 py-2.5 text-amber-900" data-payout-nothing>
-              No money has come in since the last payout. It counts once a statement is marked as{" "}
-              <Link href="/accounts/receipts" className="font-semibold underline">
-                money received
-              </Link>
-              , or a rider&apos;s cash is confirmed on{" "}
-              <Link href="/riders" className="font-semibold underline">
-                Riders
-              </Link>
-              .
+          <span className="text-xs text-stone-500">
+            {past.length === 0 ? "Everything received so far" : `Since Payout ${open.number - 1} was closed`}
+          </span>
+        </div>
+        {nothing && (
+          <p className="border-y border-amber-200 bg-amber-50 px-5 py-2.5 text-amber-900" data-payout-nothing>
+            No money has come in since the last payout. It counts once a statement is marked as{" "}
+            <Link href="/accounts/receipts" className="font-semibold underline">
+              money received
+            </Link>
+            , or a rider&apos;s cash is confirmed on{" "}
+            <Link href="/riders" className="font-semibold underline">
+              Riders
+            </Link>
+            .
+          </p>
+        )}
+
+        <div className="mx-3 space-y-3 rounded-2xl border border-brand-100 bg-brand-50/40 p-3 sm:mx-4 sm:p-4">
+          {/* Delivery companies on one side, our own riders on the other. */}
+          <div className="grid gap-y-5 lg:grid-cols-2 lg:divide-x lg:divide-brand-200">
+            {sides.map((one, at) => (
+              <section key={one.key} data-side={one.key} className={at === 1 ? "lg:pl-5" : "lg:pr-5"}>
+                <h3 className="mb-2.5 flex items-center gap-2.5 text-base font-extrabold tracking-tight">
+                  <span className="flex size-10 items-center justify-center rounded-lg bg-brand-100 text-brand">
+                    <one.Icon className="size-5" />
+                  </span>
+                  {one.title}
+                </h3>
+                <dl className="space-y-2">
+                  <div data-line={one.key} className={tileLook + " bg-brand-50"}>
+                    <span className={tileIcon}>
+                      <Coins className="size-5" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <dt className="text-xs font-semibold text-stone-700">
+                        {nothing ? (
+                          "Money Received"
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setShown({ payout: null, part: "money" })}
+                            data-line-open={one.key}
+                            className="cursor-pointer underline decoration-dotted underline-offset-4 hover:decoration-solid"
+                          >
+                            Money Received
+                          </button>
+                        )}{" "}
+                        <span className="font-normal text-stone-500">· {one.payments}</span>
+                      </dt>
+                      <dd className="text-xl leading-tight font-extrabold tabular-nums">{money(one.moneyIn)}</dd>
+                    </div>
+                  </div>
+                  <div data-line={one.key + "-stock"} className={tileLook + " bg-white"}>
+                    <span className={tileIcon}>
+                      <Package className="size-5" />
+                    </span>
+                    <dt className="min-w-0 flex-1 leading-tight">
+                      {one.anyStock ? (
+                        <button
+                          type="button"
+                          onClick={() => setShown({ payout: null, part: "stock" })}
+                          data-line-open={one.key + "-stock"}
+                          className="cursor-pointer font-bold underline decoration-dotted underline-offset-4 hover:decoration-solid"
+                        >
+                          Stock Used
+                        </button>
+                      ) : (
+                        <span className="font-bold">Stock Used</span>
+                      )}
+                      <span className="block text-xs text-stone-500">
+                        {few(one.orders, "delivered order")}, {few(one.pieces, "piece")}
+                      </span>
+                    </dt>
+                    <dd className="shrink-0 text-base font-extrabold text-brand tabular-nums">{signed(one.stock)}</dd>
+                  </div>
+                  <div data-line={one.key + "-payout"} className={tileLook + " border-brand-200 bg-brand-100"}>
+                    <span className={tileIcon}>
+                      <Wallet className="size-5" />
+                    </span>
+                    <dt className="min-w-0 flex-1 font-bold">Payout</dt>
+                    <dd
+                      className={
+                        "shrink-0 text-xl font-extrabold tabular-nums " +
+                        (one.payout < 0 ? "text-rose-700" : "text-brand")
+                      }
+                    >
+                      {signed(one.payout)}
+                    </dd>
+                  </div>
+                </dl>
+              </section>
+            ))}
+          </div>
+          {totals.unknownPieces > 0 && (
+            <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800" data-stock-unknown>
+              {few(totals.unknownPieces, "piece has", "pieces have")} no cost price, so the real figure is higher.
             </p>
           )}
-          <dl className="divide-y divide-stone-100 border-t border-stone-100">
-            {line("received", "Money received", <b>{money(sums.received)}</b>, {
-              onOpen: nothing ? undefined : () => setShown({ payout: null, part: "money" }),
-            })}
-            {line(
-              "company",
-              <>
-                From delivery companies{" "}
-                <span className="text-xs text-stone-500">({few(open.statements.length, "statement")})</span>
-              </>,
-              money(totals.companyMoney),
-              { sub: true },
-            )}
-            {line(
-              "riders",
-              <>
-                From riders <span className="text-xs text-stone-500">({few(open.handovers.length, "handover")})</span>
-              </>,
-              money(totals.riderMoney),
-              { sub: true },
-            )}
-            {totals.refunds > 0 &&
-              line(
-                "refunds",
-                <>
-                  Refunds sent to customers{" "}
-                  <span className="text-xs font-normal text-stone-500">({few(open.refunds.length, "order")})</span>
-                </>,
-                money(totals.refunds),
-                { minus: true, onOpen: () => setShown({ payout: null, part: "refunds" }) },
-              )}
 
-            <div className="space-y-2 bg-brand-50/60 px-4 py-3" data-marketing>
-              <label className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
-                <span className="font-semibold">Total marketing spent until now</span>
-                <span className="flex items-center gap-1.5">
-                  <span className="text-xs text-stone-500">{currency}</span>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    autoComplete="off"
-                    value={typed}
-                    onChange={(event) => {
-                      setTyped(event.target.value);
-                      setError(null);
-                    }}
-                    placeholder="Type the total"
-                    aria-label="Total marketing spent until now"
-                    data-marketing-total
-                    className="input w-36 text-right font-bold tabular-nums placeholder:text-xs placeholder:font-normal"
-                  />
+          {totals.refunds > 0 && (
+            <dl>
+              <div data-line="refunds" className={tileLook + " bg-white"}>
+                <span className={tileIcon}>
+                  <Undo2 className="size-5" />
                 </span>
-              </label>
-              <p className="text-xs text-stone-600" data-marketing-before>
+                <dt className="min-w-0 flex-1 leading-tight">
+                  <button
+                    type="button"
+                    onClick={() => setShown({ payout: null, part: "refunds" })}
+                    data-line-open="refunds"
+                    className="cursor-pointer font-bold underline decoration-dotted underline-offset-4 hover:decoration-solid"
+                  >
+                    Refunds
+                  </button>
+                  <span className="block text-xs text-stone-500">
+                    Sent back to customers, {few(open.refunds.length, "order")}
+                  </span>
+                </dt>
+                <dd className="shrink-0 text-base font-extrabold text-rose-700 tabular-nums">
+                  − {money(totals.refunds)}
+                </dd>
+              </div>
+            </dl>
+          )}
+
+          <div className={tileLook + " flex-wrap bg-white"} data-marketing>
+            <span className={tileIcon}>
+              <Megaphone className="size-5" />
+            </span>
+            <label htmlFor="marketing-total" className="min-w-0 flex-1 leading-tight">
+              <span className="font-bold">Marketing Spend</span>
+              <span className="block text-xs text-stone-500" data-marketing-before>
                 {past.length === 0
-                  ? "The whole amount spent on marketing so far. It is the first payout, so all of it counts."
+                  ? "Type the total spent on marketing until now. It is the first payout, so all of it counts."
                   : `At Payout ${open.number - 1} it was ${money(open.marketingBefore)}. Type the new total: only the difference counts.`}
-              </p>
+              </span>
               {tooLow && (
-                <p className="text-xs font-semibold text-rose-700" data-marketing-low>
+                <span className="mt-0.5 block text-xs font-semibold text-rose-700" data-marketing-low>
                   That is less than last time ({money(open.marketingBefore)}). Enter the total spent until now, not
                   only what was spent since.
-                </p>
-              )}
-            </div>
-            {line(
-              "marketing",
-              "Marketing since the last payout",
-              counted ? money(sums.marketing) : <span className="text-stone-400">type the total above</span>,
-              { minus: counted },
-            )}
-            {line(
-              "stock",
-              <>
-                Stock used{" "}
-                <span className="text-xs font-normal text-stone-500">
-                  ({few(totals.orders, "delivered order")}, {few(totals.pieces, "piece")})
                 </span>
-              </>,
-              off(sums.stock),
-              {
-                red: sums.stock >= 0,
-                onOpen:
-                  open.used.length + open.back.length > 0 ? () => setShown({ payout: null, part: "stock" }) : undefined,
-                note: totals.unknownPieces > 0 && (
-                  <span className="block text-xs text-amber-700" data-stock-unknown>
-                    {few(totals.unknownPieces, "piece has", "pieces have")} no cost price, so the real figure is
-                    higher.
-                  </span>
-                ),
-              },
-            )}
-            {totals.stockBack !== 0 &&
-              line(
-                "back",
-                "Of which: pieces of earlier payouts that came back into stock",
-                `${totals.stockBack > 0 ? "+ " : "− "}${money(Math.abs(totals.stockBack))}`,
-                { sub: true },
               )}
-            <div
-              data-line="profit"
-              className={
-                "flex items-baseline justify-between gap-3 px-4 py-3 text-base font-bold text-white " +
-                (sums.profit < 0 ? "bg-rose-600" : "bg-brand")
-              }
-            >
-              <dt>
-                {sums.profit < 0 ? "Loss" : "Profit"}
-                {!counted && <span className="text-xs font-semibold opacity-80"> · before marketing</span>}
-              </dt>
-              <dd className="tabular-nums">{signed(sums.profit)}</dd>
+            </label>
+            <span className="flex w-64 max-w-full items-center gap-2 rounded-lg border border-stone-300 bg-white px-3 focus-within:border-brand max-sm:w-full">
+              <span className="text-xs text-stone-500">{currency}</span>
+              <input
+                id="marketing-total"
+                type="text"
+                inputMode="decimal"
+                autoComplete="off"
+                value={typed}
+                onChange={(event) => {
+                  setTyped(event.target.value);
+                  setError(null);
+                }}
+                placeholder="Type the total"
+                aria-label="Total marketing spent until now"
+                data-marketing-total
+                className="min-w-0 flex-1 bg-transparent py-2 text-right text-base font-extrabold text-brand tabular-nums outline-none placeholder:text-xs placeholder:font-normal placeholder:text-stone-400"
+              />
+            </span>
+          </div>
+
+          {/* What is left of it all. */}
+          <dl className={tileLook + " " + (sums.profit < 0 ? "border-rose-200 bg-rose-50" : "border-brand-200 bg-brand-100")}>
+            <span className={tileIcon + (sums.profit < 0 ? " border-rose-200 text-rose-700" : "")}>
+              <TrendingUp className="size-5" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div data-line="profit" className="flex items-baseline justify-between gap-3">
+                <dt className="font-bold">
+                  {sums.profit < 0 ? "Loss" : "Profit"}
+                  {!counted && <span className="text-xs font-semibold text-stone-500"> · before marketing</span>}
+                </dt>
+                <dd
+                  className={
+                    "text-xl font-extrabold tabular-nums " + (sums.profit < 0 ? "text-rose-700" : "text-brand")
+                  }
+                >
+                  {signed(sums.profit)}
+                </dd>
+              </div>
+              <div className="mt-0.5 flex flex-col gap-x-4 gap-y-0.5 text-xs text-stone-600 sm:flex-row sm:flex-wrap">
+                {part(
+                  "received",
+                  "Money received",
+                  money(sums.received),
+                  nothing ? undefined : () => setShown({ payout: null, part: "money" }),
+                )}
+                {part(
+                  "stock",
+                  <>
+                    Stock used ({few(totals.orders, "delivered order")}, {few(totals.pieces, "piece")})
+                  </>,
+                  off(sums.stock),
+                  open.used.length + open.back.length > 0 ? () => setShown({ payout: null, part: "stock" }) : undefined,
+                )}
+                {totals.stockBack !== 0 &&
+                  part(
+                    "back",
+                    "of it, pieces of earlier payouts that came back",
+                    `${totals.stockBack > 0 ? "+ " : "− "}${money(Math.abs(totals.stockBack))}`,
+                  )}
+                {part(
+                  "marketing",
+                  "Marketing since the last payout",
+                  counted ? `− ${money(sums.marketing)}` : <span className="font-normal">type the total above</span>,
+                )}
+              </div>
             </div>
           </dl>
-          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-            <p className="min-w-0 flex-1 text-xs text-stone-500">
-              Closing keeps these figures as they are. The next payout starts from here.
-            </p>
-            <button type="button" onClick={close} disabled={working || nothing} className="btn" data-close-payout>
-              {working ? <LoaderCircle className="size-4 animate-spin" /> : <Lock className="size-4" />}
-              Close payout
-            </button>
-          </div>
-          {error && (
-            <p role="alert" className="border-t border-rose-200 bg-rose-50 px-4 py-2.5 font-semibold text-rose-700" data-payout-error>
-              {error}
-            </p>
-          )}
         </div>
 
-        <div className="card p-4 text-sm" data-payout-notes>
-          <h2 className="mb-2 text-sm font-bold">How a payout is worked out</h2>
-          <ul className="list-disc space-y-1.5 pl-4 text-stone-600">
-            <li>
-              <b>Money received</b> is only money that really arrived: statements marked as money received, and
-              riders&apos; cash that was confirmed.
-            </li>
-            <li>
-              <b>Marketing</b>: you type the total spent until now. The total of the payout before is taken off by
-              itself.
-            </li>
-            <li>
-              <b>Stock used</b> is the cost price of the pieces in the delivered orders this money was for. An order
-              is counted once.
-            </li>
-            <li>What is left is the profit of that payout. Salaries and other expenses are not part of it.</li>
-          </ul>
+        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+          <p className="flex min-w-0 flex-1 items-center gap-2 text-xs text-stone-500">
+            <Info className="size-4 shrink-0" /> Closing keeps these figures as they are. The next payout starts from
+            here.
+          </p>
+          <button type="button" onClick={close} disabled={working || nothing} className="btn px-5" data-close-payout>
+            {working ? <LoaderCircle className="size-4 animate-spin" /> : <Lock className="size-4" />}
+            Close Payout
+          </button>
         </div>
+        {error && (
+          <p role="alert" className="border-t border-rose-200 bg-rose-50 px-5 py-2.5 font-semibold text-rose-700" data-payout-error>
+            {error}
+          </p>
+        )}
       </div>
 
       <div className="card mt-3 overflow-hidden text-sm" data-payouts-past>
-        <h2 className="bg-stone-50 px-4 py-2 text-sm font-bold">Closed payouts</h2>
-        {past.length === 0 ? (
-          <p className="px-4 py-6 text-center text-stone-500" data-payouts-none>
-            No payout has been closed yet.
-          </p>
-        ) : (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3">
+          <h2 className="flex items-center gap-2.5 text-base font-extrabold tracking-tight">
+            <span className="flex size-9 items-center justify-center rounded-lg bg-brand-100 text-brand">
+              <Archive className="size-4.5" />
+            </span>
+            Closed Payouts
+          </h2>
+          {past.length === 0 && (
+            <p
+              className="flex min-w-0 flex-1 items-center justify-center gap-2 border-l border-stone-200 pl-4 text-stone-500 max-sm:justify-start"
+              data-payouts-none
+            >
+              <Inbox className="size-5 shrink-0 text-brand/60" /> No payout has been closed yet.
+            </p>
+          )}
+        </div>
+        {past.length === 0 ? null : (
           <div className="overflow-x-auto">
             <table className="m-cards w-full text-sm">
               <thead>

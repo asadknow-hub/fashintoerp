@@ -101,9 +101,14 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
   /* ---------- The page, and who may see it ---------- */
   await look();
   const menu = (await boss.locator("[data-sidebar] nav a").allInnerTexts()).map((x) => x.trim());
-  const base = { received: await amountOf("received"), stock: await amountOf("stock"), riders: await amountOf("riders"), company: await amountOf("company") };
+  const sidesNow = async () => ({ companyStock: await amountOf("company-stock"), ridersStock: await amountOf("riders-stock"), companyPayout: await amountOf("company-payout"), ridersPayout: await amountOf("riders-payout") });
+  const base = { received: await amountOf("received"), stock: await amountOf("stock"), riders: await amountOf("riders"), company: await amountOf("company"), ...(await sidesNow()) };
+  const sideTitles = (await open.locator("[data-side] h3").allInnerTexts()).map((x) => x.trim()).join("|");
+  check("payouts: the open payout is laid out as delivery companies beside private riders, with marketing under both, and no notes beside it",
+    sideTitles === "Delivery Companies|Private Riders" && (await open.locator("[data-side] [data-line]").count()) === 6 && (await open.locator("[data-marketing] [data-marketing-total]").count()) === 1 && (await boss.locator("main:visible [data-payout-notes]").count()) === 0 && !(await flat(boss.locator("main:visible"))).includes("How a payout is worked out"),
+    sideTitles);
   check("payouts: it is in the menu under Accounts in place of P&L, and is marked there", menu.includes("Payouts") && !menu.includes("P&L") && (await boss.locator('[data-sidebar] nav a[aria-current="page"]').innerText()).trim() === "Payouts" && (await flat(boss.locator("main:visible h1"))) === "Payouts", menu.join("|"));
-  check("payouts: before any is closed, the open one is Payout 1 of everything received so far, and the list is empty", (await flat(open.locator("h2"))).startsWith("Payout 1") && (await flat(open)).includes("Everything received so far") && (await boss.locator("main:visible [data-payouts-none]").count()) === 1 && near(base.received, base.riders + base.company));
+  check("payouts: before any is closed, the open one is Payout 1 of everything received so far, and the list is empty", (await flat(open.locator("h2"))).startsWith("Open Payout 1") && (await flat(open)).includes("Everything received so far") && (await boss.locator("main:visible [data-payouts-none]").count()) === 1 && near(base.received, base.riders + base.company));
   await boss.goto(BASE + "/accounts/pnl?period=all");
   await boss.waitForURL(BASE + "/accounts/payouts");
   await staff.goto(BASE + "/accounts/payouts");
@@ -123,6 +128,10 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
   handover(180);
   await look();
   const one = { received: await amountOf("received"), company: await amountOf("company"), riders: await amountOf("riders"), stock: await amountOf("stock") };
+  const oneSides = await sidesNow();
+  check("payout 1: each side says the stock its own orders used, and its payout: the money received less that stock",
+    near(oneSides.companyStock - base.companyStock, 60 + 40) && near(oneSides.ridersStock - base.ridersStock, 50) && near(oneSides.companyPayout, one.company - oneSides.companyStock) && near(oneSides.ridersPayout, one.riders - oneSides.ridersStock) && near(oneSides.companyPayout + oneSides.ridersPayout, one.received + one.stock),
+    JSON.stringify(oneSides));
   check("payout 1: money received is the statement's money that arrived plus the rider's confirmed cash", near(one.company - base.company, 500) && near(one.riders - base.riders, 180) && near(one.received - base.received, 680), JSON.stringify(one));
   check("payout 1: stock used is the cost of the delivered orders that money was for: not the cancelled one, and the rider's orders only as far as his cash covers them", near(one.stock - base.stock, -(60 + 40 + 50)), `${one.stock} from ${base.stock}`);
   check("payout 1: pieces without a cost price are said", /\d+ pieces? ha(s|ve) no cost price, so the real figure is higher/.test(await flat(open.locator("[data-stock-unknown]"))));
@@ -173,7 +182,7 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
   check("payout 1: closed, it is kept in the list with its figures and who closed it", near(kept.received, one.received) && near(kept.profit, first.profit) && kept.marketing === "− AED 4,000.00 total AED 4,000.00" && closed1.startsWith("1|") && closed1.endsWith("|4000.00|0.00|" + first.profit.toFixed(2) + "|Test Owner") && (await flat(row1)).includes("by Test Owner"), closed1 + " | " + JSON.stringify(kept));
   check("payout 1: the record says so", sql("select summary from audit_log where action = 'payout.closed' order by at desc limit 1").startsWith("Closed payout 1: AED " ), sql("select summary from audit_log where action = 'payout.closed' order by at desc limit 1"));
   const after = { title: await flat(open.locator("h2")), nothing: await open.locator("[data-payout-nothing]").count(), received: await amountOf("received"), stock: await amountOf("stock"), off: await open.locator("[data-close-payout]").isDisabled() };
-  check("payout 1: the next one starts empty, and can't be closed while no money has come in", after.title.startsWith("Payout 2") && after.nothing === 1 && after.received === 0 && after.stock === 0 && after.off, JSON.stringify(after));
+  check("payout 1: the next one starts empty, and can't be closed while no money has come in", after.title.startsWith("Open Payout 2") && after.nothing === 1 && after.received === 0 && after.stock === 0 && after.off, JSON.stringify(after));
   check("payout 1: what it counted points at it", sql("select count(*) from delivery_receipts where invoice_no = 'PAYTEST1' and payout_id is not null") === "1" && sql("select count(*) from rider_handovers where rider_name = 'Paytest Rider' and payout_id is not null") === "1" && sql("select count(*) from payout_lines l join orders o on o.id = l.order_id where l.kind = 'used' and o.tracking_number in ('FOPAY1', 'FOPAY2', 'FOPAY4', 'FOPAY9')") === "4");
 
   // A closed payout opens its own lists.
@@ -252,7 +261,7 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
   await row2.waitFor({ state: "detached" });
   await open.locator('[data-line="refunds"]').waitFor();
   const again = { title: await flat(open.locator("h2")), received: await amountOf("received"), stock: await amountOf("stock"), refunds: await amountOf("refunds") };
-  check("undo: the newest payout is taken out and what it counted is open again, exactly as before", undoAsk.includes("Undo Payout 2?") && again.title.startsWith("Payout 2") && near(again.received, 430) && near(again.stock, 5) && near(again.refunds, -120) && sql("select count(*) from payouts") === "1" && sql("select count(*) from delivery_receipts where invoice_no = 'PAYTEST2' and payout_id is null") === "1" && sql("select count(*) from payout_lines l join payouts p on p.id = l.payout_id where p.number = 2") === "0" && sql("select summary from audit_log where action = 'payout.undone' order by at desc limit 1").startsWith("Undid payout 2"), JSON.stringify(again));
+  check("undo: the newest payout is taken out and what it counted is open again, exactly as before", undoAsk.includes("Undo Payout 2?") && again.title.startsWith("Open Payout 2") && near(again.received, 430) && near(again.stock, 5) && near(again.refunds, -120) && sql("select count(*) from payouts") === "1" && sql("select count(*) from delivery_receipts where invoice_no = 'PAYTEST2' and payout_id is null") === "1" && sql("select count(*) from payout_lines l join payouts p on p.id = l.payout_id where p.number = 2") === "0" && sql("select summary from audit_log where action = 'payout.undone' order by at desc limit 1").startsWith("Undid payout 2"), JSON.stringify(again));
   check("undo: payout 1 is now the newest, and can be undone in turn", (await row1.locator("[data-payout-undo]").count()) === 1);
 
   // On a phone nothing runs off the side.

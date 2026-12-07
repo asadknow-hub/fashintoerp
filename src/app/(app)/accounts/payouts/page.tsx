@@ -1,6 +1,6 @@
 import { desc } from "drizzle-orm";
+import { Wallet } from "lucide-react";
 import { Fresh } from "@/components/fresh";
-import { PageHeader } from "@/components/ui";
 import { db } from "@/db";
 import { payouts } from "@/db/schema";
 import { requireOwner } from "@/lib/auth";
@@ -52,10 +52,17 @@ export default async function PayoutsPage() {
   return (
     <>
       <Fresh at={builtAt()} />
-      <PageHeader
-        title="Payouts"
-        subtitle="Each time money comes in: what was received, less marketing and the stock that was sold, is the profit."
-      />
+      <div className="mb-4 flex items-center gap-3">
+        <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-brand-100 text-brand">
+          <Wallet className="size-6" />
+        </span>
+        <div className="min-w-0 border-l border-stone-300 pl-3">
+          <h1 className="text-2xl leading-tight font-extrabold tracking-tight">Payouts</h1>
+          <p className="text-xs text-stone-600">
+            When money is received, we subtract stock cost and marketing to see the real profit.
+          </p>
+        </div>
+      </div>
       <Payouts open={open} past={past} currency={currency} />
     </>
   );

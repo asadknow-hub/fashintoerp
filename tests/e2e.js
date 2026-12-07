@@ -1608,7 +1608,7 @@ const waMessage = (id, text) => ({
     check("salary: Accounts lists the advance and what was paid on pay day, by who paid", salaryLines.includes("− AED 3,000.00 Salary: Temp Renamed · PAY-1002 (advance deducted) Test Owner") && salaryLines.includes("− AED 500.00 Salary advance: Temp Renamed · ADV-1001 Test Owner") && (await flatText(books2.locator("[data-account-totals]"))).includes("Money out − AED 3,500.00"), salaryLines);
     await books2.goto(BASE + "/accounts/payouts");
     await books2.locator("[data-payout-open]:visible").waitFor();
-    check("salary: Payouts leaves salaries out, and says so", (await flatText(books2.locator("[data-payout-notes]:visible"))).includes("Salaries and other expenses are not part of it.") && !(await flatText(books2.locator("[data-payout-open]:visible"))).includes("Salar"));
+    check("salary: Payouts leaves salaries out", !(await flatText(books2.locator("main:visible"))).includes("Salar"));
     await books2.close();
     check("salary: paying is in the activity log", sqlNow("select string_agg(summary, ' / ' order by at) from audit_log where action like 'salary.%'").includes("Gave Temp Renamed an advance of AED 500.00 (ADV-1001, cash, ") && sqlNow("select summary from audit_log where action = 'salary.paid'").includes("Paid Temp Renamed a salary of AED 3,500.00 (PAY-1002, bank transfer, ") && sqlNow("select summary from audit_log where action = 'salary.paid'").endsWith("AED 500.00 of advances deducted"));
 
@@ -1902,7 +1902,7 @@ const waMessage = (id, text) => ({
   await page.click('[data-sidebar] nav a:text-is("Payouts")');
   await page.waitForURL(BASE + "/accounts/payouts");
   await page.locator("[data-payout-open]:visible").waitFor();
-  check("Payouts: it opens from the menu, with the open payout and the list of closed ones", (await text1(page.locator("[data-payout-open]:visible h2"))).startsWith("Payout 1") && (await page.locator("[data-payouts-past]:visible").count()) === 1 && (await page.locator('[data-sidebar] nav a:text-is("P&L")').count()) === 0);
+  check("Payouts: it opens from the menu, with the open payout and the list of closed ones", (await text1(page.locator("[data-payout-open]:visible h2"))).startsWith("Open Payout 1") && (await page.locator("[data-payouts-past]:visible").count()) === 1 && (await page.locator('[data-sidebar] nav a:text-is("P&L")').count()) === 0);
   await page.goto(BASE + "/accounts/pnl?period=all");
   await page.waitForURL(BASE + "/accounts/payouts");
   check("Payouts: the old P&L address lands there", true);
