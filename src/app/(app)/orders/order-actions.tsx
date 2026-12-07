@@ -40,6 +40,8 @@ function ridersNow() {
 
 // The steps an open order moves through.
 export type Stage = "new" | "portal" | "dispatched" | "delivered";
+// The two ways out: with one of our own riders, or a delivery company.
+export type Way = "rider" | "company";
 
 // An order as the list and the board show it, already written out for the
 // screen (dates and money are text).
@@ -186,6 +188,7 @@ export function StepsModal({
   companies,
   currency,
   preset,
+  way,
   start = "steps",
   limited = false,
   onClose,
@@ -194,6 +197,9 @@ export function StepsModal({
   companies: Company[];
   currency: string;
   preset?: Stage;
+  // With `preset`: the way out to open on (the card was dropped on the
+  // riders' list, or on the delivery company's).
+  way?: Way;
   start?: ActionView;
   // For the Logistics Manager: the steps and Cancel only. No return or
   // exchange, and no way into the full order or the settings.
@@ -209,10 +215,17 @@ export function StepsModal({
   // The first step goes one of two ways: into a delivery company's portal,
   // or to one of our own riders.
   const firstDone = preset ? rank[preset] >= 1 : order.portalAt !== null;
-  const [portal, setPortal] = useState(firstDone && !order.riderId);
-  const [viaRider, setViaRider] = useState(firstDone && !!order.riderId);
+  const byRider = preset && way ? way === "rider" : !!order.riderId;
+  const [portal, setPortal] = useState(firstDone && !byRider);
+  const [viaRider, setViaRider] = useState(firstDone && byRider);
   const [riders, setRiders] = useState<RiderChoice[] | null>(null);
   const [riderId, setRiderId] = useState(order.riderId ?? "");
+  // A tile is pressed anywhere on it: outside its own box, words and fields,
+  // a click still ticks (or unticks) its box.
+  const tile = (event: React.MouseEvent<HTMLElement>) => {
+    if ((event.target as HTMLElement).closest("input, select, textarea, button, a, label")) return;
+    event.currentTarget.querySelector<HTMLInputElement>('input[type="checkbox"]')?.click();
+  };
   useEffect(() => {
     let gone = false;
     ridersNow().then((list) => {
@@ -337,6 +350,8 @@ export function StepsModal({
   const isDelivered = order.stage === "delivered";
 
   const row = "flex items-start gap-3 rounded-lg border border-stone-200 px-3 py-2.5";
+  // (A tile that is pressed anywhere.)
+  const press = " cursor-pointer transition hover:border-brand-300 hover:bg-brand-50/40";
   const box = "mt-0.5 size-4 cursor-pointer accent-[#5b4fd9]";
   const when = (text: string | null) =>
     text && <span className="ml-2 text-xs font-normal text-stone-500">done {text}</span>;
@@ -635,7 +650,7 @@ export function StepsModal({
           {/* The first step goes one of two ways. */}
           <div data-first-step>
             <div className="grid grid-cols-2 gap-2">
-              <div className={row + (portal ? " border-brand-300 bg-brand-50/60" : "")}>
+              <div data-tile onClick={tile} className={row + press + (portal ? " border-brand-300 bg-brand-50/60" : "")}>
                 <input
                   id={`portal-${order.id}`}
                   type="checkbox"
@@ -657,7 +672,7 @@ export function StepsModal({
                   {!order.riderId && when(order.portalAt)}
                 </label>
               </div>
-              <div className={row + (viaRider ? " border-brand-300 bg-brand-50/60" : "")}>
+              <div data-tile onClick={tile} className={row + press + (viaRider ? " border-brand-300 bg-brand-50/60" : "")}>
                 <input
                   id={`rider-${order.id}`}
                   type="checkbox"
@@ -750,7 +765,7 @@ export function StepsModal({
           {order.packing && order.dispatchedAt === null && (
             <div data-packing className="grid grid-cols-2 gap-2">
               <input type="hidden" name="packing" value="1" />
-              <div className={row + (packed ? " border-emerald-300 bg-emerald-50/70" : "")}>
+              <div data-tile onClick={tile} className={row + press + (packed ? " border-emerald-300 bg-emerald-50/70" : "")}>
                 <input
                   id={`packed-${order.id}`}
                   type="checkbox"
@@ -769,7 +784,11 @@ export function StepsModal({
                   )}
                 </label>
               </div>
-              <div className={row + (onHold ? " border-amber-300 bg-amber-50/70" : "")}>
+              <div
+                data-tile
+                onClick={tile}
+                className={row + (dispatched ? "" : press) + (onHold ? " border-amber-300 bg-amber-50/70" : "")}
+              >
                 <input
                   id={`pack-hold-${order.id}`}
                   type="checkbox"
@@ -793,7 +812,7 @@ export function StepsModal({
             </div>
           )}
 
-          <div className={row}>
+          <div data-tile onClick={tile} className={row + press + (dispatched ? " border-brand-300 bg-brand-50/60" : "")}>
             <input
               id={`dispatched-${order.id}`}
               type="checkbox"
@@ -814,7 +833,12 @@ export function StepsModal({
             </label>
           </div>
 
-          <div className={row}>
+          {/* (Once it is ticked it holds fields: only its box and its name untick it.) */}
+          <div
+            data-tile
+            onClick={delivered ? undefined : tile}
+            className={row + (delivered ? " border-brand-300 bg-brand-50/60" : press)}
+          >
             <input
               id={`delivered-${order.id}`}
               type="checkbox"
