@@ -410,6 +410,12 @@ export const orders = pgTable(
     riderMessaged2At: timestamp("rider_messaged2_at", { withTimezone: true }),
     // The customer asked for another day: the day the rider put it on.
     riderScheduledFor: date("rider_scheduled_for", { mode: "string" }),
+    // The cash handover that closed the trip it was delivered on. A rider's
+    // work goes by trips, not by days: a trip runs until they give back the
+    // cash, and the orders they delivered since the handover before belong
+    // to it. Empty: delivered on the trip that is still going (or not
+    // delivered by a rider).
+    riderHandoverId: uuid("rider_handover_id").references((): AnyPgColumn => riderHandovers.id, { onDelete: "set null" }),
     // The place the rider gave it in their own list (they move the orders
     // up and down to the order they will deliver in). Unset: after the
     // ones they placed, the oldest first.
@@ -491,6 +497,10 @@ export const orders = pgTable(
     index("orders_rider_idx")
       .on(t.riderId)
       .where(sql`${t.riderId} IS NOT NULL`),
+    // The orders of a rider's trip (see riderHandoverId).
+    index("orders_rider_handover_idx")
+      .on(t.riderHandoverId)
+      .where(sql`${t.riderHandoverId} IS NOT NULL`),
     // An order goes out one way: with a delivery company, or with a rider.
     check(
       "orders_one_carrier",

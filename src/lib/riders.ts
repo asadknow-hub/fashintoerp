@@ -1,7 +1,7 @@
 import "server-only";
 import { and, asc, eq, or, sql } from "drizzle-orm";
 import { db, type Tx } from "@/db";
-import { users } from "@/db/schema";
+import { orders, users } from "@/db/schema";
 
 // Private delivery riders: accounts of the kind "rider" (see src/lib/roles.ts).
 // An order goes out with a delivery company or with one of them. Given to a
@@ -49,3 +49,23 @@ export async function riderCash(tx: Tx | typeof db, riderId: string): Promise<Ri
   const waiting = Number(row?.waiting ?? 0);
   return { collected, handed, waiting, holds: Math.round((collected - handed - waiting) * 100) / 100 };
 }
+
+// A rider's work goes by trips, not by days: they may deliver half of what
+// they carry at night and the rest the next morning. A trip runs until they
+// give back the cash; what they delivered since the handover before belongs
+// to it (orders.riderHandoverId). What is still in their car stays with
+// them, for the next trip.
+//
+// Called when a handover is written down: the deliveries of the trip that
+// was going are put on it. (A handover that is taken out again lets them
+// go: they are on the going trip once more.)
+export async function endTrip(tx: Tx, riderId: string, handoverId: string) {
+  await tx
+    .update(orders)
+    .set({ riderHandoverId: handoverId })
+    .where(sql`${orders.riderId} = ${riderId} and ${orders.riderCash} is not null and ${orders.riderHandoverId} is null`);
+}
+
+// A delivery of the trip that is going: made by a rider, its cash not
+// handed over yet.
+export const onGoingTrip = sql`(${orders.riderId} is not null and ${orders.riderCash} is not null and ${orders.riderHandoverId} is null)`;

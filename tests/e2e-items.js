@@ -1678,7 +1678,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     const [inHand, worth] = sql("select count(*) || '|' || coalesce(sum(case when payment = 'cod' or exchange_of_id is not null then cod_amount else 0 end), 0) from orders where rider_id = (select id from users where name = 'Bilal Rider') and status in ('confirmed', 'packed', 'shipped')").split("|").map(Number);
     const bilalMoney = await flat(staff.locator('main:visible [data-rider-card="Bilal Rider"] [data-rider-money]'));
     check("riders: the card shows what the orders with the rider are worth, and what is to collect after his fee", inHand > 0 && worth > 0 && bilalMoney === `Orders with the rider (${inHand} ${inHand === 1 ? "order" : "orders"}) ${aed(worth)} His fee (${inHand} × AED 10.00) − ${aed(inHand * 10)} To collect after his fee ${aed(worth - inHand * 10)}`, bilalMoney + " | " + inHand + " | " + worth);
-    check("riders: the office's Riders page shows each rider's orders, the cash they hold and what was not delivered", bilalCard.includes("1 Not delivered") && bilalCard.includes("1 Delivered today") && bilalCard.includes(aed(due)) && (await flat(staff.locator(`main:visible [data-rider-order="${ref(b)}"]`))).includes("Could not deliver Customer not answering") && (await flat(staff.locator(`main:visible [data-rider-order="${ref(c)}"]`))).includes("Imran Rider") && !office.includes("Add rider"), bilalCard);
+    check("riders: the office's Riders page shows each rider's orders, the cash they hold and what was not delivered", bilalCard.includes("1 Not delivered") && bilalCard.includes("1 Delivered this trip") && bilalCard.includes(aed(due)) && (await flat(staff.locator(`main:visible [data-rider-order="${ref(b)}"]`))).includes("Could not deliver Customer not answering") && (await flat(staff.locator(`main:visible [data-rider-order="${ref(c)}"]`))).includes("Imran Rider") && !office.includes("Add rider"), bilalCard);
     await staff.locator('button[aria-label="Alerts"]:visible').click();
     await staff.locator('a:visible:has-text("order a rider could not deliver")').waitFor();
     check("riders: the bell tells the office about an order a rider could not deliver", true);
@@ -1721,6 +1721,15 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     const toStaff = rows.filter({ hasText: aed(60) });
     const toBoss = rows.filter({ hasText: aed(5) });
     check("riders: a handover is confirmed by the one the cash went to", (await toStaff.locator("[data-handover-confirm]").count()) === 1 && (await toBoss.locator("button").count()) === 0);
+    // Giving back cash ends the rider's trip: its deliveries are listed with the handover, with his commission.
+    const tripOf60 = await flat(toStaff.locator("[data-handover-trip]"));
+    await toStaff.locator("[data-handover-trip] summary").click();
+    const tripOrders = (await toStaff.locator("[data-trip-order]").evaluateAll((all) => all.map((one) => one.dataset.tripOrder))).sort().join(",");
+    const tripTotals = await flat(toStaff.locator("[data-trip-totals]"));
+    const cardAfter = await flat(staff.locator('main:visible [data-rider-card="Bilal Rider"]'));
+    check("riders: a cash handover ends the trip and lists the deliveries the cash is from, with the rider's commission; the next handover has none",
+      tripOf60.startsWith(`2 deliveries · his commission ${aed(20)}`) && tripOrders === [ref(a), ref(b)].sort().join(",") && tripTotals === `${aed(held)} Cash collected ${aed(20)} His commission ${aed(held - 20)} After his commission` && (await flat(toBoss.locator("[data-handover-trip]"))) === "No new deliveries: cash from before." && cardAfter.includes("0 Delivered this trip") && cardAfter.includes("This trip: nothing delivered yet.") && sql(`select count(*) from orders where rider_id = '${bilal}' and rider_cash is not null and rider_handover_id is null`) === "0",
+      tripOf60 + " | " + tripOrders + " | " + tripTotals + " | " + cardAfter);
     await staff.locator('button[aria-label="Alerts"]:visible').click();
     const mineOnly = await flat(staff.locator('a:visible:has-text("to confirm")'));
     await staff.keyboard.press("Escape");
@@ -1733,6 +1742,8 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await rider.reload();
     await rider.locator("[data-rider-handovers]").waitFor();
     check("riders: the rider sees that it was received", (await flat(rider.locator("[data-rider-handovers]"))).includes("Received") && (await rider.locator('button[aria-label^="Remove the handover"]').count()) === 0);
+    const riderDone = await flat(rider.locator('[data-rider-list="delivered"]'));
+    check("riders: on the rider's phone the delivered list is of the trip, and starts again once the cash is given back", riderDone.includes("Delivered this trip 0") && riderDone.includes("Nothing delivered yet on this trip.") && (await flat(rider.locator("[data-rider-cash]"))).includes("Collected this trip AED 0.00"), riderDone);
 
     // The office takes the rest and writes it down itself.
     await boss.goto(BASE + "/riders");
@@ -1753,6 +1764,17 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await boss.locator('main:visible [data-handover="Bilal Rider"]').filter({ hasText: aed(60) }).locator("[data-handover-reject]").click();
     await boss.locator("[data-ask-yes]").click();
     await boss.locator(`main:visible [data-rider-card="Bilal Rider"] [data-rider-holds]:has-text("${aed(60)}")`).waitFor();
+    await boss.locator('main:visible [data-trip="Bilal Rider"]').waitFor();
+    const goingTrip = await flat(boss.locator('main:visible [data-trip="Bilal Rider"]'));
+    const goingCard = await flat(boss.locator('main:visible [data-rider-card="Bilal Rider"]'));
+    check("riders: when a handover is taken out, its deliveries are on the going trip again, listed whatever day they were made",
+      goingTrip.startsWith("Bilal Rider 2 delivered") && goingTrip.includes(ref(a)) && goingTrip.includes(ref(b)) && goingTrip.endsWith(`${aed(held)} Cash collected ${aed(20)} His commission ${aed(held - 20)} After his commission`) && goingCard.includes("2 Delivered this trip") && goingCard.includes(`This trip: 2 delivered, ${aed(held)} collected, his commission ${aed(20)}.`),
+      goingTrip + " | " + goingCard);
+    // (a delivery of two days ago is on the trip all the same)
+    sql(`update orders set delivered_at = now() - interval '2 days' where id = '${a}'`);
+    await boss.reload();
+    await boss.locator('main:visible [data-trip="Bilal Rider"]').waitFor();
+    check("riders: a delivery of two days ago still counts on the trip that is going", (await flat(boss.locator('main:visible [data-rider-card="Bilal Rider"]'))).includes("2 Delivered this trip") && (await boss.locator(`main:visible [data-trip="Bilal Rider"] [data-trip-order="${ref(a)}"]`).count()) === 1);
     check("riders: a confirmed handover written by mistake is taken out by an Owner or the System Admin; the cash is with the rider again", handovers() === `${(held - 60).toFixed(2)}:${bossName}:true` && Number(sql(`select count(distinct action) from audit_log where action in ('rider.handover', 'rider.handover_confirmed', 'rider.cash_received', 'rider.handover_removed')`)) === 4, handovers());
 
     // A rider with history is kept.

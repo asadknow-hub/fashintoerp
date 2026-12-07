@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
-import { Banknote, Bike, ListChecks } from "lucide-react";
+import { Banknote, Bike, ListChecks, PackageCheck } from "lucide-react";
 import { Fresh } from "@/components/fresh";
 import { Live } from "@/components/live";
 import { IntentLink as Link } from "@/components/intent-link";
@@ -25,7 +25,11 @@ const dayWords = (day: string) =>
 
 // Riders: your own delivery riders at a glance. For each one, the orders
 // they have, and the cash they hold; below, the orders that are with riders
-// now, and the cash they handed over (to confirm, or confirmed).
+// now, what they delivered on the trip that is going, and the cash they
+// handed over (to confirm, or confirmed) with the deliveries it was for.
+//
+// A rider's work is counted by trips, not by days (see endTrip in
+// src/lib/riders.ts): a trip runs until they give back the cash.
 //
 // Everyone of the office sees it. A handover is confirmed by the person the
 // cash was given to, or by an Owner or the System Admin.
@@ -34,7 +38,7 @@ export default async function RidersPage() {
   heldPage();
   const [user, { currency, timezone }] = await Promise.all([requireDesk(), getPrefs()]);
   const manager = manages(user.role);
-  const [stamp, riders, withRiders, handovers] = await Promise.all([
+  const [stamp, riders, withRiders, handovers, delivered] = await Promise.all([
     ridersPulse(),
     db.execute<{
       id: string;
@@ -43,7 +47,6 @@ export default async function RidersPage() {
       to_pick: number;
       out: number;
       failed: number;
-      today: number;
       fee: string | null;
       worth: string;
       collected: string;
@@ -54,8 +57,6 @@ export default async function RidersPage() {
         (select count(*) from orders o where o.rider_id = u.id and o.status in ('confirmed', 'packed'))::int as to_pick,
         (select count(*) from orders o where o.rider_id = u.id and o.status = 'shipped' and o.rider_failed_at is null)::int as out,
         (select count(*) from orders o where o.rider_id = u.id and o.status = 'shipped' and o.rider_failed_at is not null)::int as failed,
-        (select count(*) from orders o where o.rider_id = u.id and o.status = 'delivered'
-          and (o.delivered_at at time zone ${timezone})::date = (now() at time zone ${timezone})::date)::int as today,
         u.rider_fee as fee,
         coalesce((select sum(case when o.payment = 'cod' or o.exchange_of_id is not null then o.cod_amount else 0 end)
           from orders o where o.rider_id = u.id and o.status in ('confirmed', 'packed', 'shipped')), 0) as worth,
@@ -95,7 +96,89 @@ export default async function RidersPage() {
       .from(riderHandovers)
       .orderBy(sql`(${riderHandovers.confirmedAt} is not null)`, desc(riderHandovers.createdAt))
       .limit(100),
+    // What riders delivered: on the trip that is going (no handover yet),
+    // and on the trips the handovers shown below ended.
+    db
+      .select({
+        id: orders.id,
+        number: orders.number,
+        ref: orders.trackingNumber,
+        riderId: orders.riderId,
+        handoverId: orders.riderHandoverId,
+        deliveredAt: orders.deliveredAt,
+        cash: orders.riderCash,
+        fee: orders.deliveryCharge,
+        city: orders.city,
+        area: orders.area,
+        customer: customers.name,
+      })
+      .from(orders)
+      .innerJoin(customers, eq(customers.id, orders.customerId))
+      .where(
+        sql`${orders.riderId} is not null and ${orders.riderCash} is not null and (
+          ${orders.riderHandoverId} is null
+          or ${orders.riderHandoverId} in (
+            select h.id from rider_handovers h order by (h.confirmed_at is not null), h.created_at desc limit 100
+          ))`,
+      )
+      .orderBy(asc(orders.deliveredAt), asc(orders.number))
+      .limit(4000),
   ]);
+
+  // The deliveries of each trip: the going one of each rider, and the one
+  // each handover ended.
+  type Delivery = (typeof delivered)[number];
+  const going = new Map<string, Delivery[]>();
+  const ended = new Map<string, Delivery[]>();
+  for (const row of delivered) {
+    const [trips, key] = row.handoverId ? [ended, row.handoverId] : [going, row.riderId ?? ""];
+    trips.set(key, [...(trips.get(key) ?? []), row]);
+  }
+  const sums = (rows: Delivery[]) => {
+    const cash = rows.reduce((sum, row) => sum + Number(row.cash ?? 0), 0);
+    const fees = rows.reduce((sum, row) => sum + Number(row.fee ?? 0), 0);
+    return { cash, fees, after: Math.round((cash - fees) * 100) / 100 };
+  };
+  // One delivery, as a line of a trip's list.
+  const line = (row: Delivery) => (
+    <li key={row.id} data-trip-order={orderName(row.ref, row.number)} className="flex flex-wrap items-baseline gap-x-2 py-1 text-sm">
+      <Link href={`/orders/${row.id}`} className="font-bold text-brand hover:underline">
+        {orderName(row.ref, row.number)}
+      </Link>
+      <span className="min-w-0 flex-1 text-stone-700">
+        {row.customer}
+        <span className="text-xs text-stone-500">
+          {" · "}
+          {[row.area, row.city].filter(Boolean).join(", ") || "—"}
+          {row.deliveredAt ? ` · delivered ${formatDateTime(row.deliveredAt, timezone)}` : ""}
+        </span>
+      </span>
+      <span className="font-semibold whitespace-nowrap tabular-nums">{formatMoney(row.cash ?? 0, currency)}</span>
+      <span className="w-full text-right text-xs text-stone-500 tabular-nums sm:w-auto">
+        his commission {formatMoney(row.fee ?? 0, currency)}
+      </span>
+    </li>
+  );
+  // What a trip comes to: the cash, the rider's commission, what is left.
+  const totals = (rows: Delivery[]) => {
+    const { cash, fees, after } = sums(rows);
+    return (
+      <dl className="mt-1 grid grid-cols-3 gap-1.5 text-center text-xs" data-trip-totals>
+        {(
+          [
+            ["Cash collected", cash, "bg-stone-100 text-stone-800"],
+            ["His commission", fees, "bg-amber-50 text-amber-900"],
+            ["After his commission", after, "bg-emerald-50 text-emerald-900"],
+          ] as const
+        ).map(([label, value, tone]) => (
+          <div key={label} className={"rounded-lg px-1.5 py-1.5 " + tone}>
+            <dd className="text-sm leading-tight font-extrabold tabular-nums">{formatMoney(value, currency)}</dd>
+            <dt className="leading-tight">{label}</dt>
+          </div>
+        ))}
+      </dl>
+    );
+  };
 
   const held = (row: (typeof riders)[number]) =>
     Math.round((Number(row.collected) - Number(row.handed) - Number(row.waiting)) * 100) / 100;
@@ -132,6 +215,9 @@ export default async function RidersPage() {
               const fee = Number(row.fee ?? 0);
               const fees = Math.round(fee * inHand * 100) / 100;
               const afterFee = Math.round((worth - fees) * 100) / 100;
+              // What they delivered since they last gave back cash.
+              const trip = going.get(row.id) ?? [];
+              const tripSums = sums(trip);
               return (
                 <section key={row.id} className="card p-4" data-rider-card={row.name}>
                   <header className="flex items-center gap-2.5">
@@ -164,7 +250,7 @@ export default async function RidersPage() {
                         ["To pick up", row.to_pick, "bg-amber-50 text-amber-900"],
                         ["Out", row.out, "bg-sky-50 text-sky-900"],
                         ["Not delivered", row.failed, row.failed ? "bg-rose-100 text-rose-800" : "bg-stone-50 text-stone-600"],
-                        ["Delivered today", row.today, "bg-emerald-50 text-emerald-900"],
+                        ["Delivered this trip", trip.length, "bg-emerald-50 text-emerald-900"],
                       ] as const
                     ).map(([label, count, tone]) => (
                       <div key={label} className={"rounded-lg px-1 py-1.5 " + tone}>
@@ -215,7 +301,17 @@ export default async function RidersPage() {
                       {formatMoney(holds, currency)}
                     </span>
                   </div>
-                  <p className="mt-1.5 text-[11px] text-stone-500">
+                  <p className="mt-1.5 text-xs text-stone-700" data-rider-trip>
+                    {trip.length === 0 ? (
+                      "This trip: nothing delivered yet."
+                    ) : (
+                      <>
+                        This trip: <b>{trip.length} delivered</b>, {formatMoney(tripSums.cash, currency)} collected, his
+                        commission <b>{formatMoney(tripSums.fees, currency)}</b>.
+                      </>
+                    )}
+                  </p>
+                  <p className="mt-1 text-[11px] text-stone-500">
                     Collected {formatMoney(row.collected, currency)} in all · handed over{" "}
                     {formatMoney(row.handed, currency)}
                     {Number(row.waiting) > 0 && (
@@ -314,10 +410,39 @@ export default async function RidersPage() {
         </Block>
       )}
 
+      {going.size > 0 && (
+        <Block
+          title="Delivered on the trip that is going"
+          subtitle="What each rider delivered since they last gave back cash, whatever the day. The trip ends when they hand over the cash; what is still with them goes on the next one."
+          icon={<PackageCheck />}
+          className="mb-4"
+        >
+          <div className="space-y-4" data-trips>
+            {riders
+              .filter((rider) => going.has(rider.id))
+              .map((rider) => {
+                const trip = going.get(rider.id) ?? [];
+                return (
+                  <section key={rider.id} data-trip={rider.name}>
+                    <h3 className="flex items-center gap-2 text-sm font-bold">
+                      <Bike className="size-4 text-brand" /> {rider.name}
+                      <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-bold text-emerald-900 tabular-nums">
+                        {trip.length} delivered
+                      </span>
+                    </h3>
+                    <ul className="mt-1 divide-y divide-stone-100">{trip.map(line)}</ul>
+                    {totals(trip)}
+                  </section>
+                );
+              })}
+          </div>
+        </Block>
+      )}
+
       {riders.length > 0 && (
         <Block
           title="Cash handed over"
-          subtitle="What riders gave to the office. A rider's handover counts once the person who took the cash confirms it."
+          subtitle="What riders gave to the office, and the deliveries of the trip each handover ended. A rider's handover counts once the person who took the cash confirms it."
           icon={<Banknote />}
           flush
         >
@@ -332,6 +457,7 @@ export default async function RidersPage() {
                     <th className="th">Rider</th>
                     <th className="th text-right">Amount</th>
                     <th className="th">Given to</th>
+                    <th className="th">Deliveries of the trip</th>
                     <th className="th">Status</th>
                     <th className="th" />
                   </tr>
@@ -340,6 +466,7 @@ export default async function RidersPage() {
                   {handovers.map((one) => {
                     const mine = manager || one.toUserId === user.id;
                     const confirmed = one.confirmedAt !== null;
+                    const trip = ended.get(one.id) ?? [];
                     return (
                       <tr key={one.id} data-handover={one.riderName} data-confirmed={confirmed}>
                         <td data-label="Day" className="td whitespace-nowrap">{dayWords(one.day)}</td>
@@ -350,6 +477,20 @@ export default async function RidersPage() {
                         <td data-label="Given to" className="td">
                           {one.toName}
                           {one.note && <span className="block text-xs text-stone-500">{one.note}</span>}
+                        </td>
+                        <td data-label="Deliveries" className="td min-w-64 xl:min-w-[30rem]" data-handover-trip={trip.length}>
+                          {trip.length === 0 ? (
+                            <span className="text-xs text-stone-500">No new deliveries: cash from before.</span>
+                          ) : (
+                            <details>
+                              <summary className="cursor-pointer text-sm font-semibold text-brand">
+                                {trip.length} {trip.length === 1 ? "delivery" : "deliveries"} · his commission{" "}
+                                {formatMoney(sums(trip).fees, currency)}
+                              </summary>
+                              <ul className="mt-1 divide-y divide-stone-100">{trip.map(line)}</ul>
+                              {totals(trip)}
+                            </details>
+                          )}
                         </td>
                         <td data-label="Status" className="td">
                           {confirmed ? (

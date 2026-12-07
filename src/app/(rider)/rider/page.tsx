@@ -9,7 +9,7 @@ import { requireRider } from "@/lib/auth";
 import { formatDateTime, formatMoney, orderName, variantLabel } from "@/lib/format";
 import { builtAt, heldPage } from "@/lib/page-life";
 import { riderPulse } from "@/lib/pulse";
-import { riderCash } from "@/lib/riders";
+import { onGoingTrip, riderCash } from "@/lib/riders";
 import { roleLabel } from "@/lib/roles";
 import { getPrefs, getSettings } from "@/lib/settings";
 import { areaSpot } from "@/lib/uae-areas";
@@ -18,7 +18,7 @@ import { type Handover, RiderHome, type RiderOrderCard } from "./rider-screen";
 export const metadata = { title: "My deliveries" };
 
 // The rider's own screen, and the only one they have: the orders given to
-// them (to pick up, out for delivery, to bring back, delivered today) and
+// them (to pick up, out for delivery, to bring back, delivered on this trip) and
 // the cash they hold. Nothing of any other order, of prices or of the
 // business can be reached from here.
 export default async function RiderPage() {
@@ -55,6 +55,7 @@ export default async function RiderPage() {
         messagedAt: orders.riderMessagedAt,
         messaged2At: orders.riderMessaged2At,
         scheduledFor: orders.riderScheduledFor,
+        handoverId: orders.riderHandoverId,
         customer: customers.name,
         phone: customers.phone,
       })
@@ -66,9 +67,15 @@ export default async function RiderPage() {
           eq(orders.riderId, rider.id),
           or(
             inArray(orders.status, ["confirmed", "packed", "shipped"]),
+            // Delivered on the trip that is going: since they last gave back
+            // cash, whatever the day. (One the office marked delivered has no
+            // cash of theirs to it: it shows for the day.)
             and(
               eq(orders.status, "delivered"),
-              sql`(${orders.deliveredAt} at time zone ${timezone})::date = ${today}`,
+              or(
+                and(onGoingTrip, sql`${orders.deliveredAt} > now() - interval '30 days'`),
+                sql`${orders.riderCash} is null and (${orders.deliveredAt} at time zone ${timezone})::date = ${today}`,
+              ),
             ),
             // Cancelled after it was picked up: the parcel is to come back.
             and(
@@ -214,10 +221,12 @@ export default async function RiderPage() {
     { key: "waiting", title: "To pick up", empty: "Nothing waiting to be picked up.", tone: "bg-amber-500" },
     { key: "later", title: "Scheduled for another day", empty: "", tone: "bg-violet-500" },
     { key: "back", title: "Bring back to the office", empty: "", tone: "bg-rose-600" },
-    { key: "delivered", title: "Delivered today", empty: "Nothing delivered yet today.", tone: "bg-emerald-600" },
+    { key: "delivered", title: "Delivered this trip", empty: "Nothing delivered yet on this trip.", tone: "bg-emerald-600" },
   ] as const;
+  // What they collected on the trip that is going: since they last gave
+  // back cash.
   const collectedToday = rows
-    .filter((row) => row.status === "delivered")
+    .filter((row) => row.status === "delivered" && row.handoverId === null)
     .reduce((sum, row) => sum + Number(row.riderCash ?? 0), 0);
   const given: Handover[] = handovers.map((one) => ({
     id: one.id,

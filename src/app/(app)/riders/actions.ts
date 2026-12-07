@@ -9,7 +9,7 @@ import { requireDesk } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
 import { formatMoney, isUuid, plainNumber, text } from "@/lib/format";
 import { lockedByPayout } from "@/lib/payouts";
-import { riderCash } from "@/lib/riders";
+import { endTrip, riderCash } from "@/lib/riders";
 import { manages } from "@/lib/roles";
 import { getPrefs } from "@/lib/settings";
 
@@ -122,18 +122,24 @@ export async function receiveCash(
             : `${rider.name} holds no cash. (Cash they wrote as handed over is confirmed in the list below.)`,
       } as const;
     }
-    await tx.insert(riderHandovers).values({
-      riderId: rider.id,
-      riderName: rider.name,
-      amount: sum.toFixed(2),
-      toUserId: user.id,
-      toName: user.name,
-      day: todayIn(timezone),
-      note,
-      createdByName: user.name,
-      confirmedAt: sql`now()`,
-      confirmedByName: user.name,
-    });
+    const [made] = await tx
+      .insert(riderHandovers)
+      .values({
+        riderId: rider.id,
+        riderName: rider.name,
+        amount: sum.toFixed(2),
+        toUserId: user.id,
+        toName: user.name,
+        day: todayIn(timezone),
+        note,
+        createdByName: user.name,
+        confirmedAt: sql`now()`,
+        confirmedByName: user.name,
+      })
+      .returning({ id: riderHandovers.id });
+    // Giving back the cash ends the rider's trip: what was delivered on it
+    // goes with this handover.
+    await endTrip(tx, rider.id, made.id);
     return { name: rider.name } as const;
   });
   if ("error" in answer) return { error: answer.error };

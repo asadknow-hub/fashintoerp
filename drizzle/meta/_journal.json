@@ -344,6 +344,13 @@
       "when": 1796635664285,
       "tag": "0048_rider_sort",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1796637531205,
+      "tag": "0049_rider_trips",
+      "breakpoints": true
     }
   ]
 }

@@ -511,7 +511,7 @@ export function RiderHome({
   lists: readonly List[];
   days: Day[];
   currency: string;
-  // The cash with the rider, and what they collected today.
+  // The cash with the rider, and what they collected on the trip that is going.
   holds: number;
   today: number;
   waitingText: string | null;
@@ -682,7 +682,7 @@ function CashBox({
           </p>
         </div>
         <div className="shrink-0 pb-1 text-right text-xs text-emerald-100/80">
-          Collected today
+          Collected this trip
           <b className="block text-sm text-white tabular-nums" data-rider-today>
             {todayText}
           </b>

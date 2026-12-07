@@ -8,7 +8,7 @@ import { audit } from "@/lib/audit";
 import { requireRider } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
 import { formatMoney, isUuid, orderName, plainNumber } from "@/lib/format";
-import { riderCash } from "@/lib/riders";
+import { endTrip, riderCash } from "@/lib/riders";
 import { roleLabel } from "@/lib/roles";
 import { realDay } from "@/lib/salary";
 import { getPrefs } from "@/lib/settings";
@@ -235,16 +235,22 @@ export async function riderHandsOver(_state: ActionState, form: FormData): Promi
         );
       }
       toName = `${to.name} (${roleLabel[to.role]})`;
-      await tx.insert(riderHandovers).values({
-        riderId: rider.id,
-        riderName: rider.name,
-        amount: sum,
-        toUserId: to.id,
-        toName: to.name,
-        day,
-        note,
-        createdByName: rider.name,
-      });
+      const [made] = await tx
+        .insert(riderHandovers)
+        .values({
+          riderId: rider.id,
+          riderName: rider.name,
+          amount: sum,
+          toUserId: to.id,
+          toName: to.name,
+          day,
+          note,
+          createdByName: rider.name,
+        })
+        .returning({ id: riderHandovers.id });
+      // Giving back the cash ends the trip: what was delivered on it goes
+      // with this handover.
+      await endTrip(tx, rider.id, made.id);
     });
   } catch (err) {
     if (err instanceof Refused) {
