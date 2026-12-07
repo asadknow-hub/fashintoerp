@@ -2252,6 +2252,33 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await stranger.goto(`${BASE}/awb?ids=${x}`);
     check("create awb: a rider and someone not signed in get no labels", riderSees === 0 && stranger.url().startsWith(BASE + "/login") && (await stranger.locator("[data-awb-sheet]").count()) === 0, stranger.url());
     await street.close();
+
+    // The orders say whether our own AWB is printed: in the list, on the board and on the order's page.
+    const w = await newOrder(staff, "Awb Later Customer", "+971501110024", [["White", "M", 1]], null);
+    sql(`update orders set status = 'confirmed', portal_at = now(), rider_id = '${bilal}', rider_name = 'Bilal Rider' where id = '${w}'`);
+    const numberOf = (id) => sql(`select number from orders where id = '${id}'`);
+    await staff.goto(BASE + "/orders");
+    await staff.locator("main:visible [data-orders]").waitFor();
+    const inList = (id) => staff.locator(`main:visible [data-order="${numberOf(id)}"] [data-own-awb]`);
+    const printedChip = inList(x);
+    await printedChip.waitFor();
+    check("own awb: the orders list says 'AWB printed' (when, and by whom) or 'AWB not printed' for an order with our rider, and nothing for one that is not ours to print",
+      (await flat(printedChip)) === "AWB printed" && (await printedChip.getAttribute("data-own-awb")) === "printed" && /^Our AWB was printed .+ by Kamran Logistics$/.test(await printedChip.getAttribute("title")) && (await flat(inList(w))) === "AWB not printed" && (await inList(w).getAttribute("data-own-awb")) === "missing" && (await flat(inList(y))) === "AWB printed" && (await inList(z).count()) === 0,
+      (await printedChip.getAttribute("title")) + " | " + (await inList(w).count()) + " | " + (await inList(z).count()));
+    await staff.goto(BASE + "/orders?view=board");
+    await staff.locator(`main:visible [data-card="${numberOf(w)}"]`).waitFor();
+    const onBoard = (id) => staff.locator(`main:visible [data-card="${numberOf(id)}"] [data-own-awb]`);
+    check("own awb: the board's cards say it too", (await flat(onBoard(x))) === "AWB printed" && (await flat(onBoard(w))) === "AWB not printed");
+    await staff.goto(BASE + "/orders/" + x);
+    await main(staff).locator("[data-order-own-awb]").waitFor();
+    const pageOfX = await flat(main(staff).locator("[data-order-own-awb]"));
+    await staff.goto(BASE + "/orders/" + w);
+    await main(staff).locator("[data-order-own-awb]").waitFor();
+    const pageOfW = await flat(main(staff).locator("[data-order-own-awb]"));
+    await staff.goto(BASE + "/orders/" + z);
+    await main(staff).locator("h1").first().waitFor();
+    check("own awb: the order's page has the line 'Our AWB': printed when and by whom, or not printed yet", /^Our AWB Printed .+ by Kamran Logistics$/.test(pageOfX) && pageOfW === "Our AWB Not printed yet" && (await main(staff).locator("[data-order-own-awb]").count()) === 0, pageOfX + " | " + pageOfW);
+    sql(`update orders set status = 'cancelled', cancelled_at = now(), rider_id = null, rider_name = null where id = '${w}'`);
   }
 
   /* ---------- The rider's map: a street map with a numbered pin for each place, in the order to go ---------- */

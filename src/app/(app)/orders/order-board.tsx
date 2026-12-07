@@ -274,6 +274,18 @@ export function OrderBoard({
                               Exported, to confirm
                             </span>
                           )}
+                          {card.ownAwb && (
+                            <span
+                              data-own-awb={card.ownAwb.printed ? "printed" : "missing"}
+                              title={card.ownAwb.words}
+                              className={
+                                "mt-0.5 mr-1 inline-block rounded px-1.5 py-0.5 text-[11px] font-semibold " +
+                                (card.ownAwb.printed ? "bg-emerald-100 text-emerald-800" : "bg-stone-200 text-stone-700")
+                              }
+                            >
+                              {card.ownAwb.printed ? "AWB printed" : "AWB not printed"}
+                            </span>
+                          )}
                           {card.rider && (
                             <span
                               data-rider={card.rider}

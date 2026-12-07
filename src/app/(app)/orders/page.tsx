@@ -290,6 +290,9 @@ export default async function OrdersPage({
         refundSentAt: orders.refundSentAt,
         deliveredOn: orders.deliveredAt,
         awbExportedAt: orders.awbExportedAt,
+        // Our own airway bill ("Create AWB"): when its label was last made.
+        ownAwbAt: orders.ownAwbAt,
+        ownAwbByName: orders.ownAwbByName,
         ref: orders.trackingNumber,
         instruction: orders.instruction,
         // The latest note on the order.
@@ -508,6 +511,15 @@ export default async function OrdersPage({
       row.refundBase ??
         (row.payment === "cod" || row.exchangeOfId ? row.codAmount : row.total),
     );
+  // Our own airway bill (the label our riders' parcels carry, not the
+  // delivery company's): printed, or still to print for an order that is
+  // with one of our riders and not delivered yet. Nothing for the rest.
+  const ownAwb = (row: (typeof rows)[number]): OrderCard["ownAwb"] =>
+    row.ownAwbAt
+      ? { printed: true, words: `Our AWB was printed ${formatDateTime(row.ownAwbAt, timezone)}${row.ownAwbByName ? ` by ${row.ownAwbByName}` : ""}` }
+      : row.riderId && ["new", "confirmed", "packed", "shipped"].includes(row.status)
+        ? { printed: false, words: "Our AWB is not printed yet for this order. Print it with Create AWB on the Order Board." }
+        : null;
   const card = (row: (typeof rows)[number]): OrderCard => ({
     id: row.id,
     number: row.number,
@@ -538,6 +550,7 @@ export default async function OrdersPage({
     deliveryCharge: row.deliveryCharge === null ? null : Number(row.deliveryCharge),
     // In the file for the delivery company's system, and not confirmed yet.
     exported: row.status === "new" && row.awbExportedAt !== null,
+    ownAwb: ownAwb(row),
     // The board's pop-up shows the rest of the order too.
     ...(board && {
       facts: {
@@ -955,6 +968,18 @@ export default async function OrdersPage({
                         <OrderBadge status={row.status} exchanged={row.exchangedWith !== null} />
                         {row.exchangeOf && <ExchangeInfo of={row.exchangeOf} />}
                       </span>
+                      {ownAwb(row) && (
+                        <span
+                          data-own-awb={ownAwb(row)?.printed ? "printed" : "missing"}
+                          title={ownAwb(row)?.words}
+                          className={
+                            "mt-1 mr-1 inline-block rounded px-1.5 py-0.5 text-[11px] font-semibold whitespace-nowrap " +
+                            (ownAwb(row)?.printed ? "bg-emerald-100 text-emerald-800" : "bg-stone-200 text-stone-700")
+                          }
+                        >
+                          {ownAwb(row)?.printed ? "AWB printed" : "AWB not printed"}
+                        </span>
+                      )}
                       {waiting.has(row.id) && (
                         <span
                           data-waiting-stock

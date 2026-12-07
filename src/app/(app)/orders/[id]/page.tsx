@@ -944,6 +944,21 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                   <dd>{company.name}</dd>
                 </div>
               )}
+              {(order.ownAwbAt || (order.riderId && ["new", "confirmed", "packed", "shipped"].includes(order.status))) && (
+                <div className={detail} data-order-own-awb={order.ownAwbAt ? "printed" : "missing"}>
+                  <dt className="text-stone-500">Our AWB</dt>
+                  <dd>
+                    {order.ownAwbAt ? (
+                      <>
+                        <span className="font-semibold text-emerald-700">Printed</span> {when(order.ownAwbAt)}
+                        {order.ownAwbByName ? ` by ${order.ownAwbByName}` : ""}
+                      </>
+                    ) : (
+                      <span className="text-stone-600">Not printed yet</span>
+                    )}
+                  </dd>
+                </div>
+              )}
               {!company && order.riderName && (
                 <div className={detail} data-order-rider>
                   <dt className="text-stone-500">Delivery by</dt>

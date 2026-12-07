@@ -87,6 +87,9 @@ export type OrderCard = {
   // It was put into the Excel file for the delivery company's system, and
   // waits to be confirmed as created there.
   exported?: boolean;
+  // Our own airway bill: printed, or still to print (an order with one of
+  // our riders). Nothing when it is not one of ours to print.
+  ownAwb?: { printed: boolean; words: string } | null;
   // The rest of what was typed on the order, shown in the pop-up beside
   // the steps with a copy button each (the board sends it; the list has
   // all of this in its own columns).
