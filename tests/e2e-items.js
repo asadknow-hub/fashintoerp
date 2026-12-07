@@ -2348,6 +2348,90 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await road.close();
   }
 
+  /* ---------- The rider's strip of orders: tap to go to one, hold and move to change the order ---------- */
+  {
+    const bilal = sql("select id from users where email = 'bilal.rider@example.com'");
+    sql(`update orders set rider_sort = null where rider_id = '${bilal}'`);
+    const road = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    const rider = await road.newPage();
+    rider.on("pageerror", (err) => errors.push(String(err)));
+    rider.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+    await rider.goto(BASE + "/login");
+    await rider.fill("[name=email]", "bilal.rider@example.com");
+    await rider.fill("[name=password]", "rider-pass-123");
+    await rider.click("button[type=submit]");
+    await rider.waitForURL(BASE + "/rider");
+    const rail = rider.locator("[data-rider-rail]");
+    await rail.waitFor();
+    const pills = () => rail.locator("[data-rail-pill]").evaluateAll((all) => all.map((pill) => pill.dataset.railGroup + ":" + pill.dataset.railName));
+    const cards = () => rider.locator("[data-rider-order]").evaluateAll((all) => all.filter((card) => card.dataset.state !== "delivered").map((card) => card.dataset.state + ":" + card.dataset.riderOrder));
+    const before = await pills();
+    const out = before.filter((pill) => pill.startsWith("out:"));
+    const railBox = await rail.boundingBox();
+    const firstCard = await rider.locator("[data-rider-order]").first().boundingBox();
+    check("rider strip: every order still to do is a button down the left side, in the order of the cards, and the cards have room beside it",
+      before.length >= 5 && out.length >= 4 && before.join("|") === (await cards()).join("|") && railBox.x === 0 && railBox.width <= 60 && Math.round(railBox.height) === 844 && firstCard.x >= railBox.width && (await rider.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)),
+      before.join(" ") + " | " + (await cards()).join(" ") + " | " + JSON.stringify([railBox, firstCard.x]));
+
+    // A tap goes to that order; the strip stays where it is.
+    const third = out[2].split(":")[1];
+    await rail.locator(`[data-rail-name="${third}"]`).tap();
+    await rider.waitForFunction((name) => { const top = document.querySelector(`[data-rider-order="${name}"]`).getBoundingClientRect().top; return top >= 0 && top < 40; }, third, { timeout: 5000 }).catch(() => {});
+    const cardTop = await rider.locator(`[data-rider-order="${third}"]`).evaluate((card) => Math.round(card.getBoundingClientRect().top));
+    await rail.locator(`[data-rail-name="${third}"][aria-current="true"]`).waitFor({ timeout: 5000 }).catch(() => {});
+    check("rider strip: a tap on a button brings that order's card to the top and marks the button; the strip stays put while the page moves",
+      cardTop >= 0 && cardTop < 40 && (await rider.evaluate(() => window.scrollY)) > 100 && (await rail.locator('[aria-current="true"]').getAttribute("data-rail-name")) === third && (await rail.boundingBox()).y === 0,
+      "card top " + cardTop);
+
+    // With a finger: a quick swipe moves nothing; held for a moment, the button is picked up and moved.
+    const cdp = await road.newCDPSession(rider);
+    const finger = async (name, by, hold) => {
+      const box = await rail.locator(`[data-rail-name="${name}"]`).boundingBox();
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      if (hold) await rider.waitForTimeout(450);
+      for (let step = 1; step <= 10; step++) {
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y + (by * step) / 10 }] });
+        await rider.waitForTimeout(20);
+      }
+      const held = await rail.locator("[data-held]").count();
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      return held;
+    };
+    const first = out[0].split(":")[1];
+    const step = await rail.locator("[data-rail-pill]").evaluateAll((all) => all[1].getBoundingClientRect().top - all[0].getBoundingClientRect().top);
+    const swiped = await finger(first, step * 2, false);
+    await rider.waitForTimeout(400);
+    const afterSwipe = await pills();
+    check("rider strip: a quick swipe over the strip moves no order", swiped === 0 && afterSwipe.join("|") === before.join("|"), afterSwipe.join(" "));
+
+    const held = await finger(first, step * 2, true);
+    const want = [out[1], out[2], out[0], ...out.slice(3), ...before.filter((pill) => !pill.startsWith("out:"))];
+    await rider.waitForFunction((list) => [...document.querySelectorAll("[data-rail-pill]")].map((pill) => pill.dataset.railGroup + ":" + pill.dataset.railName).join("|") === list, want.join("|"), { timeout: 5000 }).catch(() => {});
+    const moved = await pills();
+    await rider.waitForFunction(() => document.querySelectorAll("[data-rider-order][data-saving]").length === 0);
+    const saved = () => sql(`select string_agg(coalesce(tracking_number, number::text), ',' order by rider_sort, portal_at, number) from orders where rider_id = '${bilal}' and status = 'shipped' and (rider_scheduled_for is null or rider_scheduled_for <= current_date)`);
+    await rider.waitForTimeout(600);
+    check("rider strip: held for a moment, a button is picked up and moved down two places; the cards follow, and the order is saved",
+      held === 1 && moved.join("|") === want.join("|") && (await cards()).join("|") === want.join("|") && saved() === want.filter((pill) => pill.startsWith("out:")).map((pill) => pill.split(":")[1]).join(","),
+      moved.join(" ") + " | saved " + saved());
+
+    // It stays in its own list, however far it is dragged.
+    await finger(first, step * 40, true);
+    const last = [out[1], out[2], ...out.slice(3), out[0], ...before.filter((pill) => !pill.startsWith("out:"))];
+    await rider.waitForFunction((list) => [...document.querySelectorAll("[data-rail-pill]")].map((pill) => pill.dataset.railGroup + ":" + pill.dataset.railName).join("|") === list, last.join("|"), { timeout: 5000 }).catch(() => {});
+    const far = await pills();
+    await rider.waitForTimeout(600);
+    await rider.reload();
+    await rail.waitFor();
+    const again = await pills();
+    check("rider strip: an order dragged past the end of its list stays the last of that list; the order is still there after the screen is opened again",
+      far.join("|") === last.join("|") && again.join("|") === last.join("|") && (await cards()).join("|") === last.join("|"), far.join(" ") + " | " + again.join(" "));
+    sql(`update orders set rider_sort = null where rider_id = '${bilal}'`);
+    await road.close();
+  }
+
   check("no problems recorded on the server", sql("select count(*) from error_log where at > now() - interval '10 minutes'") === "0", sql("select message from error_log order by at desc limit 1"));
   check("no browser errors", errors.length === 0, errors.slice(0, 4).join(" | "));
   await browser.close();

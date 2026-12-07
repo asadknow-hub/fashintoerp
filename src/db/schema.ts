@@ -410,6 +410,10 @@ export const orders = pgTable(
     riderMessaged2At: timestamp("rider_messaged2_at", { withTimezone: true }),
     // The customer asked for another day: the day the rider put it on.
     riderScheduledFor: date("rider_scheduled_for", { mode: "string" }),
+    // The place the rider gave it in their own list (they move the orders
+    // up and down to the order they will deliver in). Unset: after the
+    // ones they placed, the oldest first.
+    riderSort: integer("rider_sort"),
     // "Create AWB": when our own airway bill (the label on the parcel) was
     // last made for this order, and by whom.
     ownAwbAt: timestamp("own_awb_at", { withTimezone: true }),

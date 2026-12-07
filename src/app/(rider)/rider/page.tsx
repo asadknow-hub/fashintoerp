@@ -79,7 +79,9 @@ export default async function RiderPage() {
           ),
         ),
       )
-      .orderBy(asc(orders.portalAt), asc(orders.number))
+      // In the order the rider put them in; the ones they did not place
+      // after those, the oldest first.
+      .orderBy(sql`${orders.riderSort} asc nulls last`, asc(orders.portalAt), asc(orders.number))
       .limit(300),
     riderCash(db, rider.id),
     db

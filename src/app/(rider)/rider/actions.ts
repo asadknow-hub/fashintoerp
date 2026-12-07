@@ -388,3 +388,17 @@ export async function riderMessaged(orderId: string, second: boolean): Promise<A
   pagesChanged();
   return null;
 }
+
+// The rider moved their orders up and down: the list is kept in that order
+// (it is theirs alone, and changes nothing else about an order).
+export async function riderSorts(orderIds: string[]): Promise<ActionState> {
+  const rider = await requireRider();
+  const ids = Array.isArray(orderIds) ? [...new Set(orderIds.map(String))].slice(0, 300) : [];
+  if (ids.length === 0 || !ids.every(isUuid)) return { error: "The order of the list was not saved. Try again." };
+  await db.execute(sql`
+    update orders o set rider_sort = placed.at
+    from unnest(array[${sql.join(ids.map((id) => sql`${id}::uuid`), sql`, `)}]) with ordinality as placed(id, at)
+    where o.id = placed.id and o.rider_id = ${rider.id}`);
+  pagesChanged();
+  return null;
+}

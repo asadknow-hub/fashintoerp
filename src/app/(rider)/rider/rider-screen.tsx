@@ -23,9 +23,11 @@ import {
   riderMessaged,
   riderPickedUp,
   riderSchedules,
+  riderSorts,
   riderTakesBack,
 } from "./actions";
 import { RiderMap } from "./rider-map";
+import { RiderRail } from "./rider-rail";
 
 // An order as the rider sees it: who, where, what is in the parcel and what
 // to collect. (No prices of the pieces, and nothing of any other order.)
@@ -83,6 +85,8 @@ type Change = {
   problem?: string | null;
   later?: string | null;
 };
+// The rider's orders in the order they put them in.
+type Moved = { order: string[] };
 export type Day = { value: string; label: string; words: string };
 type Act = (change: Change | null, id: string, action: () => Promise<{ error?: string } | null>) => void;
 
@@ -150,9 +154,10 @@ function RiderOrder({
   return (
     <li
       data-rider-order={order.name}
+      data-rider-card={order.id}
       data-state={order.state}
       data-saving={working ? "" : undefined}
-      className="overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm"
+      className="scroll-mt-3 overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm"
     >
       <div className="flex items-start gap-3 px-3.5 pt-3">
         <div className="min-w-0 flex-1">
@@ -515,7 +520,16 @@ export function RiderHome({
 }) {
   const [, start] = useTransition();
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [now, show] = useOptimistic({ cards, extra: 0 }, (was, one: Change) => ({
+  const [now, show] = useOptimistic({ cards, extra: 0 }, (was, one: Change | Moved) => {
+    // The rider moved an order up or down: the cards follow at once.
+    if ("order" in one) {
+      const place = new Map(one.order.map((id, index) => [id, index]));
+      return {
+        ...was,
+        cards: [...was.cards].sort((a, b) => (place.get(a.id) ?? Infinity) - (place.get(b.id) ?? Infinity)),
+      };
+    }
+    return {
     cards: was.cards.map((card) =>
       card.id === one.id
         ? {
@@ -529,7 +543,8 @@ export function RiderHome({
         : card,
     ),
     extra: was.extra + (one.cash ?? 0),
-  }));
+    };
+  });
   const say = (id: string, message: string | null) =>
     setErrors((was) => {
       const next = { ...was };
@@ -549,8 +564,30 @@ export function RiderHome({
       }
     });
   };
+  // The lists of what is still to do, for the strip of orders at the side.
+  const todo = lists
+    .filter((list) => list.key !== "delivered")
+    .map((list) => ({ ...list, cards: now.cards.filter((one) => one.state === list.key) }));
+  // One list was put in a new order: the whole of the rider's orders is
+  // kept in the order it is now shown in.
+  const sorted = (key: RiderOrderCard["state"], ids: string[], moved: string) => {
+    const order = lists.flatMap((list) =>
+      list.key === key ? ids : now.cards.filter((one) => one.state === list.key).map((one) => one.id),
+    );
+    say(moved, null);
+    start(async () => {
+      show({ order });
+      try {
+        const result = await riderSorts(order);
+        if (result?.error) say(moved, result.error);
+      } catch {
+        say(moved, "The new order of the list was not saved. Check the connection and try again.");
+      }
+    });
+  };
   return (
     <>
+      <RiderRail groups={todo} onSort={sorted} />
       <CashBox
         currency={currency}
         holds={Math.round((holds + now.extra) * 100) / 100}

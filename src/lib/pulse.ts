@@ -22,7 +22,7 @@ export const riderPulse = (riderId: string) =>
           o.id::text || o.status || o.cod_amount::text || coalesce(o.rider_cash::text, '')
             || coalesce(o.rider_failed_at::text, '') || coalesce(o.instruction, '')
             || coalesce(o.rider_scheduled_for::text, '') || (o.rider_messaged_at is not null)::text
-            || (o.rider_messaged2_at is not null)::text,
+            || (o.rider_messaged2_at is not null)::text || coalesce(o.rider_sort::text, ''),
           ',' order by o.id)
         from orders o
         where o.rider_id = ${riderId}
