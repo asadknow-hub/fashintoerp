@@ -324,14 +324,6 @@ export function OrderBoard({
                                   : `Rider · ${card.rider}`}
                             </span>
                           )}
-                          {card.missing > 0 && card.dispatchedAt === null && (
-                            <span
-                              data-waiting-stock
-                              className="mt-0.5 inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-900"
-                            >
-                              Waiting for stock
-                            </span>
-                          )}
                         </span>
                         <span
                           className={

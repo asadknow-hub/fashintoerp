@@ -947,14 +947,14 @@ const waMessage = (id, text) => ({
     await listTab.context().addCookies(await page.context().cookies());
     await listTab.goto(BASE + "/orders");
     await listTab.locator("[data-orders]:visible").waitFor();
-    check("no stock: the orders list marks the order as waiting for stock", (await listTab.locator('[data-orders]:visible tr:has-text("FO778") [data-waiting-stock]').count()) === 1);
+    check("no stock: the orders list has the order, with no 'Waiting for stock' label on it", (await listTab.locator('[data-orders]:visible tr:has-text("FO778")').count()) === 1 && (await listTab.locator("[data-orders]:visible [data-waiting-stock]").count()) === 0);
     await listTab.locator('main:visible a:has-text("Waiting for stock")').click();
     await listTab.waitForURL("**/orders?status=nostock");
     await listTab.waitForFunction(() => [...document.querySelectorAll("[data-orders] tbody tr")].filter((el) => el.offsetParent !== null).length === 1);
     check("no stock: 'Waiting for stock' lists just those orders", (await listTab.locator("[data-orders]:visible tbody").innerText()).includes("FO778"));
     await listTab.goto(BASE + "/orders?view=board");
     await listTab.locator("[data-board]:visible").waitFor();
-    check("no stock: the board marks the order's card too", (await listTab.locator("[data-board]:visible [data-waiting-stock]").count()) === 1);
+    check("no stock: the board has the order's card, with no 'Waiting for stock' label on it", (await listTab.locator('[data-board]:visible [data-card]:has-text("FO778")').count()) === 1 && (await listTab.locator("[data-board]:visible [data-waiting-stock]").count()) === 0 && !(await listTab.locator("[data-board]:visible").innerText()).includes("Waiting for stock"));
     await listTab.goto(BASE + "/orders?status=nostock");
     await listTab.locator("[data-orders]:visible").waitFor();
     // the product shows it too, and a damaged piece still can't be taken from nothing

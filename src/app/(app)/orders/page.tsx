@@ -1077,15 +1077,6 @@ export default async function OrdersPage({
                           On hold for packing
                         </span>
                       )}
-                      {waiting.has(row.id) && (
-                        <span
-                          data-waiting-stock
-                          title="Some of its pieces are not in stock yet"
-                          className="mt-1 inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-900"
-                        >
-                          Waiting for stock
-                        </span>
-                      )}
                     </td>
                     <td className={cell}>
                       <span className="block whitespace-nowrap">
