@@ -22,65 +22,52 @@ type Lane = {
   stage: Stage;
   way?: Way;
   label: string;
-  // The small word on each of its rows (none on the two halves).
-  pill: string | null;
   hint: string;
   icon: LucideIcon;
   head: string;
-  chip: string;
 };
 
 const NEW: Lane = {
   key: "new",
   stage: "new",
   label: "New",
-  pill: "New",
   hint: "Not in a delivery system yet",
   icon: Inbox,
   head: "bg-amber-50 text-amber-900",
-  chip: "bg-amber-100 text-amber-900",
 };
 const RIDERS: Lane = {
   key: "riders",
   stage: "portal",
   way: "rider",
   label: "Assigned to Riders",
-  pill: null,
   hint: "With one of our own riders, not picked up yet",
   icon: Bike,
   head: "bg-violet-50 text-violet-800",
-  chip: "",
 };
 const COMPANY: Lane = {
   key: "company",
   stage: "portal",
   way: "company",
   label: "Created in delivery system",
-  pill: null,
   hint: "With the delivery company, not handed over yet",
   icon: SquarePlus,
   head: "bg-brand-50 text-brand-700",
-  chip: "",
 };
 const DISPATCHED: Lane = {
   key: "dispatched",
   stage: "dispatched",
   label: "Dispatched",
-  pill: "Dispatched",
   hint: "On the way to the customer",
   icon: Truck,
   head: "bg-sky-50 text-sky-800",
-  chip: "bg-sky-100 text-sky-800",
 };
 const DELIVERED: Lane = {
   key: "delivered",
   stage: "delivered",
   label: "Delivered",
-  pill: "Delivered",
   hint: "Delivered in the last 7 days",
   icon: CircleCheck,
   head: "bg-emerald-50 text-emerald-800",
-  chip: "bg-emerald-100 text-emerald-800",
 };
 
 // The number in an order's name ("FO046" is 46), to put the rows in order.
@@ -276,7 +263,7 @@ export function OrderBoard({
                         title={card.ownAwb.words}
                         className={
                           "mt-0.5 mr-1 inline-block rounded px-1.5 py-0.5 text-[11px] font-semibold " +
-                          (card.ownAwb.printed ? "bg-emerald-100 text-emerald-800" : "bg-stone-200 text-stone-700")
+                          (card.ownAwb.printed ? "bg-yellow-200 text-yellow-900" : "bg-stone-200 text-stone-700")
                         }
                       >
                         {card.ownAwb.printed ? "AWB printed" : "AWB not printed"}
@@ -295,7 +282,7 @@ export function OrderBoard({
                       <span
                         data-pack-hold
                         title={`On hold for packing ${card.packing.holdAt}`}
-                        className="mt-0.5 mr-1 inline-block rounded bg-amber-200 px-1.5 py-0.5 text-[11px] font-semibold text-amber-900"
+                        className="mt-0.5 mr-1 inline-block rounded bg-red-100 px-1.5 py-0.5 text-[11px] font-semibold text-red-800"
                       >
                         On hold for packing
                       </span>
@@ -321,11 +308,6 @@ export function OrderBoard({
                       </span>
                     )}
                   </span>
-                  {lane.pill && (
-                    <span className={"shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold " + lane.chip}>
-                      {lane.pill}
-                    </span>
-                  )}
                 </button>
               </li>
             ))}

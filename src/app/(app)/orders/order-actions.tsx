@@ -787,7 +787,7 @@ export function StepsModal({
               <div
                 data-tile
                 onClick={tile}
-                className={row + (dispatched ? "" : press) + (onHold ? " border-amber-300 bg-amber-50/70" : "")}
+                className={row + (dispatched ? "" : press) + (onHold ? " border-red-300 bg-red-50/70" : "")}
               >
                 <input
                   id={`pack-hold-${order.id}`}
@@ -1180,13 +1180,13 @@ function AwbLine({ orderId, awb }: { orderId: string; awb: NonNullable<OrderFact
               onClick={() => setShown(!shown)}
               aria-expanded={shown}
               data-awb-history-open
-              className="mt-0.5 inline-flex cursor-pointer items-center gap-1 rounded bg-emerald-100 px-1.5 py-0.5 text-left text-[11px] font-semibold text-emerald-800 hover:bg-emerald-200"
+              className="mt-0.5 inline-flex cursor-pointer items-center gap-1 rounded bg-yellow-200 px-1.5 py-0.5 text-left text-[11px] font-semibold text-yellow-900 hover:bg-yellow-300"
             >
               AWB printed {times === 1 ? "once" : `${times} times`} · last {awb.prints[0].at}
               <ChevronDown className={"size-3.5 shrink-0 transition-transform " + (shown ? "rotate-180" : "")} />
             </button>
             {shown && (
-              <ol data-awb-history className="mt-1 space-y-0.5 border-l-2 border-emerald-200 pl-2 text-xs text-stone-700">
+              <ol data-awb-history className="mt-1 space-y-0.5 border-l-2 border-yellow-300 pl-2 text-xs text-stone-700">
                 {awb.prints.map((one, index) => (
                   <li key={index}>
                     <b className="font-semibold">{one.at}</b>

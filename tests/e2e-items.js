@@ -2505,12 +2505,18 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       check("packing: the pop-up has a tick for Packed and one for On hold for packing, and only one of them can be on", startedAs === "false|false" && afterHold === "false|true" && (await packedBox.isChecked()) && !(await holdBox.isChecked()) && (await flat(dialog(boss).locator("[data-packing]"))) === "Packed On hold for packing", startedAs + " " + afterHold);
       await save();
       await cardOf(y).locator("[data-packed]").waitFor();
+      const packedHue = await cardOf(y).locator("[data-packed]").getAttribute("class");
       check("packing: Packed is saved with who ticked it, shown on the card, and written in the activity log", packingOf(y) === `true|${bossName}|false|nobody` && order(y, "status") === "new" && (await cardOf(y).locator("[data-pack-hold]").count()) === 0 && sql(`select count(*) from audit_log where order_id = '${y}' and action = 'order.packed' and summary = 'Marked as packed'`) === "1", packingOf(y));
       await openCard(y);
       const saysPacked = await flat(dialog(boss).locator("[data-packing]"));
       await holdBox.check();
       await save();
       await cardOf(y).locator("[data-pack-hold]").waitFor();
+      {
+        const holdHue = await cardOf(y).locator("[data-pack-hold]").getAttribute("class");
+        const awbHue = await cardOf(y).locator('[data-own-awb="printed"]').getAttribute("class");
+        check("board: on a card 'AWB printed' is yellow, 'Packed' green and 'On hold for packing' red, and the card has no word for its step", awbHue.includes("bg-yellow-") && packedHue.includes("bg-emerald-") && holdHue.includes("bg-red-") && !/ New$/.test(await flat(cardOf(y))), `${awbHue} | ${packedHue} | ${holdHue} | ${await flat(cardOf(y))}`);
+      }
       check("packing: putting it on hold takes Packed off", saysPacked.includes(`by ${bossName}`) && packingOf(y) === `false|nobody|true|${bossName}` && (await cardOf(y).locator("[data-packed]").count()) === 0 && (await flat(cardOf(y).locator("[data-pack-hold]"))) === "On hold for packing" && sql(`select string_agg(summary, ' / ' order by at, summary) from audit_log where order_id = '${y}' and action in ('order.packed', 'order.pack_hold')`).includes("Put on hold for packing"), packingOf(y) + " " + saysPacked);
 
       // A parcel that goes out is no longer on hold.

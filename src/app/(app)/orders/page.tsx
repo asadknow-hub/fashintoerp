@@ -1053,7 +1053,7 @@ export default async function OrdersPage({
                           title={ownAwb(row)?.words}
                           className={
                             "mt-1 mr-1 inline-block rounded px-1.5 py-0.5 text-[11px] font-semibold whitespace-nowrap " +
-                            (ownAwb(row)?.printed ? "bg-emerald-100 text-emerald-800" : "bg-stone-200 text-stone-700")
+                            (ownAwb(row)?.printed ? "bg-yellow-200 text-yellow-900" : "bg-stone-200 text-stone-700")
                           }
                         >
                           {ownAwb(row)?.printed ? "AWB printed" : "AWB not printed"}
@@ -1072,7 +1072,7 @@ export default async function OrdersPage({
                         <span
                           data-pack-hold
                           title={`On hold for packing ${packing(row).holdAt}`}
-                          className="mt-1 mr-1 inline-block rounded bg-amber-200 px-1.5 py-0.5 text-[11px] font-semibold whitespace-nowrap text-amber-900"
+                          className="mt-1 mr-1 inline-block rounded bg-red-100 px-1.5 py-0.5 text-[11px] font-semibold whitespace-nowrap text-red-800"
                         >
                           On hold for packing
                         </span>
