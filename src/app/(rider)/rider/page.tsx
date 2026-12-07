@@ -9,7 +9,7 @@ import { requireRider } from "@/lib/auth";
 import { formatDateTime, formatMoney, orderName, variantLabel } from "@/lib/format";
 import { builtAt, heldPage } from "@/lib/page-life";
 import { riderPulse } from "@/lib/pulse";
-import { onGoingTrip, riderCash } from "@/lib/riders";
+import { goingCommission, onGoingTrip, riderCash } from "@/lib/riders";
 import { roleLabel } from "@/lib/roles";
 import { getPrefs, getSettings } from "@/lib/settings";
 import { areaSpot } from "@/lib/uae-areas";
@@ -27,7 +27,7 @@ export default async function RiderPage() {
   const [rider, { currency, timezone }, business] = await Promise.all([requireRider(), getPrefs(), getSettings()]);
   const company = `${business?.businessName?.trim() || "our"} Logistics`;
   const today = sql`(now() at time zone ${timezone})::date`;
-  const [stamp, rows, cash, handovers, people] = await Promise.all([
+  const [stamp, rows, cash, trip, handovers, people] = await Promise.all([
     // (Asked first: if something changes while the rest is read, the screen
     // is simply fetched once more.)
     riderPulse(rider.id),
@@ -91,6 +91,8 @@ export default async function RiderPage() {
       .orderBy(sql`${orders.riderSort} asc nulls last`, asc(orders.portalAt), asc(orders.number))
       .limit(300),
     riderCash(db, rider.id),
+    // Their commission on what they delivered this trip: it stays with them.
+    goingCommission(db, rider.id),
     db
       .select()
       .from(riderHandovers)
@@ -261,6 +263,7 @@ export default async function RiderPage() {
         days={days}
         currency={currency}
         holds={cash.holds}
+        commission={Math.round(trip.fees * 100) / 100}
         today={collectedToday}
         waitingText={cash.waiting > 0 ? formatMoney(cash.waiting, currency) : null}
         people={people.map((person) => ({

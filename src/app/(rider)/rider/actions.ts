@@ -8,7 +8,7 @@ import { audit } from "@/lib/audit";
 import { requireRider } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
 import { formatMoney, isUuid, orderName, plainNumber } from "@/lib/format";
-import { endTrip, riderCash } from "@/lib/riders";
+import { cents, endTrip, goingCommission, riderCash } from "@/lib/riders";
 import { roleLabel } from "@/lib/roles";
 import { realDay } from "@/lib/salary";
 import { getPrefs } from "@/lib/settings";
@@ -216,6 +216,7 @@ export async function riderHandsOver(_state: ActionState, form: FormData): Promi
   }).format(new Date());
 
   let toName = "";
+  let commission = 0;
   try {
     await db.transaction(async (tx) => {
       // One handover of this rider at a time, so two can't both count the
@@ -227,11 +228,18 @@ export async function riderHandsOver(_state: ActionState, form: FormData): Promi
         .where(and(eq(users.id, toId), eq(users.active, true), ne(users.role, "rider")));
       if (!to) throw new Refused("That person can no longer be chosen.");
       const { holds } = await riderCash(tx, rider.id);
-      if (Number(sum) > holds + 0.004) {
+      // The rider keeps their commission on the deliveries of this trip out
+      // of the cash: what is left of it is theirs to hand over.
+      const trip = await goingCommission(tx, rider.id);
+      commission = cents(trip.fees);
+      const due = cents(holds - commission);
+      if (Number(sum) > due + 0.004) {
         throw new Refused(
-          holds > 0
-            ? `You only have ${formatMoney(holds)} with you.`
-            : "You have no cash with you to hand over.",
+          due <= 0
+            ? "You have no cash with you to hand over."
+            : commission > 0
+              ? `You only have ${formatMoney(due)} to hand over, after your commission of ${formatMoney(commission)}.`
+              : `You only have ${formatMoney(due)} with you.`,
         );
       }
       toName = `${to.name} (${roleLabel[to.role]})`;
@@ -241,6 +249,7 @@ export async function riderHandsOver(_state: ActionState, form: FormData): Promi
           riderId: rider.id,
           riderName: rider.name,
           amount: sum,
+          commission: commission.toFixed(2),
           toUserId: to.id,
           toName: to.name,
           day,
@@ -263,7 +272,10 @@ export async function riderHandsOver(_state: ActionState, form: FormData): Promi
     area: "money",
     action: "rider.handover",
     subject: rider.name,
-    summary: `The rider ${rider.name} says they gave ${formatMoney(sum)} in cash to ${toName}` + (note ? `: ${note}` : ""),
+    summary:
+      `The rider ${rider.name} says they gave ${formatMoney(sum)} in cash to ${toName}` +
+      (commission > 0 ? ` (after their commission of ${formatMoney(commission)})` : "") +
+      (note ? `: ${note}` : ""),
   });
   pagesChanged();
   return { ok: "Written down. It shows as received once they confirm it." };

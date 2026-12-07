@@ -365,6 +365,13 @@
       "when": 1796643645831,
       "tag": "0051_rider_places",
       "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1796649803890,
+      "tag": "0052_rider_settlement",
+      "breakpoints": true
     }
   ]
 }

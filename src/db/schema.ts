@@ -417,6 +417,15 @@ export const orders = pgTable(
     // to it. Empty: delivered on the trip that is still going (or not
     // delivered by a rider).
     riderHandoverId: uuid("rider_handover_id").references((): AnyPgColumn => riderHandovers.id, { onDelete: "set null" }),
+    // A cancelled order the rider brought back: settled when the office
+    // took the cash of that trip (riderCancelHandoverId), and what the rider
+    // was paid for the trip to the door, if the office chose to pay it
+    // (riderCancelPay). Empty: not settled yet, it is asked at the next
+    // "Receive cash".
+    riderCancelPay: money("rider_cancel_pay"),
+    riderCancelHandoverId: uuid("rider_cancel_handover_id").references((): AnyPgColumn => riderHandovers.id, {
+      onDelete: "set null",
+    }),
     // The place the rider gave it in their own list (they move the orders
     // up and down to the order they will deliver in). Unset: after the
     // ones they placed, the oldest first.
@@ -498,6 +507,10 @@ export const orders = pgTable(
     index("orders_rider_idx")
       .on(t.riderId)
       .where(sql`${t.riderId} IS NOT NULL`),
+    // The cancelled orders settled with a handover (see riderCancelHandoverId).
+    index("orders_rider_cancel_handover_idx")
+      .on(t.riderCancelHandoverId)
+      .where(sql`${t.riderCancelHandoverId} IS NOT NULL`),
     // The orders of a rider's trip (see riderHandoverId).
     index("orders_rider_handover_idx")
       .on(t.riderHandoverId)
@@ -526,7 +539,13 @@ export const riderHandovers = pgTable(
     id: id(),
     riderId: uuid("rider_id").references(() => users.id, { onDelete: "set null" }),
     riderName: text("rider_name").notNull(),
+    // The cash that came to the office.
     amount: money("amount").notNull(),
+    // What the rider kept of the cash as their pay: their commission on the
+    // deliveries of the trip, and what the office chose to pay for cancelled
+    // orders they brought back. Empty: a handover from before the pay was
+    // settled at the handover.
+    commission: money("commission"),
     toUserId: uuid("to_user_id").references(() => users.id, { onDelete: "set null" }),
     toName: text("to_name").notNull(),
     // The day it was handed over (a calendar day, no time of day).
@@ -542,7 +561,10 @@ export const riderHandovers = pgTable(
   },
   (t) => [
     index("rider_handovers_rider_idx").on(t.riderId, t.createdAt),
-    check("rider_handovers_amount_positive", sql`${t.amount} > 0`),
+    // Nothing comes to the office when the rider's pay is all the cash
+    // they collected.
+    check("rider_handovers_amount_not_negative", sql`${t.amount} >= 0`),
+    check("rider_handovers_commission_not_negative", sql`${t.commission} IS NULL OR ${t.commission} >= 0`),
   ],
 ).enableRLS();
 

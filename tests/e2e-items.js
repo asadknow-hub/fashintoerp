@@ -1697,17 +1697,22 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     // Cash handover at the end of the day.
     const handovers = () => sql(`select coalesce(string_agg(amount || ':' || to_name || ':' || (confirmed_at is not null), ' ' order by created_at), 'none') from rider_handovers where rider_id = '${bilal}'`);
     const form = rider.locator("[data-rider-handover-form]");
+    // His commission on the two deliveries stays with him: the rest is to hand over.
+    const ownCommission = await flat(rider.locator("[data-rider-commission]"));
     await rider.locator("[data-rider-handover]").click();
-    await form.locator("[name=amount]").fill(String(held + 1));
+    const ownOffer = await form.locator("[name=amount]").inputValue();
+    check("riders: the rider's phone says his commission of the trip, and offers the cash less it to hand over",
+      ownCommission.includes(`Your commission this trip: ${aed(20)}`) && ownCommission.includes(`To hand over: ${aed(held - 20)}`) && Number(ownOffer) === held - 20, ownCommission + " " + ownOffer);
+    await form.locator("[name=amount]").fill(String(held - 19));
     await form.locator("[name=to]").selectOption(staffId);
     await form.locator("button[type=submit]").click();
-    await form.locator(`[role=alert]:has-text("You only have ${aed(held)} with you.")`).waitFor();
+    await form.locator(`[role=alert]:has-text("You only have ${aed(held - 20)} to hand over, after your commission of ${aed(20)}.")`).waitFor();
     const people = (await form.locator("[name=to] option").allInnerTexts()).join("|");
     const kept = (await form.locator("[name=to]").inputValue()) === staffId;
     await form.locator("[name=amount]").fill("60");
     await form.locator("button[type=submit]").click();
     await rider.locator("[data-rider-handovers]").waitFor();
-    check("riders: a rider hands cash over to someone of the office, never more than they hold", kept && handovers() === `60.00:${staffName}:false` && people.includes(staffName) && people.includes(bossName) && !people.includes("Imran Rider") && (await flat(rider.locator("[data-rider-holds]"))) === aed(held - 60) && (await flat(rider.locator("[data-rider-waiting]"))).includes(aed(60)), handovers() + " " + people);
+    check("riders: a rider hands cash over to someone of the office, never more than they hold", kept && handovers() === `60.00:${staffName}:false` && sql(`select commission from rider_handovers where rider_id = '${bilal}'`) === "20.00" && people.includes(staffName) && people.includes(bossName) && !people.includes("Imran Rider") && (await flat(rider.locator("[data-rider-holds]"))) === aed(held - 80) && (await flat(rider.locator("[data-rider-waiting]"))).includes(aed(60)), handovers() + " " + people);
     // One written by mistake is taken back by the rider.
     await rider.locator("[data-rider-handover]").click();
     await form.locator("[name=amount]").fill("5");
@@ -1755,27 +1760,33 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await receive.locator("button[type=submit]").click();
     await receive.locator("[role=alert]").waitFor();
     const tooMuch = await flat(receive.locator("[role=alert]"));
-    await receive.locator("[name=amount]").fill(String(held - 60));
+    await receive.locator("[name=amount]").fill(String(held - 80));
     await receive.locator("button[type=submit]").click();
     await receive.waitFor({ state: "detached" });
+    // (the final bill: nothing was delivered since, so no commission this time)
+    await boss.locator("[data-final-bill]").waitFor();
+    const restBill = `${await flat(boss.locator("[data-bill-commission]"))}|${await flat(boss.locator("[data-bill-amount]"))}`;
+    await boss.locator("[data-bill-done]").click();
+    await boss.locator("[data-final-bill]").waitFor({ state: "detached" });
     await boss.locator('main:visible [data-rider-card="Bilal Rider"] [data-rider-holds]:has-text("AED 0.00")').waitFor();
-    check("riders: the office can record cash it received; the rider then holds nothing", Number(offered) === held - 60 && tooMuch.includes(aed(held - 60)) && handovers() === `60.00:${staffName}:true ${(held - 60).toFixed(2)}:${bossName}:true` && (await boss.locator('main:visible [data-rider-card="Imran Rider"] [data-receive-cash]').isDisabled()), offered + " " + tooMuch + " " + handovers());
+    check("riders: the office can record cash it received; the rider then holds nothing", Number(offered) === held - 80 && tooMuch.includes(aed(held - 80)) && restBill === `${aed(0)}|${aed(held - 80)}` && handovers() === `60.00:${staffName}:true ${(held - 80).toFixed(2)}:${bossName}:true` && (await boss.locator('main:visible [data-rider-card="Imran Rider"] [data-receive-cash]').isDisabled()), offered + " " + tooMuch + " " + handovers());
     // A confirmed one can be taken out again, by an Owner or the System Admin only.
     await boss.locator('main:visible [data-handover="Bilal Rider"]').filter({ hasText: aed(60) }).locator("[data-handover-reject]").click();
     await boss.locator("[data-ask-yes]").click();
-    await boss.locator(`main:visible [data-rider-card="Bilal Rider"] [data-rider-holds]:has-text("${aed(60)}")`).waitFor();
+    // (the cash and the commission he kept of it both count as with him again)
+    await boss.locator(`main:visible [data-rider-card="Bilal Rider"] [data-rider-holds]:has-text("${aed(80)}")`).waitFor();
     await boss.locator('main:visible [data-trip="Bilal Rider"]').waitFor();
     const goingTrip = await flat(boss.locator('main:visible [data-trip="Bilal Rider"]'));
     const goingCard = await flat(boss.locator('main:visible [data-rider-card="Bilal Rider"]'));
     check("riders: when a handover is taken out, its deliveries are on the going trip again, listed whatever day they were made",
-      goingTrip.startsWith("Bilal Rider 2 delivered") && goingTrip.includes(ref(a)) && goingTrip.includes(ref(b)) && goingTrip.endsWith(`${aed(held)} Cash collected ${aed(20)} His commission ${aed(held - 20)} After his commission`) && goingCard.includes("2 Delivered this trip") && goingCard.includes(`This trip: 2 delivered, ${aed(held)} collected, his commission ${aed(20)}.`),
+      goingTrip.startsWith("Bilal Rider 2 delivered") && goingTrip.includes(ref(a)) && goingTrip.includes(ref(b)) && goingTrip.endsWith(`${aed(held)} Cash collected ${aed(20)} His commission ${aed(held - 20)} After his commission`) && goingCard.includes("2 Delivered this trip") && goingCard.includes(`This trip: 2 delivered, ${aed(held)} collected, his commission ${aed(20)}, so ${aed(held - 20)} comes to the company.`),
       goingTrip + " | " + goingCard);
     // (a delivery of two days ago is on the trip all the same)
     sql(`update orders set delivered_at = now() - interval '2 days' where id = '${a}'`);
     await boss.reload();
     await boss.locator('main:visible [data-trip="Bilal Rider"]').waitFor();
     check("riders: a delivery of two days ago still counts on the trip that is going", (await flat(boss.locator('main:visible [data-rider-card="Bilal Rider"]'))).includes("2 Delivered this trip") && (await boss.locator(`main:visible [data-trip="Bilal Rider"] [data-trip-order="${ref(a)}"]`).count()) === 1);
-    check("riders: a confirmed handover written by mistake is taken out by an Owner or the System Admin; the cash is with the rider again", handovers() === `${(held - 60).toFixed(2)}:${bossName}:true` && Number(sql(`select count(distinct action) from audit_log where action in ('rider.handover', 'rider.handover_confirmed', 'rider.cash_received', 'rider.handover_removed')`)) === 4, handovers());
+    check("riders: a confirmed handover written by mistake is taken out by an Owner or the System Admin; the cash is with the rider again", handovers() === `${(held - 80).toFixed(2)}:${bossName}:true` && Number(sql(`select count(distinct action) from audit_log where action in ('rider.handover', 'rider.handover_confirmed', 'rider.cash_received', 'rider.handover_removed')`)) === 4, handovers());
 
     // A rider with history is kept.
     await boss.goto(BASE + "/staff/" + bilal);
@@ -1902,9 +1913,82 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await staff.goto(BASE + "/riders/" + staffId);
     await staff.locator("[data-not-found]:visible").waitFor();
     check("report: everyone of the office can open it, a rider can't, and there is none for someone who is not a rider", (await staff.locator("[data-trip-report]:visible").count()) === 0);
+    // "Receive cash" settles the trip: the deliveries with his rate, the cancelled ones to pay or not,
+    // what he keeps and what comes to the company; then the final bill.
+    await boss.goto(BASE + "/riders");
+    await tripCard.waitFor();
+    const cameBackNote = await flat(tripCard.locator("[data-rider-came-back]"));
+    await tripCard.locator("[data-receive-cash]").click();
+    const settle = boss.locator("[data-receive-form]");
+    await settle.waitFor();
+    const settleRows = `${await settle.locator(`[data-settle-order="${ref(t4)}"]`).count()}${await settle.locator("[data-settle-order]").count()}${await settle.locator(`[data-settle-cancelled-order="${ref(t2)}"]`).count()}${await settle.locator("[data-settle-cancelled-order]").count()}`;
+    const settleRow = await flat(settle.locator(`[data-settle-order="${ref(t4)}"]`));
+    const settleBill = async () => `${await flat(settle.locator("[data-settle-cash]"))}|${await flat(settle.locator("[data-settle-commission]"))}|${await flat(settle.locator("[data-settle-due]"))}|${await settle.locator("[name=amount]").inputValue()}`;
+    const billUnpaid = await settleBill();
+    check("settle: Receive cash lists the trip's deliveries with the cash and his rate, and the cancelled orders he brought back",
+      settleRows === "1111" && settleRow.includes(aed(50)) && settleRow.endsWith(aed(10)) && cameBackNote.startsWith("1 cancelled, brought back") && (await settle.locator(`[data-settle-cancelled-order="${ref(t2)}"]`).getAttribute("data-paid")) === "false",
+      settleRows + " | " + settleRow + " | " + cameBackNote);
+    await settle.locator("[data-settle-pay]").click();
+    const billPaid = await settleBill();
+    await settle.locator("[data-settle-no-pay]").click();
+    const billBack = await settleBill();
+    check("settle: it shows his commission and what comes to the company, and paying him for a cancelled order or not changes both",
+      billUnpaid === `${aed(50)}|− ${aed(10)}|${aed(40)}|40.00` && billPaid === `${aed(50)}|− ${aed(20)}|${aed(30)}|30.00` && billBack === billUnpaid,
+      billUnpaid + " / " + billPaid + " / " + billBack);
+    await settle.locator("[name=amount]").fill("45");
+    await settle.locator("[data-settle-confirm]").click();
+    await settle.locator("[role=alert]").waitFor();
+    const overDue = await flat(settle.locator("[role=alert]"));
+    await settle.locator("[data-settle-pay]").click();
+    await settle.locator("[name=amount]").fill("30");
+    await settle.locator("[data-settle-confirm]").click();
+    const finalBill = boss.locator("[data-final-bill]");
+    await finalBill.waitFor();
+    const finalText = await flat(finalBill);
+    const settledAs = sql(`select h.amount || ':' || h.commission || ':' || (h.confirmed_at is not null) || ':' || (select count(*) from orders o where o.rider_handover_id = h.id) from rider_handovers h where h.rider_id = '${tripRider}' and h.id <> '${tripCash}'`);
+    const paidBack = () => sql(`select coalesce(rider_cancel_pay::text, '-') || ':' || (rider_cancel_handover_id is not null) from orders where id = '${t2}'`);
+    const paidNow = paidBack();
+    check("settle: more than what is to come is refused; once confirmed, the final bill says what the rider gets and what the company gets",
+      overDue.includes(`only ${aed(40)} is to come`) && (await flat(finalBill.locator("[data-bill-commission]"))) === aed(20) && (await flat(finalBill.locator("[data-bill-amount]"))) === aed(30) && finalText.includes("1 delivery · 1 cancelled paid") && (await finalBill.locator("[data-bill-left], [data-bill-owed]").count()) === 0 && settledAs === "30.00:20.00:true:1" && paidNow === "10.00:true",
+      overDue + " | " + finalText + " | " + settledAs + " | " + paidNow);
+    await boss.locator("[data-bill-done]").click();
+    await finalBill.waitFor({ state: "detached" });
+    await tripCard.locator('[data-rider-holds]:has-text("AED 0.00")').waitFor();
+    const settledRow = boss.locator('main:visible [data-handover="Trip Rider"]:visible').filter({ hasText: aed(30) });
+    const settledRowText = await flat(settledRow);
+    await boss.goto(BASE + "/orders/" + t2);
+    await boss.locator('main:visible :text("Paid to the rider (cancelled at the door)"):visible').first().waitFor();
+    await boss.goto(BASE + "/riders");
+    await tripCard.waitFor();
+    check("settle: after it the rider holds nothing and has nothing to settle; the handover says what he kept, and the cancelled order what he was paid",
+      (await tripCard.locator("[data-receive-cash]").isDisabled()) && settledRowText.includes(`he kept ${aed(20)}`) && settledRowText.includes(`Paid for 1 cancelled (${ref(t2)}): ${aed(10)}`) && (await tripCard.locator("[data-rider-came-back]").count()) === 0,
+      settledRowText);
+    // Taken out again (written by mistake), all of it is to settle once more.
+    await settledRow.locator("[data-handover-reject]").click();
+    await boss.locator("[data-ask-yes]").click();
+    await tripCard.locator(`[data-rider-holds]:has-text("${aed(50)}")`).waitFor();
+    check("settle: a settled handover that is taken out puts the cash, the commission and the cancelled order back to settle",
+      paidBack() === "-:false" && sql(`select count(*) from orders where rider_id = '${tripRider}' and rider_cash is not null and rider_handover_id is null`) === "1" && (await tripCard.locator("[data-rider-came-back]").count()) === 1 && !(await tripCard.locator("[data-receive-cash]").isDisabled()),
+      paidBack());
+    // When his pay is more than the cash he holds, nothing comes to the company and the rest stays owed to him.
+    sql(`update orders set rider_cash = 5 where id = '${t4}'`);
+    await boss.reload();
+    await tripCard.locator(`[data-rider-holds]:has-text("${aed(5)}")`).waitFor();
+    await tripCard.locator("[data-receive-cash]").click();
+    await settle.waitFor();
+    const owedBill = `${await settleBill()}|${await flat(settle.locator("[data-settle-owed]"))}`;
+    await settle.locator("[data-settle-confirm]").click();
+    await finalBill.waitFor();
+    const owedFinal = await flat(finalBill);
+    await boss.locator("[data-bill-done]").click();
+    await finalBill.waitFor({ state: "detached" });
+    await tripCard.locator(`[data-rider-holds]:has-text("${aed(5)}")`).waitFor();
+    check("settle: when his commission is more than the cash, nothing comes to the company and the rest stays owed to him",
+      owedBill.startsWith(`${aed(5)}|− ${aed(10)}|${aed(0)}|0.00|`) && owedBill.includes(`${aed(5)} stays owed to him`) && owedFinal.includes(`${aed(5)} of his commission is still owed to Trip Rider`) && (await flat(tripCard)).includes("Owed to the rider") && paidBack() === "-:true",
+      owedBill + " | " + owedFinal);
     // (the rider and his orders are taken out again, so what follows starts as before)
-    sql(`update orders set status = 'cancelled', cancelled_at = now(), rider_id = null, rider_name = null, rider_cash = null, rider_handover_id = null where id in (${inList})`);
-    sql(`delete from rider_handovers where id = '${tripCash}'`);
+    sql(`update orders set status = 'cancelled', cancelled_at = now(), rider_id = null, rider_name = null, rider_cash = null, rider_handover_id = null, rider_cancel_handover_id = null, rider_cancel_pay = null where id in (${inList})`);
+    sql(`delete from rider_handovers where rider_id = '${tripRider}'`);
     sql(`delete from users where id = '${tripRider}'`);
     await staff.goto(BASE + "/orders?view=board");
     await phone.close();

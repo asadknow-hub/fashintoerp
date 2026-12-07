@@ -136,12 +136,14 @@ export const courierCollected = sql<string>`(
 
 // What it keeps for itself: the delivery charge of a delivered order, the
 // charge for collecting a return, and the charge for a parcel that was
-// opened and then refused.
+// opened and then refused. (With a rider of our own: their fee for a
+// delivery, and what they were paid for a cancelled order they brought back.)
 export const courierCharges = sql<string>`(
   case when ${orders.deliveredAt} is not null and ${orders.status} in ('delivered', 'returned')
     then coalesce(${orders.deliveryCharge}, 0) else 0 end
   + case when ${orders.status} = 'returned' then coalesce(${orders.returnCharge}, 0) else 0 end
-  + case when ${orders.status} = 'cancelled' then coalesce(${orders.cancelFee}, 0) else 0 end
+  + case when ${orders.status} = 'cancelled'
+    then coalesce(${orders.cancelFee}, 0) + coalesce(${orders.riderCancelPay}, 0) else 0 end
 )`;
 
 // What goes back to the customer by bank transfer on a return: what they
@@ -247,7 +249,7 @@ export function periodMoney(since: SQL | null, until: SQL | null = null) {
   const charges = sql<string>`(
     coalesce(sum(${orders.deliveryCharge}) filter (where ${delivered}), 0)
     + coalesce(sum(${orders.returnCharge}) filter (where ${returned}), 0)
-    + coalesce(sum(${orders.cancelFee}) filter (where ${cancelled}), 0)
+    + coalesce(sum(coalesce(${orders.cancelFee}, 0) + coalesce(${orders.riderCancelPay}, 0)) filter (where ${cancelled}), 0)
   )`;
   // What went back to customers by bank transfer.
   const refunds = sql<string>`coalesce(sum(${customerRefund}) filter (where ${returned}), 0)`;

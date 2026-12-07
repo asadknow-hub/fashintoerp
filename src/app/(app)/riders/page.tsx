@@ -10,7 +10,7 @@ import { requireDesk } from "@/lib/auth";
 import { formatDateTime, formatMoney, orderName } from "@/lib/format";
 import { builtAt, heldPage } from "@/lib/page-life";
 import { ridersPulse } from "@/lib/pulse";
-import { riderCashSql } from "@/lib/riders";
+import { cameBackUnsettled, riderCashSql } from "@/lib/riders";
 import { manages } from "@/lib/roles";
 import { getPrefs } from "@/lib/settings";
 import { RidersMapView } from "./map-view";
@@ -86,7 +86,7 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
       </>
     );
   }
-  const [stamp, riders, withRiders, handovers, delivered] = await Promise.all([
+  const [stamp, riders, withRiders, handovers, delivered, cameBack] = await Promise.all([
     ridersPulse(),
     db.execute<{
       id: string;
@@ -100,6 +100,7 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
       collected: string;
       handed: string;
       waiting: string;
+      kept: string;
     }>(sql`
       select u.id, u.name, u.active,
         (select count(*) from orders o where o.rider_id = u.id and o.status in ('confirmed', 'packed'))::int as to_pick,
@@ -108,7 +109,7 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
         u.rider_fee as fee,
         coalesce((select sum(case when o.payment = 'cod' or o.exchange_of_id is not null then o.cod_amount else 0 end)
           from orders o where o.rider_id = u.id and o.status in ('confirmed', 'packed', 'shipped')), 0) as worth,
-        cash.collected, cash.handed, cash.waiting
+        cash.collected, cash.handed, cash.waiting, cash.kept
       from users u
       join (${riderCashSql}) cash on cash.id = u.id
       where u.role = 'rider'
@@ -171,7 +172,36 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
       )
       .orderBy(asc(orders.deliveredAt), asc(orders.number))
       .limit(4000),
+    // Cancelled orders riders brought back: the ones not settled yet (asked
+    // at "Receive cash"), and the ones paid with the handovers shown below.
+    db
+      .select({
+        id: orders.id,
+        number: orders.number,
+        ref: orders.trackingNumber,
+        riderId: orders.riderId,
+        handoverId: orders.riderCancelHandoverId,
+        pay: orders.riderCancelPay,
+        cancelledAt: orders.cancelledAt,
+        customer: customers.name,
+      })
+      .from(orders)
+      .innerJoin(customers, eq(customers.id, orders.customerId))
+      .where(
+        sql`${cameBackUnsettled} or (${orders.riderCancelPay} is not null and ${orders.riderCancelHandoverId} in (
+          select h.id from rider_handovers h order by (h.confirmed_at is not null), h.created_at desc limit 100
+        ))`,
+      )
+      .orderBy(asc(orders.cancelledAt), asc(orders.number))
+      .limit(2000),
   ]);
+  // The cancelled orders still to settle, by rider; the ones paid, by handover.
+  const toSettle = new Map<string, typeof cameBack>();
+  const paidBack = new Map<string, typeof cameBack>();
+  for (const row of cameBack) {
+    const [lists, key] = row.handoverId ? [paidBack, row.handoverId] : [toSettle, row.riderId ?? ""];
+    lists.set(key, [...(lists.get(key) ?? []), row]);
+  }
 
   // The deliveries of each trip: the going one of each rider, and the one
   // each handover ended.
@@ -229,7 +259,7 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
   };
 
   const held = (row: (typeof riders)[number]) =>
-    Math.round((Number(row.collected) - Number(row.handed) - Number(row.waiting)) * 100) / 100;
+    Math.round((Number(row.collected) - Number(row.handed) - Number(row.waiting) - Number(row.kept)) * 100) / 100;
   const totalHeld = riders.reduce((sum, row) => sum + held(row), 0);
   const toConfirm = handovers.filter((one) => one.confirmedAt === null);
 
@@ -291,7 +321,20 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
                         riderId={row.id}
                         rider={row.name}
                         holds={holds}
-                        holdsText={formatMoney(holds, currency)}
+                        fee={row.fee === null ? null : fee}
+                        deliveries={trip.map((one) => ({
+                          id: one.id,
+                          name: orderName(one.ref, one.number),
+                          customer: one.customer,
+                          cash: Number(one.cash ?? 0),
+                          fee: Number(one.fee ?? 0),
+                        }))}
+                        cancelled={(toSettle.get(row.id) ?? []).map((one) => ({
+                          id: one.id,
+                          name: orderName(one.ref, one.number),
+                          customer: one.customer,
+                          when: one.cancelledAt ? formatDateTime(one.cancelledAt, timezone) : "",
+                        }))}
                         currency={currency}
                       />
                     </div>
@@ -347,10 +390,10 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
                     }
                   >
                     <span className="flex items-center gap-1.5">
-                      <Banknote className="size-4" /> Cash with the rider
+                      <Banknote className="size-4" /> {holds < -0.004 ? "Owed to the rider" : "Cash with the rider"}
                     </span>
                     <span className="tabular-nums" data-rider-holds>
-                      {formatMoney(holds, currency)}
+                      {formatMoney(Math.abs(holds) < 0.005 ? 0 : Math.abs(holds), currency)}
                     </span>
                   </div>
                   <p className="mt-1.5 text-xs text-stone-700" data-rider-trip>
@@ -359,13 +402,21 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
                     ) : (
                       <>
                         This trip: <b>{trip.length} delivered</b>, {formatMoney(tripSums.cash, currency)} collected, his
-                        commission <b>{formatMoney(tripSums.fees, currency)}</b>.
+                        commission <b>{formatMoney(tripSums.fees, currency)}</b>, so{" "}
+                        <b>{formatMoney(tripSums.after, currency)}</b> comes to the company.
                       </>
+                    )}
+                    {(toSettle.get(row.id) ?? []).length > 0 && (
+                      <span className="block text-rose-800" data-rider-came-back>
+                        {(toSettle.get(row.id) ?? []).length} cancelled, brought back: pay or not is asked at Receive
+                        cash.
+                      </span>
                     )}
                   </p>
                   <p className="mt-1 text-[11px] text-stone-500">
                     Collected {formatMoney(row.collected, currency)} in all · handed over{" "}
                     {formatMoney(row.handed, currency)}
+                    {Number(row.kept) > 0 && ` · kept ${formatMoney(row.kept, currency)} as commission`}
                     {Number(row.waiting) > 0 && (
                       <b className="text-amber-800"> · {formatMoney(row.waiting, currency)} to confirm</b>
                     )}
@@ -522,20 +573,34 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
                     const mine = manager || one.toUserId === user.id;
                     const confirmed = one.confirmedAt !== null;
                     const trip = ended.get(one.id) ?? [];
+                    const paid = paidBack.get(one.id) ?? [];
                     return (
                       <tr key={one.id} data-handover={one.riderName} data-confirmed={confirmed}>
                         <td data-label="Day" className="td whitespace-nowrap">{dayWords(one.day)}</td>
                         <td data-main className="td font-semibold">{one.riderName}</td>
                         <td data-label="Amount" className="td text-right font-bold whitespace-nowrap tabular-nums">
                           {formatMoney(one.amount, currency)}
+                          {one.commission !== null && Number(one.commission) > 0 && (
+                            <span className="block text-xs font-normal text-amber-800" data-handover-commission>
+                              he kept {formatMoney(one.commission, currency)}
+                            </span>
+                          )}
                         </td>
                         <td data-label="Given to" className="td">
                           {one.toName}
                           {one.note && <span className="block text-xs text-stone-500">{one.note}</span>}
                         </td>
                         <td data-label="Deliveries" className="td min-w-64 xl:min-w-[30rem]" data-handover-trip={trip.length}>
+                          {paid.length > 0 && (
+                            <span className="mb-0.5 block text-xs text-rose-800" data-handover-paid-back={paid.length}>
+                              Paid for {paid.length} cancelled ({paid.map((row) => orderName(row.ref, row.number)).join(", ")}
+                              ): {formatMoney(paid.reduce((sum, row) => sum + Number(row.pay ?? 0), 0), currency)}
+                            </span>
+                          )}
                           {trip.length === 0 ? (
-                            <span className="text-xs text-stone-500">No new deliveries: cash from before.</span>
+                            <span className="text-xs text-stone-500">
+                              {paid.length > 0 ? "No deliveries on this trip." : "No new deliveries: cash from before."}
+                            </span>
                           ) : (
                             <details>
                               <summary className="cursor-pointer text-sm font-semibold text-brand">

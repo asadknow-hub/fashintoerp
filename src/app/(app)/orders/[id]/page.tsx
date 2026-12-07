@@ -289,6 +289,10 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
   if (order.status === "cancelled" && order.cancelFee !== null) {
     payoutLines.push({ label: "Opened-parcel charge", value: -Number(order.cancelFee) });
   }
+  // Cancelled at the door: what our rider was paid for bringing it back.
+  if (order.status === "cancelled" && order.riderCancelPay !== null) {
+    payoutLines.push({ label: "Paid to the rider (cancelled at the door)", value: -Number(order.riderCancelPay) });
+  }
   const payout = payoutLines.reduce((sum, line) => sum + line.value, 0);
 
   // A return: the customer gets back what they paid, less the part of the

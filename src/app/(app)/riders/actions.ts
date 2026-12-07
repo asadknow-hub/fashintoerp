@@ -1,15 +1,15 @@
 "use server";
 
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { ActionState } from "@/components/action-form";
 import { db } from "@/db";
-import { riderHandovers, users } from "@/db/schema";
+import { orders, riderHandovers, users } from "@/db/schema";
 import { audit } from "@/lib/audit";
 import { requireDesk } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
 import { formatMoney, isUuid, plainNumber, text } from "@/lib/format";
 import { lockedByPayout } from "@/lib/payouts";
-import { endTrip, riderCash } from "@/lib/riders";
+import { cameBackUnsettled, cents, endTrip, goingCommission, riderCash } from "@/lib/riders";
 import { manages } from "@/lib/roles";
 import { getPrefs } from "@/lib/settings";
 
@@ -89,38 +89,93 @@ export async function rejectHandover(handoverId: string): Promise<ActionState> {
   return { ok: "Done." };
 }
 
-// "Receive cash": someone of the office takes cash from a rider and writes
-// it down themselves. It is confirmed at once, in their name.
-export async function receiveCash(
-  riderId: string,
-  _state: ActionState,
-  form: FormData,
-): Promise<ActionState> {
+// The final bill of a settled trip, shown once it is recorded.
+export type Bill = {
+  rider: string;
+  // What the rider held: the cash of this trip and what was left from before.
+  held: number;
+  delivered: number;
+  // Cancelled orders the rider was paid for, and how many were not.
+  paid: number;
+  unpaid: number;
+  commission: number;
+  // The cash that came to the office.
+  amount: number;
+  // Still with the rider after it (less than 0: owed to the rider).
+  left: number;
+};
+export type ReceiveState = { error?: string; bill?: Bill } | null;
+
+const CHANGED =
+  "Something changed while this was open (a new delivery, or cash handed over). The list is up to date now: check it and confirm again.";
+
+// "Receive cash": someone of the office takes the cash of a rider's trip
+// and settles it. The rider keeps their commission out of the cash: their
+// fee for each delivery, and for each cancelled order they brought back that
+// the office chooses to pay. What is left comes to the office. It is
+// confirmed at once, in the name of whoever took it.
+export async function receiveCash(riderId: string, _state: ReceiveState, form: FormData): Promise<ReceiveState> {
   const user = await requireDesk();
   if (!isUuid(String(riderId))) return { error: "That rider no longer exists." };
   const raw = plainNumber(text(form, "amount"));
   const sum = raw ? Number(raw) : NaN;
-  if (!Number.isFinite(sum) || sum <= 0 || sum > 99_999_999) {
-    return { error: "Enter the amount you received, more than 0." };
+  if (!Number.isFinite(sum) || sum < 0 || sum > 99_999_999) {
+    return { error: "Enter the cash you received." };
   }
+  const ids = (key: string) => [...new Set(form.getAll(key).map(String).filter(isUuid))].slice(0, 500);
+  // The cancelled orders the pop-up listed, and the ones ticked "pay".
+  const shown = ids("shown");
+  const pay = new Set(ids("pay"));
+  // What the pop-up showed as held and as commission: the bill must be the
+  // one that was looked at.
+  const seenHeld = Number(text(form, "held"));
+  const seenCommission = Number(text(form, "commission"));
   const note = text(form, "note").replace(/[\u0000-\u001f]/g, " ").slice(0, 200) || null;
   const { timezone } = await getPrefs();
   const answer = await db.transaction(async (tx) => {
     // One handover of this rider at a time, so two can't count the same cash.
     const [rider] = await tx
-      .select({ id: users.id, name: users.name })
+      .select({ id: users.id, name: users.name, fee: users.riderFee })
       .from(users)
       .where(and(eq(users.id, riderId), eq(users.role, "rider")))
       .for("update");
     if (!rider) return { error: "That rider no longer exists." } as const;
-    const { holds } = await riderCash(tx, rider.id);
-    if (sum > holds + 0.004) {
+    const [{ holds }, trip, cameBack] = [
+      await riderCash(tx, rider.id),
+      await goingCommission(tx, rider.id),
+      await tx
+        .select({ id: orders.id })
+        .from(orders)
+        .where(and(eq(orders.riderId, rider.id), cameBackUnsettled)),
+    ];
+    const unsettled = new Set(cameBack.map((one) => one.id));
+    const settled = shown.filter((id) => unsettled.has(id));
+    const fee = Number(rider.fee ?? 0);
+    const paid = fee > 0 ? settled.filter((id) => pay.has(id)) : [];
+    const commission = cents(trip.fees + fee * paid.length);
+    if (
+      !(Math.abs(seenHeld - holds) <= 0.005) ||
+      !(Math.abs(seenCommission - commission) <= 0.005) ||
+      settled.length !== shown.length
+    ) {
+      return { error: CHANGED } as const;
+    }
+    if (trip.count === 0 && settled.length === 0 && holds <= 0.004) {
+      return { error: `${rider.name} has nothing to settle.` } as const;
+    }
+    // What is to come after the rider's pay. Nothing, when the pay is all
+    // the cash (or more: the rest is owed to the rider).
+    const due = Math.max(cents(holds - commission), 0);
+    if (sum > due + 0.004) {
       return {
         error:
-          holds > 0
-            ? `${rider.name} only holds ${formatMoney(holds)}.`
-            : `${rider.name} holds no cash. (Cash they wrote as handed over is confirmed in the list below.)`,
+          due > 0
+            ? `After the commission of ${rider.name} only ${formatMoney(due)} is to come.`
+            : `After the commission of ${rider.name} no cash is to come: enter 0.`,
       } as const;
+    }
+    if (trip.count === 0 && settled.length === 0 && sum <= 0) {
+      return { error: "Enter the cash you received, more than 0." } as const;
     }
     const [made] = await tx
       .insert(riderHandovers)
@@ -128,6 +183,7 @@ export async function receiveCash(
         riderId: rider.id,
         riderName: rider.name,
         amount: sum.toFixed(2),
+        commission: commission.toFixed(2),
         toUserId: user.id,
         toName: user.name,
         day: todayIn(timezone),
@@ -138,17 +194,53 @@ export async function receiveCash(
       })
       .returning({ id: riderHandovers.id });
     // Giving back the cash ends the rider's trip: what was delivered on it
-    // goes with this handover.
+    // goes with this handover, and so do the cancelled orders settled now.
     await endTrip(tx, rider.id, made.id);
-    return { name: rider.name } as const;
+    if (settled.length > 0) {
+      await tx
+        .update(orders)
+        .set({
+          riderCancelHandoverId: made.id,
+          riderCancelPay:
+            paid.length > 0
+              ? sql`case when ${inArray(orders.id, paid)} then ${fee.toFixed(2)}::numeric end`
+              : null,
+        })
+        .where(and(eq(orders.riderId, rider.id), inArray(orders.id, settled)));
+    }
+    const bill: Bill = {
+      rider: rider.name,
+      held: holds,
+      delivered: trip.count,
+      paid: paid.length,
+      unpaid: settled.length - paid.length,
+      commission,
+      amount: cents(sum),
+      left: cents(holds - commission - sum),
+    };
+    return { bill } as const;
   });
-  if ("error" in answer) return { error: answer.error };
+  if ("error" in answer) {
+    pagesChanged();
+    return { error: answer.error };
+  }
+  const { bill } = answer;
+  const parts = [
+    `${bill.delivered} ${bill.delivered === 1 ? "delivery" : "deliveries"}`,
+    ...(bill.paid > 0 ? [`${bill.paid} cancelled paid`] : []),
+    ...(bill.unpaid > 0 ? [`${bill.unpaid} cancelled not paid`] : []),
+  ];
   await audit(user, {
     area: "money",
     action: "rider.cash_received",
-    subject: answer.name,
-    summary: `Received ${formatMoney(sum)} in cash from the rider ${answer.name}` + (note ? `: ${note}` : ""),
+    subject: bill.rider,
+    summary:
+      `Received ${formatMoney(bill.amount)} in cash from the rider ${bill.rider}; ` +
+      `the rider kept ${formatMoney(bill.commission)} as commission (${parts.join(", ")})` +
+      (bill.left > 0.004 ? `; ${formatMoney(bill.left)} is still with the rider` : "") +
+      (bill.left < -0.004 ? `; ${formatMoney(-bill.left)} is owed to the rider` : "") +
+      (note ? `: ${note}` : ""),
   });
   pagesChanged();
-  return { ok: "Recorded." };
+  return { bill };
 }

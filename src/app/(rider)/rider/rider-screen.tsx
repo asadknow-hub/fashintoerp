@@ -503,6 +503,7 @@ export function RiderHome({
   days,
   currency,
   holds,
+  commission,
   today,
   waitingText,
   people,
@@ -514,6 +515,8 @@ export function RiderHome({
   currency: string;
   // The cash with the rider, and what they collected on the trip that is going.
   holds: number;
+  // Their commission on the deliveries of this trip: kept out of the cash.
+  commission: number;
   today: number;
   waitingText: string | null;
   people: { id: string; name: string }[];
@@ -592,7 +595,7 @@ export function RiderHome({
       <CashBox
         currency={currency}
         holds={Math.round((holds + now.extra) * 100) / 100}
-        holdsText={formatMoney(holds + now.extra, currency)}
+        commission={commission}
         waitingText={waitingText}
         todayText={formatMoney(today + now.extra, currency)}
         people={people}
@@ -641,15 +644,17 @@ export function RiderHome({
 function CashBox({
   currency,
   holds,
-  holdsText,
+  commission,
   waitingText,
   todayText,
   people,
   handovers,
 }: {
   currency: string;
+  // Less than nothing: their pay was more than the cash they collected, and
+  // the office owes them the rest.
   holds: number;
-  holdsText: string;
+  commission: number;
   // Handed over by the rider's own word, not confirmed by the office yet.
   waitingText: string | null;
   todayText: string;
@@ -672,6 +677,9 @@ function CashBox({
       setNote("");
     }
   }
+  // What is theirs to hand over: the cash, less their commission.
+  const due = Math.max(Math.round((holds - commission) * 100) / 100, 0);
+  const holdsText = formatMoney(Math.max(holds, 0), currency);
   return (
     <section data-rider-cash className="overflow-hidden rounded-2xl bg-[#0e2e2b] text-white shadow-sm">
       <div className="flex items-end gap-3 px-4 pt-4">
@@ -690,6 +698,18 @@ function CashBox({
           </b>
         </div>
       </div>
+      {holds < -0.004 ? (
+        <p className="px-4 pt-1.5 text-xs text-emerald-100" data-rider-owed>
+          The office owes you <b className="text-white">{formatMoney(-holds, currency)}</b> of your commission.
+        </p>
+      ) : (
+        commission > 0 && (
+          <p className="px-4 pt-1.5 text-xs text-emerald-100" data-rider-commission>
+            Your commission this trip: <b className="text-white">{formatMoney(commission, currency)}</b>, yours to
+            keep. To hand over: <b className="text-white" data-rider-due>{formatMoney(due, currency)}</b>
+          </p>
+        )
+      )}
       {waitingText && (
         <p className="px-4 pt-1.5 text-xs text-amber-200" data-rider-waiting>
           {waitingText} handed over, waiting for the office to confirm.
@@ -700,14 +720,14 @@ function CashBox({
           <button
             type="button"
             data-rider-handover
-            disabled={holds <= 0}
+            disabled={due <= 0}
             onClick={() => {
-              setAmount(holds.toFixed(2));
+              setAmount(due.toFixed(2));
               setOpen(true);
             }}
             className="w-full cursor-pointer rounded-xl bg-white px-3 py-3 text-sm font-extrabold text-[#0e2e2b] disabled:cursor-default disabled:bg-white/20 disabled:text-white/60"
           >
-            {holds > 0 ? "Hand over cash" : "No cash to hand over"}
+            {due > 0 ? "Hand over cash" : "No cash to hand over"}
           </button>
         ) : (
           <form
