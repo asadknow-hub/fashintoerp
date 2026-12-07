@@ -1564,6 +1564,43 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       await staff.locator(`[data-board]:visible [data-card="${order(a, "number")}"]`).waitFor();
       const all = await onBoard();
       check("board: it can be narrowed to one rider, all riders, or one delivery company", choices.includes("All companies and riders") && choices.includes("All riders") && choices.includes("Bilal Rider") && has(ofBilal, a) && has(ofBilal, b) && !has(ofBilal, c) && !has(ofBilal, d) && has(ofRiders, a) && has(ofRiders, c) && !has(ofRiders, d) && has(ofCompany, d) && !has(ofCompany, a) && !has(ofCompany, c) && has(all, a) && has(all, d) && !staff.url().includes("with="), [choices, ofBilal, ofRiders, ofCompany].join(" / "));
+      // ... and to the cities that are ticked, one or several.
+      const [cityA, cityD] = [order(a, "city"), order(d, "city")];
+      sql(`update orders set city = 'Ajman' where id = '${a}'`);
+      sql(`update orders set city = 'Fujairah' where id = '${d}'`);
+      await staff.reload();
+      const cities = staff.locator("main:visible [data-board-cities]");
+      const cityButton = cities.locator("button").first();
+      const noneLabel = await flat(cityButton);
+      await cityButton.click();
+      const offered = await cities.locator("[data-city]").evaluateAll((all) => all.map((one) => one.getAttribute("data-city")).join("|"));
+      await cities.locator('[data-city="Ajman"]').click();
+      await staff.waitForURL(/city=Ajman/);
+      await staff.locator(`[data-board]:visible [data-card="${order(d, "number")}"]`).waitFor({ state: "detached" });
+      const ofAjman = await onBoard();
+      const oneLabel = await flat(cityButton);
+      await cities.locator('[data-city="Fujairah"]').click();
+      await staff.locator(`[data-board]:visible [data-card="${order(d, "number")}"]`).waitFor();
+      const ofBoth = await onBoard();
+      const twoLabel = await flat(cityButton);
+      const ticked = await cities.locator('[data-city][aria-selected="true"]').count();
+      // (with a rider chosen as well, both count)
+      await pick.selectOption("riders");
+      await staff.locator(`[data-board]:visible [data-card="${order(d, "number")}"]`).waitFor({ state: "detached" });
+      const ofBothRiders = await onBoard();
+      await pick.selectOption("");
+      await staff.locator(`[data-board]:visible [data-card="${order(d, "number")}"]`).waitFor();
+      if ((await cityButton.getAttribute("aria-expanded")) !== "true") await cityButton.click();
+      await cities.locator("[data-cities-clear]").click();
+      await staff.locator(`[data-board]:visible [data-card="${order(c, "number")}"]`).waitFor();
+      const allCities = await onBoard();
+      await staff.keyboard.press("Escape");
+      check("board: it can be narrowed to one city or several, picked from the cities that have orders on it",
+        noneLabel === "All cities" && offered.split("|").includes("Ajman") && offered.split("|").includes("Fujairah") && oneLabel === "Ajman" && has(ofAjman, a) && !has(ofAjman, d) && !has(ofAjman, c) && twoLabel === "2 cities" && ticked === 2 && has(ofBoth, a) && has(ofBoth, d) && !has(ofBoth, c) && has(ofBothRiders, a) && !has(ofBothRiders, d) && has(allCities, a) && has(allCities, c) && has(allCities, d) && !staff.url().includes("city=") && (await cities.locator("[data-city]").count()) === 0,
+        [noneLabel, offered, oneLabel, twoLabel, ticked, ofAjman, ofBoth, ofBothRiders].join(" / "));
+      sql(`update orders set city = ${cityA ? `'${cityA}'` : "null"} where id = '${a}'`);
+      sql(`update orders set city = ${cityD ? `'${cityD}'` : "null"} where id = '${d}'`);
+      await staff.reload();
     }
 
     // The rider signs in on a phone.

@@ -366,7 +366,7 @@ export function AwbWaiting({ count }: { count: number }) {
       type="button"
       data-awb-banner
       onClick={openAwb}
-      className="min-w-0 flex-1 cursor-pointer truncate rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-left text-xs font-semibold text-amber-950 hover:bg-amber-100"
+      className="min-w-0 flex-1 cursor-pointer truncate rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-left text-xs font-semibold text-amber-950 hover:bg-amber-100 md:min-w-64"
     >
       Waiting for you to confirm that everything uploaded in the delivery system ({count}{" "}
       {count === 1 ? "order" : "orders"} exported). Click to confirm.

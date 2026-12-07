@@ -41,6 +41,7 @@ import { getPrefs } from "@/lib/settings";
 import { waitingForStock } from "@/lib/shelf";
 import { RememberList } from "./list-place";
 import { OrderActions, type OrderCard } from "./order-actions";
+import { BoardCities } from "./board-cities";
 import { BoardFilter } from "./board-filter";
 import { OrderBoard } from "./order-board";
 import { EditInstruction } from "./instruction-edit";
@@ -135,8 +136,21 @@ export default async function OrdersPage({
     params.view === "board" && (withTyped === "riders" || (/^[cr]:/.test(withTyped) && isUuid(withTyped.slice(2))))
       ? withTyped
       : "";
+  // On the board: only the orders of the cities ticked ("" is "no city").
+  const cityTyped = params.view === "board" && typeof params.city === "string" ? params.city : "";
+  const boardCities = cityTyped
+    ? [...new Set(cityTyped.split("|").map((name) => name.trim().slice(0, 80)))].slice(0, 40)
+    : [];
   if (logistics && (params.view !== "board" || params.product || params.status)) {
-    redirect("/orders?" + new URLSearchParams({ view: "board", ...(q && { q }), ...(carrier && { with: carrier }) }));
+    redirect(
+      "/orders?" +
+        new URLSearchParams({
+          view: "board",
+          ...(q && { q }),
+          ...(carrier && { with: carrier }),
+          ...(boardCities.length > 0 && { city: boardCities.join("|") }),
+        }),
+    );
   }
   const status = typeof params.status === "string" ? params.status : "";
   const filter = filters.find((f) => f.key === status) ?? filters[0];
@@ -229,16 +243,19 @@ export default async function OrdersPage({
         )
       : undefined,
   );
+  // An order's city as the board's filter names it ("": none written).
+  const cityName = sql<string>`coalesce(nullif(btrim(${orders.city}), ''), '')`;
+  // The board: everything still on its way, plus what was delivered this week.
+  const onBoard = or(
+    inArray(orders.status, ["new", "confirmed", "packed", "shipped"]),
+    and(
+      eq(orders.status, "delivered"),
+      sql`coalesce(${orders.deliveredAt}, ${orders.createdAt}) >= now() - interval '7 days'`,
+    ),
+  );
   const where = and(
     board
-      ? // Everything still on its way, plus what was delivered this week.
-        or(
-          inArray(orders.status, ["new", "confirmed", "packed", "shipped"]),
-          and(
-            eq(orders.status, "delivered"),
-            sql`coalesce(${orders.deliveredAt}, ${orders.createdAt}) >= now() - interval '7 days'`,
-          ),
-        )
+      ? onBoard
       : filter.statuses
         ? inArray(orders.status, filter.statuses)
         : filter.key === "nostock"
@@ -253,8 +270,36 @@ export default async function OrdersPage({
         : carrier.startsWith("r:")
           ? eq(orders.riderId, carrier.slice(2))
           : undefined,
+    boardCities.length > 0 ? inArray(cityName, boardCities) : undefined,
     rest,
   );
+  // The cities the board can be narrowed to: the ones that have an order on
+  // it now (with the company or rider chosen), the most orders first, and
+  // the ones ticked.
+  const cityRows = board
+    ? await db
+        .select({ name: cityName, count: count() })
+        .from(orders)
+        .where(
+          and(
+            onBoard,
+            carrier === "riders"
+              ? isNotNull(orders.riderId)
+              : carrier.startsWith("c:")
+                ? eq(orders.deliveryCompanyId, carrier.slice(2))
+                : carrier.startsWith("r:")
+                  ? eq(orders.riderId, carrier.slice(2))
+                  : undefined,
+          ),
+        )
+        .groupBy(cityName)
+        .orderBy(desc(count()), cityName)
+        .limit(200)
+    : [];
+  const cityChoices = [
+    ...cityRows,
+    ...boardCities.filter((name) => !cityRows.some((row) => row.name === name)).map((name) => ({ name, count: 0 })),
+  ];
   // The riders the board can be narrowed to: the ones who can be given
   // orders, and anyone who still has one on the board.
   const boardStamp = board ? await boardPulse() : "";
@@ -713,9 +758,10 @@ export default async function OrdersPage({
           {awbWaiting > 0 ? (
             <AwbWaiting count={awbWaiting} />
           ) : (
-            <p className="min-w-0 flex-1 truncate text-xs text-stone-500" data-order-hint>
+            // (With no room left for it beside the filters, the hint is left out.)
+            <p className="@container min-w-0 flex-1 truncate text-xs text-stone-500" data-order-hint>
               <span className="md:hidden">Tap an order to update it. The arrow marks it Dispatched.</span>
-              <span className="max-md:hidden">
+              <span className="max-md:hidden @max-[9rem]:invisible">
                 Click an order to see its details and update it, or drag it to its next step. The
                 arrow marks an order Dispatched in one click.
               </span>
@@ -735,6 +781,7 @@ export default async function OrdersPage({
               companies={companies.filter((one) => one.active || carrier === "c:" + one.id)}
               riders={boardRiders}
             />
+            <BoardCities chosen={boardCities} cities={cityChoices} />
             <OrderSearch q={q} />
           </div>
         </div>
