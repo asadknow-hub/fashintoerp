@@ -749,24 +749,13 @@ export default async function OrdersPage({
       )}
 
       {board ? (
-        // The board is one screen: only its search, beside a line on how
-        // it is used. (Create Order and the list are in the menu.)
+        // The board is one screen: only its filters, search and tools.
+        // (Create Order and the list are in the menu.)
         <div
           className="mb-2 flex items-center gap-2 max-md:flex-col-reverse max-md:items-stretch md:flex-wrap"
           data-order-controls
         >
-          {awbWaiting > 0 ? (
-            <AwbWaiting count={awbWaiting} />
-          ) : (
-            // (With no room left for it beside the filters, the hint is left out.)
-            <p className="@container min-w-0 flex-1 truncate text-xs text-stone-500" data-order-hint>
-              <span className="md:hidden">Tap an order to update it. The arrow marks it Dispatched.</span>
-              <span className="max-md:hidden @max-[9rem]:invisible">
-                Click an order to see its details and update it, or drag it to its next step. The
-                arrow marks an order Dispatched in one click.
-              </span>
-            </p>
-          )}
+          {awbWaiting > 0 && <AwbWaiting count={awbWaiting} />}
           {/* The board's tools: on a phone they slide sideways in one row; on
               a narrow laptop they take a line of their own, on the right. */}
           <div className="m-slide flex shrink-0 items-center gap-2 md:order-3 md:ml-auto md:max-w-full md:flex-wrap md:justify-end" data-board-tools>
