@@ -12,6 +12,7 @@ import { riderPulse } from "@/lib/pulse";
 import { riderCash } from "@/lib/riders";
 import { roleLabel } from "@/lib/roles";
 import { getPrefs, getSettings } from "@/lib/settings";
+import { areaSpot } from "@/lib/uae-areas";
 import { type Handover, RiderHome, type RiderOrderCard } from "./rider-screen";
 
 export const metadata = { title: "My deliveries" };
@@ -171,6 +172,7 @@ export default async function RiderPage() {
       city: row.city,
       area: row.area,
       street: row.street ?? (row.city || row.area ? null : row.address),
+      spot: areaSpot(row.city, row.area, row.street ?? row.address),
       instruction: row.instruction,
       exchange: row.exchangeOfId !== null,
       items: pieces,

@@ -2232,33 +2232,34 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await street.close();
   }
 
-  /* ---------- The rider's map: a pin for each city, with how many deliveries ---------- */
+  /* ---------- The rider's map: a street map with a numbered pin for each place, in the order to go ---------- */
   {
     const bilal = sql("select id from users where email = 'bilal.rider@example.com'");
     const made = [];
-    for (const n of [1, 2, 3, 4]) made.push(await newOrder(staff, `Map Customer ${n}`, `+97150111003${n}`, [["White", "M", 1]], null));
+    for (const n of [1, 2, 3, 4, 5, 6]) made.push(await newOrder(staff, `Map Customer ${n}`, `+97150111003${n}`, [["White", "M", 1]], null));
     const put = (id, status, city, area) =>
       sql(`update orders set status = '${status}', portal_at = now(), dispatched_at = ${status === "shipped" ? "now()" : "null"}, rider_id = '${bilal}', rider_name = 'Bilal Rider', city = '${city}', area = '${area}' where id = '${id}'`);
     put(made[0], "shipped", "Dubai", "Business Bay");
-    put(made[1], "confirmed", "Sharjah", "Al Nahda");
-    // (a city written the delivery company's way, and a place that is no city of the map)
-    put(made[2], "shipped", "ras al kaimah", "Al Nakheel");
+    // (areas spelled another way than the list has them, and a city written the delivery company's way)
+    put(made[1], "confirmed", "Sharjah", "Al Nahdah");
+    put(made[2], "shipped", "ras al kaimah", "Al Nakeel");
+    // (a town that is no city of the order screen, an area nobody knows, and a place outside the country)
     put(made[3], "shipped", "Hatta Town", "Hatta");
-    // What the map should say, counted straight from the orders.
-    const counted = () => {
-      const byCity = {};
-      for (const line of sql(`select coalesce(city, '') || '|' || count(*) from orders where rider_id = '${bilal}' and status in ('new', 'confirmed', 'packed', 'shipped') group by city`).split("\n").filter(Boolean)) {
-        const [city, n] = line.split("|");
-        const name = city === "ras al kaimah" ? "Ras Al Khaimah" : ["Dubai", "Sharjah", "Ajman", "Abu Dhabi", "Al Ain", "Fujairah", "Umm Al Quwain", "Ras Al Khaimah"].includes(city) ? city : "Other places";
-        byCity[name] = (byCity[name] ?? 0) + Number(n);
-      }
-      return byCity;
-    };
-    const want = counted();
-    const total = Object.values(want).reduce((a, b) => a + b, 0);
-    const cities = Object.keys(want).filter((name) => name !== "Other places").length;
+    put(made[4], "shipped", "Dubai", "Zzz Tower");
+    sql(`update orders set street = 'Unit 9' where id = '${made[4]}'`);
+    put(made[5], "shipped", "Muscat", "Ruwi");
+    // What is to deliver now, counted straight from the orders.
+    const counted = () => Number(sql(`select count(*) from orders where rider_id = '${bilal}' and status in ('new', 'confirmed', 'packed', 'shipped') and (rider_scheduled_for is null or rider_scheduled_for <= current_date)`));
+    const total = counted();
 
-    const road = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    // The rider is in Ras Al Khaimah, and lets the map know where they are when asked.
+    const road = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, geolocation: { latitude: 25.8, longitude: 55.975 }, permissions: ["geolocation"] });
+    // The pictures of the streets come from OpenStreetMap: not fetched in a test.
+    let tiles = 0;
+    await road.route(/tile\.openstreetmap\.org/, (route) => {
+      tiles++;
+      return route.fulfill({ contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64") });
+    });
     const rider = await road.newPage();
     rider.on("pageerror", (err) => errors.push(String(err)));
     rider.on("console", (m) => m.type() === "error" && errors.push(m.text()));
@@ -2272,41 +2273,78 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     const says = await flat(button);
     await button.click();
     const sheet = rider.locator("[data-rider-map-sheet]");
-    await sheet.locator("[data-map]").waitFor();
-    const pins = await sheet.locator("[data-map-pin]").evaluateAll((all) => all.map((pin) => {
+    await sheet.locator("[data-map][data-map-ready]").waitFor();
+    await sheet.locator("[data-map-pin]").first().waitFor();
+    const readPins = () => sheet.locator("[data-map-pin]").evaluateAll((all) => all.map((pin) => {
       const box = pin.getBoundingClientRect();
-      const [x, y] = pin.dataset.mapAt.split(" ").map(Number);
-      return { name: pin.dataset.mapPin, count: Number(pin.dataset.mapCount), x, y, said: pin.innerText.replace(/\s+/g, " ").trim(), box: [box.left, box.top, box.right, box.bottom] };
+      return { key: pin.dataset.mapPin, name: pin.dataset.mapName, number: Number(pin.dataset.mapNumber), count: Number(pin.dataset.mapCount), said: pin.innerText.trim(), x: (box.left + box.right) / 2, y: (box.top + box.bottom) / 2, box: [box.left, box.top, box.right, box.bottom] };
     }));
-    const shown = Object.fromEntries(pins.map((pin) => [pin.name, pin.count]));
-    const wantPins = Object.fromEntries(Object.entries(want).filter(([name]) => name !== "Other places"));
-    check("rider map: the Map button says how many deliveries in how many cities, and the map has a pin for each city with its count", says === `Map ${total} deliveries in ${cities} cities ${total}` && JSON.stringify(Object.entries(shown).sort()) === JSON.stringify(Object.entries(wantPins).sort()) && pins.every((pin) => pin.said === `${pin.count} ${pin.name}`) && (await flat(rider.locator('[role="dialog"]'))).includes(`${total} still to deliver, in ${cities} cities`), says + " | " + JSON.stringify(shown) + " want " + JSON.stringify(want));
+    const readList = () => sheet.locator("[data-map-stop]").evaluateAll((rows) => rows.map((row) => ({ key: row.dataset.mapStop, name: row.dataset.mapName, number: Number(row.dataset.mapNumber), text: row.innerText.replace(/\s+/g, " ").trim() })));
+    const pins = await readPins();
+    const list = await readList();
+    const offText = await flat(sheet.locator("[data-map-off]"));
+    const onMap = pins.reduce((sum, pin) => sum + pin.count, 0);
+    check("rider map: the button says how many deliveries at how many stops; every delivery is at a pin of the map, or listed as not on it",
+      says === `Map and route ${total} deliveries, ${pins.length} stops ${total}` && (await flat(rider.locator('[role="dialog"]'))).includes(`${total} to deliver, at ${pins.length} stops`) && onMap + 1 === total && offText.includes("Not on the map (1)") && offText.includes("Map Customer 6") && offText.includes("Ruwi, Muscat") && tiles > 0,
+      says + " | on the map " + onMap + " of " + total + " | " + offText + " | tiles " + tiles);
 
     const at = Object.fromEntries(pins.map((pin) => [pin.name, pin]));
+    const row = Object.fromEntries(list.map((stop) => [stop.name, stop]));
+    check("rider map: each order is at its own area, found however it was spelled (Al Nahdah, Al Nakeel under 'ras al kaimah', Hatta of 'Hatta Town')",
+      Boolean(at["Business Bay"] && at["Al Nahda"] && at["Al Nakheel"] && at.Hatta) && row["Al Nahda"].text.includes("Al Nahda · Sharjah") && row["Al Nahda"].text.includes("Map Customer 2") && row["Al Nahda"].text.includes("1 to pick up") && row["Al Nakheel"].text.includes("Al Nakheel · Ras Al Khaimah") && row["Al Nakheel"].text.includes("1 out for delivery") && row.Hatta.text.includes("Hatta · Dubai") && row.Hatta.text.includes("Map Customer 4"),
+      JSON.stringify(list.map((stop) => stop.text.slice(0, 60))));
+    check("rider map: an area that is not in the list is shown in the middle of its city, and says so",
+      Boolean(row.Dubai) && row.Dubai.text.includes("Dubai: area not on the map") && row.Dubai.text.includes("Map Customer 5") && row.Dubai.text.includes("Zzz Tower") && row.Dubai.text.includes("the pin is in the middle of Dubai"), row.Dubai?.text);
+
     const frame = await sheet.locator("[data-map]").evaluate((map) => { const b = map.getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom]; });
-    const apart = pins.every((a, i) => pins.every((b, j) => i >= j || a.box[2] <= b.box[0] || b.box[2] <= a.box[0] || a.box[3] <= b.box[1] || b.box[3] <= a.box[1]));
-    const inside = pins.every((pin) => pin.x >= 0 && pin.x <= 360 && pin.y >= 0 && pin.y <= 270 && pin.box[0] >= frame[0] && pin.box[2] <= frame[2] && pin.box[1] >= frame[1] && pin.box[3] <= frame[3]);
-    check("rider map: the cities are where they are (Sharjah up the coast from Dubai, Ras Al Khaimah beyond it); the names fit on the map without covering each other", at.Sharjah.x > at.Dubai.x && at.Sharjah.y < at.Dubai.y && at["Ras Al Khaimah"].x > at.Sharjah.x && at["Ras Al Khaimah"].y < at.Sharjah.y && apart && inside, JSON.stringify(pins.map((pin) => [pin.name, pin.x, pin.y, pin.box.map(Math.round)])));
+    const inside = pins.every((pin) => pin.box[0] >= frame[0] && pin.box[2] <= frame[2] && pin.box[1] >= frame[1] && pin.box[3] <= frame[3]);
+    check("rider map: the places are where they are (Al Nahda up the coast from Business Bay, Ras Al Khaimah beyond it, Hatta inland to the south-east), all on the map",
+      at["Al Nahda"].x > at["Business Bay"].x && at["Al Nahda"].y < at["Business Bay"].y && at["Al Nakheel"].x > at["Al Nahda"].x && at["Al Nakheel"].y < at["Al Nahda"].y && at.Hatta.x > at["Business Bay"].x && at.Hatta.y > at["Business Bay"].y && inside,
+      JSON.stringify(pins.map((pin) => [pin.name, Math.round(pin.x), Math.round(pin.y)])));
 
-    const dubai = await flat(sheet.locator('[data-map-city="Dubai"]'));
-    const other = await flat(sheet.locator('[data-map-city="Other places"]'));
-    const order = (await sheet.locator("[data-map-city]").evaluateAll((rows) => rows.map((row) => row.dataset.mapCity))).join("|");
-    check("rider map: under the map each city has its areas and what is still to do; a place that is no city of the map is listed last, without a pin", dubai.startsWith(`${want.Dubai} Dubai`) && dubai.includes("out for delivery") && dubai.includes("Business Bay") && other.includes("Hatta, Hatta Town") && other.includes("Not in a city of the map.") && order.endsWith("|Other places") && (await sheet.locator('[data-map-pin="Other places"]').count()) === 0 && (await flat(sheet.locator('[data-map-city="Ras Al Khaimah"]'))).includes("Al Nakheel"), dubai + " | " + other + " | " + order);
+    const numbered = (some) => some.map((one) => one.number).sort((a, b) => a - b).join(",") === some.map((_, i) => i + 1).join(",");
+    const between = (a, b, c) => (a < b && b < c) || (a > b && b > c);
+    check("rider map: the stops are numbered in the order to go to them, the same on the pins and in the list, along the coast and not to and fro",
+      numbered(pins) && pins.every((pin) => pin.said === String(pin.number)) && list.map((stop) => stop.number).join(",") === list.map((_, i) => i + 1).join(",") && pins.every((pin) => list.find((stop) => stop.key === pin.key)?.number === pin.number) && between(at["Business Bay"].number, at["Al Nahda"].number, at["Al Nakheel"].number),
+      JSON.stringify(list.map((stop) => [stop.number, stop.name])));
 
-    await sheet.locator('[data-map-pin="Sharjah"]').click();
-    const pressed = (await sheet.locator('[data-map-pin="Sharjah"]').getAttribute("aria-pressed")) === "true" && (await sheet.locator('[data-map-city="Sharjah"]').getAttribute("class")).includes("border-brand") && !(await sheet.locator('[data-map-city="Dubai"]').getAttribute("class")).includes("border-brand");
+    const links = await sheet.locator("[data-map-route]").evaluateAll((all) => all.map((a) => [a.innerText.trim(), a.href, a.target]));
+    const first = new URL(links[0][1]);
+    const wantParts = Math.ceil(pins.length / 10);
+    const firstStops = (first.searchParams.get("waypoints") ?? "").split("|").filter(Boolean).length + 1;
+    check("rider map: the whole round opens in Google Maps (from where the rider is, through the stops in their order)",
+      links.length === wantParts && first.origin + first.pathname === "https://www.google.com/maps/dir/" && first.searchParams.get("api") === "1" && !first.searchParams.has("origin") && firstStops === Math.ceil(pins.length / wantParts) && /^-?\d+\.\d+,-?\d+\.\d+$/.test(first.searchParams.get("destination")) && links[0][2] === "_blank" && (wantParts > 1 || links[0][0] === "Open route in Google Maps"),
+      JSON.stringify(links));
+
+    // Starting from where the rider is: the nearest place comes first.
+    await sheet.locator("[data-map-from-me]").click();
+    await sheet.locator('[data-map-from-me][aria-pressed="true"]').waitFor();
+    await sheet.locator("[data-map-me]").waitFor();
+    const fromMe = await readList();
+    const meRow = Object.fromEntries(fromMe.map((stop) => [stop.name, stop.number]));
+    check("rider map: 'Start from where I am' begins with the place nearest to the rider and goes on from there",
+      meRow["Al Nakheel"] === 1 && meRow["Al Nahda"] < meRow["Business Bay"] && (await flat(sheet.locator("[data-map-hint]"))).includes("starting from where you are") && (await flat(sheet.locator("[data-map-from-me]"))) === "Starting from where I am",
+      JSON.stringify(fromMe.map((stop) => [stop.number, stop.name])));
+
+    const nahda = at["Al Nahda"].key;
+    await sheet.locator(`[data-map-pin="${nahda}"]`).evaluate((pin) => pin.click());
+    await sheet.locator(`[data-map-pin="${nahda}"][aria-pressed="true"]`).waitFor();
+    const pressed = (await sheet.locator(`[data-map-stop="${nahda}"]`).getAttribute("class")).includes("border-brand") && !(await sheet.locator(`[data-map-stop="${at["Business Bay"].key}"]`).getAttribute("class")).includes("border-brand") && (await flat(sheet.locator("[data-map-label]"))) === "Al Nahda";
     const fits = await rider.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
-    check("rider map: tapping a pin picks out its city in the list; the map fits a phone", pressed && fits);
+    check("rider map: tapping a pin names its place and picks it out in the list; the map fits a phone", pressed && fits);
     await rider.locator('[role="dialog"] button[aria-label="Close"]').click();
 
     // A delivery made is off the map by itself.
     sql(`update orders set status = 'delivered', delivered_at = now(), rider_cash = cod_amount where id = '${made[0]}'`);
-    const after = counted();
     await rider.locator(`[data-rider-map]:has-text("${total - 1} deliveries")`).waitFor({ timeout: 15000 });
     await button.click();
-    await sheet.locator("[data-map]").waitFor();
-    const dubaiNow = (await sheet.locator('[data-map-pin="Dubai"]').count()) ? Number(await sheet.locator('[data-map-pin="Dubai"]').getAttribute("data-map-count")) : 0;
-    check("rider map: after a delivery the count goes down by itself", dubaiNow === (after.Dubai ?? 0) && dubaiNow === want.Dubai - 1, dubaiNow + " " + JSON.stringify(after));
+    await sheet.locator("[data-map][data-map-ready]").waitFor();
+    await sheet.locator("[data-map-pin]").first().waitFor();
+    const after = await readPins();
+    const bay = after.find((pin) => pin.name === "Business Bay");
+    check("rider map: after a delivery it is off the map by itself, and the map still starts from where the rider is",
+      counted() === total - 1 && after.reduce((sum, pin) => sum + pin.count, 0) === onMap - 1 && (bay?.count ?? 0) === at["Business Bay"].count - 1 && (await sheet.locator('[data-map-from-me][aria-pressed="true"]').count()) === 1,
+      JSON.stringify(after.map((pin) => [pin.name, pin.count])));
     await road.close();
   }
 

@@ -40,6 +40,10 @@ export type RiderOrderCard = {
   city: string | null;
   area: string | null;
   street: string | null;
+  // Where it is on the map: its area, found in the system's list of the
+  // areas of the UAE (the middle of the city, `rough`, when the area is not
+  // in it). Nothing when even the city is not known.
+  spot: { lat: number; lon: number; name: string; city: string; rough: boolean } | null;
   instruction: string | null;
   // It replaces an earlier order: the old pieces come back with the rider.
   exchange: boolean;

@@ -1,0 +1,555 @@
+{
+ "places": [
+  [
+   "Abu Dhabi",
+   "Al Bahia",
+   24.514,
+   54.6631
+  ],
+  [
+   "Abu Dhabi",
+   "Al Hudayriat",
+   24.4171,
+   54.3603
+  ],
+  [
+   "Abu Dhabi",
+   "Al Maqtaa",
+   24.4346,
+   54.4544
+  ],
+  [
+   "Abu Dhabi",
+   "Al Markaziyah",
+   24.4838,
+   54.3506
+  ],
+  [
+   "Abu Dhabi",
+   "Al Muroor",
+   24.4712,
+   54.3779
+  ],
+  [
+   "Abu Dhabi",
+   "Al Raha Beach",
+   24.4859,
+   54.6009
+  ],
+  [
+   "Abu Dhabi",
+   "Al Rowdah",
+   24.4489,
+   54.3592
+  ],
+  [
+   "Abu Dhabi",
+   "Corniche",
+   24.4858,
+   54.348
+  ],
+  [
+   "Abu Dhabi",
+   "Electra",
+   24.4967,
+   54.3765
+  ],
+  [
+   "Abu Dhabi",
+   "Hamdan Street",
+   24.5008,
+   54.379
+  ],
+  [
+   "Abu Dhabi",
+   "Mussafah",
+   24.3738,
+   54.4879
+  ],
+  [
+   "Abu Dhabi",
+   "Saadiyat Island",
+   24.546,
+   54.4437
+  ],
+  [
+   "Abu Dhabi",
+   "Tourist Club Area",
+   24.4891,
+   54.3733
+  ],
+  [
+   "Ajman",
+   "Ajman Corniche",
+   25.4193,
+   55.4428
+  ],
+  [
+   "Ajman",
+   "Ajman Industrial",
+   25.3756,
+   55.4711
+  ],
+  [
+   "Ajman",
+   "Al Tallah",
+   25.3822,
+   55.5028
+  ],
+  [
+   "Ajman",
+   "Al Zorah",
+   25.422,
+   55.492
+  ],
+  [
+   "Ajman",
+   "City Centre Ajman",
+   25.3997,
+   55.4791
+  ],
+  [
+   "Ajman",
+   "Masfout",
+   24.8154,
+   56.0971
+  ],
+  [
+   "Al Ain",
+   "Al Sanaiya",
+   24.1939,
+   55.7645
+  ],
+  [
+   "Al Ain",
+   "Al Shuwaib",
+   24.747,
+   55.8156
+  ],
+  [
+   "Al Ain",
+   "Al Yahar",
+   24.2195,
+   55.5361
+  ],
+  [
+   "Al Ain",
+   "Mezyad",
+   24.0602,
+   55.8439
+  ],
+  [
+   "Al Ain",
+   "Um Ghafa",
+   24.091,
+   55.8968
+  ],
+  [
+   "Al Ain",
+   "Zakher",
+   24.135,
+   55.6854
+  ],
+  [
+   "Dubai",
+   "Al Aweer",
+   25.176,
+   55.5408
+  ],
+  [
+   "Dubai",
+   "Al Habtoor City",
+   25.1831,
+   55.2558
+  ],
+  [
+   "Dubai",
+   "Al Jaddaf",
+   25.2143,
+   55.3245
+  ],
+  [
+   "Dubai",
+   "Al Khail Gate",
+   25.1411,
+   55.2529
+  ],
+  [
+   "Dubai",
+   "Al Waha",
+   25.029,
+   55.2859
+  ],
+  [
+   "Dubai",
+   "Arabian Ranches 3",
+   25.0652,
+   55.3228
+  ],
+  [
+   "Dubai",
+   "DIFC",
+   25.2128,
+   55.2776
+  ],
+  [
+   "Dubai",
+   "Dubai Hills Estate",
+   25.0945,
+   55.2455
+  ],
+  [
+   "Dubai",
+   "Dubai Investment Park",
+   25.0052,
+   55.1557
+  ],
+  [
+   "Dubai",
+   "Dubai Land Residence Complex",
+   25.0854,
+   55.383
+  ],
+  [
+   "Dubai",
+   "Dubai Outsource City",
+   25.1236,
+   55.4252
+  ],
+  [
+   "Dubai",
+   "Dubai Science Park",
+   25.0759,
+   55.2488
+  ],
+  [
+   "Dubai",
+   "Emaar South",
+   24.8547,
+   55.1471
+  ],
+  [
+   "Dubai",
+   "Expo City",
+   24.9635,
+   55.1461
+  ],
+  [
+   "Dubai",
+   "Falcon City",
+   25.0996,
+   55.3394
+  ],
+  [
+   "Dubai",
+   "Ibn Battuta",
+   25.0467,
+   55.1175
+  ],
+  [
+   "Dubai",
+   "Jebel Ali Free Zone",
+   25.0103,
+   55.0878
+  ],
+  [
+   "Dubai",
+   "Jebel Ali Industrial",
+   25.0013,
+   55.0957
+  ],
+  [
+   "Dubai",
+   "La Mer",
+   25.2271,
+   55.2563
+  ],
+  [
+   "Dubai",
+   "Lehbab",
+   25.0294,
+   55.5548
+  ],
+  [
+   "Dubai",
+   "Nad Al Hamar",
+   25.197,
+   55.3744
+  ],
+  [
+   "Dubai",
+   "Old Town",
+   25.1909,
+   55.2778
+  ],
+  [
+   "Dubai",
+   "Silicon Oasis",
+   25.1217,
+   55.3855
+  ],
+  [
+   "Dubai",
+   "Tecom",
+   25.0982,
+   55.1752
+  ],
+  [
+   "Dubai",
+   "The Sustainable City",
+   25.0293,
+   55.28
+  ],
+  [
+   "Dubai",
+   "Tilal Al Ghaf",
+   25.0243,
+   55.2239
+  ],
+  [
+   "Dubai",
+   "Town Square",
+   25.0076,
+   55.2878
+  ],
+  [
+   "Dubai",
+   "Uptown Mirdif",
+   25.2225,
+   55.4271
+  ],
+  [
+   "Dubai",
+   "World Trade Centre",
+   25.2248,
+   55.2851
+  ],
+  [
+   "Fujairah",
+   "Al Bidya",
+   25.438,
+   56.3427
+  ],
+  [
+   "Fujairah",
+   "Al Hilal City",
+   25.1637,
+   56.3452
+  ],
+  [
+   "Fujairah",
+   "Al Siji",
+   25.2469,
+   56.0772
+  ],
+  [
+   "Fujairah",
+   "Dibba",
+   25.5979,
+   56.2777
+  ],
+  [
+   "Fujairah",
+   "Kalba",
+   25.1011,
+   56.3174
+  ],
+  [
+   "Fujairah",
+   "Rul Dhadna",
+   25.5544,
+   56.3451
+  ],
+  [
+   "Fujairah",
+   "Skamkam",
+   25.1632,
+   56.3367
+  ],
+  [
+   "Ras Al Khaimah",
+   "Adhen",
+   25.4638,
+   55.9948
+  ],
+  [
+   "Ras Al Khaimah",
+   "Al Dhait",
+   25.7244,
+   55.9269
+  ],
+  [
+   "Ras Al Khaimah",
+   "Al Hamra",
+   25.6841,
+   55.8231
+  ],
+  [
+   "Ras Al Khaimah",
+   "Al Nakheel",
+   25.7977,
+   55.9697
+  ],
+  [
+   "Ras Al Khaimah",
+   "Al Rams",
+   25.8682,
+   56.0146
+  ],
+  [
+   "Ras Al Khaimah",
+   "Al Saih",
+   25.7937,
+   55.9944
+  ],
+  [
+   "Ras Al Khaimah",
+   "Shamal",
+   25.8175,
+   56.0234
+  ],
+  [
+   "Ras Al Khaimah",
+   "Yasmin Village",
+   25.7424,
+   55.9851
+  ],
+  [
+   "Sharjah",
+   "Al Batayeh",
+   25.187,
+   55.8194
+  ],
+  [
+   "Sharjah",
+   "Al Juraina",
+   25.311,
+   55.492
+  ],
+  [
+   "Sharjah",
+   "Al Mansoura",
+   25.3464,
+   55.3895
+  ],
+  [
+   "Sharjah",
+   "Al Noaf",
+   25.2768,
+   55.5126
+  ],
+  [
+   "Sharjah",
+   "Al Tay",
+   25.228,
+   55.5879
+  ],
+  [
+   "Sharjah",
+   "Hoshi",
+   25.2486,
+   55.5575
+  ],
+  [
+   "Sharjah",
+   "Industrial Area 1",
+   25.3392,
+   55.4048
+  ],
+  [
+   "Sharjah",
+   "Mleiha",
+   25.1352,
+   55.8843
+  ],
+  [
+   "Sharjah",
+   "Nasma",
+   25.2466,
+   55.5883
+  ],
+  [
+   "Umm Al Quwain",
+   "Al Humrah",
+   25.5403,
+   55.5527
+  ],
+  [
+   "Umm Al Quwain",
+   "Al Salamah",
+   25.4941,
+   55.5785
+  ],
+  [
+   "Sharjah",
+   "Tilal City",
+   25.268,
+   55.603
+  ],
+  [
+   "Sharjah",
+   "Sharjah Airport Free Zone",
+   25.325,
+   55.493
+  ],
+  [
+   "Ajman",
+   "Al Rawda",
+   25.3936,
+   55.529
+  ],
+  [
+   "Dubai",
+   "Palm Jebel Ali",
+   25.0,
+   54.99
+  ]
+ ],
+ "same": [
+  [
+   "Sharjah",
+   "Muwaileh",
+   "Muwailih"
+  ],
+  [
+   "Sharjah",
+   "Aljada",
+   "aljada by arada"
+  ],
+  [
+   "Ajman",
+   "Al Hamidiya",
+   "Al Hamidiyah"
+  ],
+  [
+   "Ajman",
+   "Al Mowaihat",
+   "Al Muwaihat"
+  ],
+  [
+   "Ajman",
+   "Al Nuaimiya",
+   "Al Nuaimia"
+  ],
+  [
+   "Al Ain",
+   "Zakher",
+   "Zakhir"
+  ],
+  [
+   "Umm Al Quwain",
+   "UAQ Marina",
+   "Umm Al Quwain Marina"
+  ],
+  [
+   "Dubai",
+   "Jumeirah Lake Towers (JLT)",
+   "Jumeirah Lakes Towers"
+  ],
+  [
+   "Dubai",
+   "Jumeirah Village Circle (JVC)",
+   "Jumeirah Village Circle"
+  ]
+ ]
+}

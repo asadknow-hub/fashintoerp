@@ -756,6 +756,16 @@ const waMessage = (id, text) => ({
   check("area: the dropdown has a search box that narrows the list", allAreas > 10 && marAreas.includes("Dubai Marina") && marAreas.length < allAreas && marAreas.slice(0, -1).every((x) => x.toLowerCase().includes("mar")), marAreas.join(" | "));
   await page.locator('input[aria-label="Search area"]').fill("Zzz Tower");
   check("area: a place that is not in the list can be used as typed", (await areaOptions.allInnerTexts()).map((x) => x.trim()).join("|") === "Use “Zzz Tower”");
+  // every area of the city is in the list (the one the riders' map finds an order's place in), a hundred shown at a time
+  await page.locator('input[aria-label="Search area"]').fill("");
+  await page.locator("[data-search-select]:visible [data-search-more]").waitFor();
+  const shownAreas = await areaOptions.count();
+  const firstAreas = (await areaOptions.allInnerTexts()).slice(0, 3).map((x) => x.trim()).join("|");
+  await page.locator('input[aria-label="Search area"]').fill("nadd hes");
+  const farArea = (await areaOptions.allInnerTexts()).map((x) => x.trim());
+  await page.locator('input[aria-label="Search area"]').fill("mirdiff");
+  const spelledArea = (await areaOptions.allInnerTexts()).map((x) => x.trim());
+  check("area: all the areas of the city can be found by typing, the best-known first, also when spelled another way", shownAreas === 100 && firstAreas === "Al Barsha|Al Furjan|Al Garhoud" && farArea[0] === "Nadd Hessa" && spelledArea[0] === "Mirdif" && spelledArea[spelledArea.length - 1] === "Use “mirdiff”", shownAreas + " " + firstAreas + " | " + farArea.join(",") + " | " + spelledArea.join(","));
   await page.locator('input[aria-label="Search area"]').fill("dubai mari");
   await page.keyboard.press("Enter");
   check("area: Enter picks the match and closes the list", (await areaButton.innerText()).trim() === "Dubai Marina" && (await page.locator("[data-search-select]:visible").count()) === 0 && page.url().endsWith("/orders/new"));

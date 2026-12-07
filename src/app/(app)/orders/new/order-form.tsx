@@ -30,6 +30,7 @@ import {
   startTransition,
   useActionState,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -47,6 +48,7 @@ import {
   variantLabel,
   zeroFirst,
 } from "@/lib/format";
+import { areaChoices, areaSearch } from "@/lib/area-names";
 import { COUNTRIES, DEFAULT_COUNTRY, UAE_AREAS, UAE_CITIES } from "@/lib/locations";
 import { type HeldPiece, piecesOf, piecesPicked } from "@/lib/held";
 import { pieceCost } from "@/lib/offer";
@@ -227,6 +229,33 @@ function PlaceField({
   );
 }
 
+// All the areas of the UAE, city by city (the list the riders' map finds an
+// order's place in). It is large, so it is fetched after the page is up;
+// until then the best-known areas are offered.
+let allAreas: Record<string, string[]> | null = null;
+function useAreas(city: string): string[] {
+  const [all, setAll] = useState(allAreas);
+  useEffect(() => {
+    if (allAreas) return;
+    let gone = false;
+    import("@/data/uae-areas.json").then((file) => {
+      const byCity = (file.default ?? file) as unknown as Record<string, [string, number, number][]>;
+      allAreas = Object.fromEntries(
+        Object.entries(byCity).map(([name, rows]) => [name, areaChoices(UAE_AREAS[name] ?? [], rows.map((row) => row[0]))]),
+      );
+      if (!gone) setAll(allAreas);
+    });
+    return () => {
+      gone = true;
+    };
+  }, []);
+  return all?.[city] ?? UAE_AREAS[city] ?? [];
+}
+
+// No more than this many names are put in the list at once: the rest come
+// by typing a few letters.
+const SHOWN = 100;
+
 // A dropdown with a search box inside it: click it, type a few letters, pick.
 // A name that is not in the list can be used as typed.
 function SearchSelect({
@@ -252,7 +281,8 @@ function SearchSelect({
   const box = useRef<HTMLDivElement>(null);
   const words = query.trim().toLowerCase();
   const typed = query.trim().slice(0, 60);
-  const matches = options.filter((option) => option.toLowerCase().includes(words));
+  const fitting = useMemo(() => areaSearch(options, words), [options, words]);
+  const matches = fitting.slice(0, words ? SHOWN / 2 : SHOWN);
   // Typed something that is not in the list: offer to use it as it is.
   const custom =
     typed && !options.some((option) => option.toLowerCase() === words) ? typed : null;
@@ -362,6 +392,11 @@ function SearchSelect({
                 )}
               </li>
             ))}
+            {fitting.length > matches.length && (
+              <li data-search-more className="px-3 py-1.5 text-xs text-stone-500">
+                {fitting.length - matches.length} more: type a few letters of the name to find it.
+              </li>
+            )}
           </ul>
         </div>
       )}
@@ -1278,6 +1313,7 @@ function Editor({
   };
 
   const inUae = customer.country === DEFAULT_COUNTRY;
+  const areas = useAreas(customer.city);
   const set = (change: Partial<Customer>) => setCustomer((current) => ({ ...current, ...change }));
   const sectionHead = "flex items-center gap-2.5 rounded-t-xl bg-brand-50 px-4 py-3";
   const th = "px-2 py-2.5 text-left text-[13px] font-semibold text-stone-800";
@@ -1792,7 +1828,7 @@ function Editor({
                   label="Area"
                   placeholder="Choose Area"
                   value={customer.area}
-                  options={UAE_AREAS[customer.city] ?? []}
+                  options={areas}
                   emptyText={
                     customer.city
                       ? "No area matches. Type its name to add it."
