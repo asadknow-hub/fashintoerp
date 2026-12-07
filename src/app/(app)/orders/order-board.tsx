@@ -76,6 +76,21 @@ const numberOf = (card: OrderCard) => {
   return digits ? Number(digits) : card.number;
 };
 
+// What the colour of a whole row says, the furthest along first: its
+// packing is on hold (red), it is packed (green), its airway bill is
+// printed (yellow). Packing is only said until the parcel has gone out.
+const toneOf = (card: OrderCard): { key: "hold" | "packed" | "awb"; look: string; words: string } | null => {
+  const waiting = card.stage === "new" || card.stage === "portal";
+  if (waiting && card.packing?.holdAt) {
+    return { key: "hold", look: "bg-red-100", words: `On hold for packing ${card.packing.holdAt}` };
+  }
+  if (waiting && card.packing?.packedAt) {
+    return { key: "packed", look: "bg-emerald-100", words: `Packed ${card.packing.packedAt}` };
+  }
+  if (card.ownAwb?.printed) return { key: "awb", look: "bg-yellow-100", words: card.ownAwb.words };
+  return null;
+};
+
 // Which way an order goes out: with one of our riders, or a delivery company.
 const wayOf = (card: OrderCard): Way => (card.riderId ? "rider" : "company");
 
@@ -197,10 +212,14 @@ export function OrderBoard({
           // (above the tab bar on a phone): what is over that scrolls
           // inside the list.
           <ul className="max-h-[calc(100dvh-11.5rem)] min-h-24 divide-y divide-stone-100 overflow-y-auto max-md:max-h-[calc(100dvh-22rem)]">
-            {mine.map((card) => (
+            {mine.map((card) => {
+              const tone = toneOf(card);
+              return (
               <li
                 key={card.id}
                 data-card={card.number}
+                data-tone={tone?.key ?? ""}
+                title={tone?.words}
                 draggable
                 onDragStart={(event) => {
                   event.dataTransfer.effectAllowed = "move";
@@ -211,14 +230,14 @@ export function OrderBoard({
                   setDragging(null);
                   setOver(null);
                 }}
-                className={"flex items-center " + (dragging === card.id ? "opacity-50" : "")}
+                className={"flex items-center " + (tone?.look ?? "") + (dragging === card.id ? " opacity-50" : "")}
               >
                 <button
                   type="button"
                   onClick={() => setOpened({ id: card.id })}
                   aria-label={`Open order ${card.name}`}
-                  title="See its details and update it"
-                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 px-3 py-2 text-left hover:bg-stone-50"
+                  title={tone ? undefined : "See its details and update it"}
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 px-3 py-2 text-left hover:bg-black/5"
                 >
                   <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand">
                     <Package className="size-4" />
@@ -257,34 +276,14 @@ export function OrderBoard({
                         Exported, to confirm
                       </span>
                     )}
-                    {card.ownAwb && (
+                    {/* (Printed, packed and on hold are said by the colour of the row.) */}
+                    {card.ownAwb && !card.ownAwb.printed && (
                       <span
-                        data-own-awb={card.ownAwb.printed ? "printed" : "missing"}
+                        data-own-awb="missing"
                         title={card.ownAwb.words}
-                        className={
-                          "mt-0.5 mr-1 inline-block rounded px-1.5 py-0.5 text-[11px] font-semibold " +
-                          (card.ownAwb.printed ? "bg-yellow-200 text-yellow-900" : "bg-stone-200 text-stone-700")
-                        }
+                        className="mt-0.5 mr-1 inline-block rounded bg-stone-200 px-1.5 py-0.5 text-[11px] font-semibold text-stone-700"
                       >
-                        {card.ownAwb.printed ? "AWB printed" : "AWB not printed"}
-                      </span>
-                    )}
-                    {(card.stage === "new" || card.stage === "portal") && card.packing?.packedAt && (
-                      <span
-                        data-packed
-                        title={`Packed ${card.packing.packedAt}`}
-                        className="mt-0.5 mr-1 inline-block rounded bg-emerald-100 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-800"
-                      >
-                        Packed
-                      </span>
-                    )}
-                    {(card.stage === "new" || card.stage === "portal") && card.packing?.holdAt && (
-                      <span
-                        data-pack-hold
-                        title={`On hold for packing ${card.packing.holdAt}`}
-                        className="mt-0.5 mr-1 inline-block rounded bg-red-100 px-1.5 py-0.5 text-[11px] font-semibold text-red-800"
-                      >
-                        On hold for packing
+                        AWB not printed
                       </span>
                     )}
                     {card.rider && (
@@ -310,7 +309,8 @@ export function OrderBoard({
                   </span>
                 </button>
               </li>
-            ))}
+              );
+            })}
           </ul>
         )}
       </>

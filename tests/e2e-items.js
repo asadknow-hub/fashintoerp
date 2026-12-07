@@ -2503,21 +2503,23 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       const afterHold = `${await packedBox.isChecked()}|${await holdBox.isChecked()}`;
       await packedBox.check();
       check("packing: the pop-up has a tick for Packed and one for On hold for packing, and only one of them can be on", startedAs === "false|false" && afterHold === "false|true" && (await packedBox.isChecked()) && !(await holdBox.isChecked()) && (await flat(dialog(boss).locator("[data-packing]"))) === "Packed On hold for packing", startedAs + " " + afterHold);
+      const toned = (id, tone) => boss.locator(`[data-board]:visible [data-card][data-tone="${tone}"]:has-text("${ref(id)}")`);
+      const awbHue = (await cardOf(y).getAttribute("data-tone")) + " " + (await cardOf(y).getAttribute("class"));
       await save();
-      await cardOf(y).locator("[data-packed]").waitFor();
-      const packedHue = await cardOf(y).locator("[data-packed]").getAttribute("class");
-      check("packing: Packed is saved with who ticked it, shown on the card, and written in the activity log", packingOf(y) === `true|${bossName}|false|nobody` && order(y, "status") === "new" && (await cardOf(y).locator("[data-pack-hold]").count()) === 0 && sql(`select count(*) from audit_log where order_id = '${y}' and action = 'order.packed' and summary = 'Marked as packed'`) === "1", packingOf(y));
+      await toned(y, "packed").waitFor();
+      const packedHue = (await cardOf(y).getAttribute("class")) + " " + (await flat(cardOf(y)));
+      check("packing: Packed is saved with who ticked it, shown on the card, and written in the activity log", packingOf(y) === `true|${bossName}|false|nobody` && order(y, "status") === "new" && (await cardOf(y).getAttribute("data-tone")) !== "hold" && sql(`select count(*) from audit_log where order_id = '${y}' and action = 'order.packed' and summary = 'Marked as packed'`) === "1", packingOf(y));
       await openCard(y);
       const saysPacked = await flat(dialog(boss).locator("[data-packing]"));
       await holdBox.check();
       await save();
-      await cardOf(y).locator("[data-pack-hold]").waitFor();
+      await toned(y, "hold").waitFor();
       {
-        const holdHue = await cardOf(y).locator("[data-pack-hold]").getAttribute("class");
-        const awbHue = await cardOf(y).locator('[data-own-awb="printed"]').getAttribute("class");
-        check("board: on a card 'AWB printed' is yellow, 'Packed' green and 'On hold for packing' red, and the card has no word for its step", awbHue.includes("bg-yellow-") && packedHue.includes("bg-emerald-") && holdHue.includes("bg-red-") && !/ New$/.test(await flat(cardOf(y))), `${awbHue} | ${packedHue} | ${holdHue} | ${await flat(cardOf(y))}`);
+        const holdHue = (await cardOf(y).getAttribute("class")) + " " + (await flat(cardOf(y)));
+        const words = /AWB printed|Packed|On hold/;
+        check("board: a whole card is yellow once its AWB is printed, green once packed and red while on hold for packing, with no label for it and no word for its step", awbHue.startsWith("awb ") && awbHue.includes("bg-yellow-") && packedHue.includes("bg-emerald-") && !words.test(packedHue) && holdHue.includes("bg-red-") && !words.test(holdHue) && !/ New$/.test(await flat(cardOf(y))), `${awbHue} | ${packedHue} | ${holdHue}`);
       }
-      check("packing: putting it on hold takes Packed off", saysPacked.includes(`by ${bossName}`) && packingOf(y) === `false|nobody|true|${bossName}` && (await cardOf(y).locator("[data-packed]").count()) === 0 && (await flat(cardOf(y).locator("[data-pack-hold]"))) === "On hold for packing" && sql(`select string_agg(summary, ' / ' order by at, summary) from audit_log where order_id = '${y}' and action in ('order.packed', 'order.pack_hold')`).includes("Put on hold for packing"), packingOf(y) + " " + saysPacked);
+      check("packing: putting it on hold takes Packed off", saysPacked.includes(`by ${bossName}`) && packingOf(y) === `false|nobody|true|${bossName}` && (await cardOf(y).getAttribute("data-tone")) !== "packed" && (await cardOf(y).getAttribute("data-tone")) === "hold" && sql(`select string_agg(summary, ' / ' order by at, summary) from audit_log where order_id = '${y}' and action in ('order.packed', 'order.pack_hold')`).includes("Put on hold for packing"), packingOf(y) + " " + saysPacked);
 
       // A parcel that goes out is no longer on hold.
       await openCard(y);
@@ -2527,7 +2529,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       const offHold = !(await holdBox.isChecked()) && (await holdBox.isDisabled());
       await save();
       await boss.locator(`[data-board]:visible [data-column="dispatched"] [data-card]:has-text("${ref(y)}")`).waitFor();
-      check("packing: an order that is dispatched is no longer on hold, and its card no longer says so", offHold && order(y, "status") === "shipped" && packingOf(y) === "false|nobody|false|nobody" && (await cardOf(y).locator("[data-pack-hold]").count()) === 0, packingOf(y));
+      check("packing: an order that is dispatched is no longer on hold, and its card no longer says so", offHold && order(y, "status") === "shipped" && packingOf(y) === "false|nobody|false|nobody" && (await cardOf(y).getAttribute("data-tone")) !== "hold", packingOf(y));
       // (Back to New, as the rest of the test expects it.)
       await openCard(y);
       const gone = await dialog(boss).locator("[data-packing]").count();
@@ -2594,7 +2596,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await staff.goto(BASE + "/orders?view=board");
     await staff.locator(`main:visible [data-card="${numberOf(w)}"]`).waitFor();
     const onBoard = (id) => staff.locator(`main:visible [data-card="${numberOf(id)}"] [data-own-awb]`);
-    check("own awb: the board's cards say it too", (await flat(onBoard(x))) === "AWB printed" && (await flat(onBoard(w))) === "AWB not printed");
+    check("own awb: on the board a card with its AWB printed is yellow, and one still to print says 'AWB not printed'", (await staff.locator(`main:visible [data-card="${numberOf(x)}"]`).getAttribute("data-tone")) === "awb" && (await onBoard(x).count()) === 0 && (await flat(onBoard(w))) === "AWB not printed" && (await staff.locator(`main:visible [data-card="${numberOf(w)}"]`).getAttribute("data-tone")) === "");
     await staff.goto(BASE + "/orders/" + x);
     await main(staff).locator("[data-order-own-awb]").waitFor();
     const pageOfX = await flat(main(staff).locator("[data-order-own-awb]"));
