@@ -96,9 +96,8 @@ const wayOf = (card: OrderCard): Way => (card.riderId ? "rider" : "company");
 
 // The orders as short rows in lists, one list per step, each list scrolling
 // by itself so the whole board stays on the screen. The step "created in a
-// delivery system" is two lists side by side with a heavy line between
-// them: the orders given to our own riders, and the ones created with the
-// delivery company. A row opens the order's pop-up: its details (each with
+// delivery system" is two lists side by side: the orders given to our own
+// riders, and the ones created with the delivery company. A row opens the order's pop-up: its details (each with
 // a copy button) beside what has been done. A row can also be dragged to
 // another list, which opens the same pop-up with that step ticked: the
 // company, the rider or the delivery charge is still asked before anything
@@ -348,20 +347,16 @@ export function OrderBoard({
         className="grid grid-flow-col auto-cols-[minmax(15.5rem,1fr)] items-start gap-3 overflow-x-auto pb-2"
       >
         {column(NEW)}
-        {/* Two lists in one frame, with a heavy line between them. */}
-        <section
-          data-column="portal"
-          className="col-span-2 grid min-w-0 grid-cols-2 overflow-hidden rounded-xl border border-stone-200 bg-white"
-        >
+        {/* Two lists side by side, each a column like the others. */}
+        <section data-column="portal" className="col-span-2 grid min-w-0 grid-cols-2 items-start gap-3">
           {[RIDERS, company].map((lane) => (
             <div
               key={lane.key}
               data-lane={lane.key}
               {...zone(lane)}
               className={
-                "min-w-0 transition " +
-                (lane.way === "company" ? "border-l-[5px] border-stone-700 " : "") +
-                (over === lane.key ? "bg-brand-50/50 ring-2 ring-brand-300 ring-inset" : "")
+                "min-w-0 overflow-hidden rounded-xl border bg-white transition " +
+                (over === lane.key ? "border-brand ring-2 ring-brand-200" : "border-stone-200")
               }
             >
               {list(lane)}
