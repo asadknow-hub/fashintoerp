@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, HandCoins, PackageCheck, PackageX, X } from "lucide-react";
+import { Bike, Check, HandCoins, PackageCheck, PackageX, X } from "lucide-react";
 import { useActionState, useState, useTransition } from "react";
 import { confirmBox } from "@/components/ask";
 import { Modal } from "@/components/modal";
@@ -65,14 +65,63 @@ export function HandoverButtons({
   );
 }
 
-// "Receive cash" on a rider's card: the trip is settled. It lists what the
-// rider delivered with their rate for each, and the cancelled orders they
-// brought back, each to pay or not; it says what the rider keeps and what
-// comes to the company. Once confirmed, the final bill is shown.
-export type SettleDelivery = { id: string; name: string; customer: string; cash: number; fee: number };
+// "Receive cash" on a rider's card: the trip is settled. It lists every
+// order the rider had: what they marked as delivered, what is still with
+// them, and the cancelled ones they brought back. For each the office says
+// what it really is and what the rider is paid for it; the pop-up says what
+// the rider keeps and what comes to the company. Once confirmed, the final
+// bill is shown.
+export type SettleDelivery = {
+  id: string;
+  name: string;
+  customer: string;
+  cash: number;
+  fee: number;
+  // Returned since: it stays as it is here.
+  fixed?: boolean;
+};
 export type SettleCancelled = { id: string; name: string; customer: string; when: string };
+// An order that is still with the rider: where it stands, whether it left
+// the office with them, and what the customer owes at the door.
+export type SettleWith = { id: string; name: string; customer: string; state: string; picked: boolean; due: number };
 
 const cents = (value: number) => Math.round(value * 100) / 100;
+
+type Was = "delivered" | "with" | "back";
+type To = "delivered" | "with" | "opened" | "cancelled";
+const toLabel: Record<To, string> = {
+  delivered: "Delivered",
+  with: "Still with him",
+  opened: "Opened, then cancelled",
+  cancelled: "Cancelled",
+};
+const toTone: Record<To, string> = {
+  delivered: "border-emerald-300 bg-emerald-50 text-emerald-900",
+  with: "border-stone-300 bg-white text-stone-800",
+  opened: "border-amber-300 bg-amber-50 text-amber-900",
+  cancelled: "border-rose-300 bg-rose-50 text-rose-900",
+};
+type Line = {
+  id: string;
+  name: string;
+  customer: string;
+  was: Was;
+  // Under the name: where it stands.
+  note: string;
+  // What it can be set to.
+  choices: To[];
+  // What is recorded: the cash (for one still with him, what the customer
+  // owes) and his pay.
+  cash: number;
+  rate: number;
+  fixed: boolean;
+};
+// A number typed into a box: null when it is not one.
+const typedNumber = (typed: string) => {
+  const value = typed.trim().replace(",", ".");
+  if (value === "") return 0;
+  return /^\d{1,8}(\.\d{0,2})?$/.test(value) ? Number(value) : null;
+};
 
 export function ReceiveCash({
   riderId,
@@ -80,6 +129,7 @@ export function ReceiveCash({
   holds,
   fee,
   deliveries,
+  inHand,
   cancelled,
   currency,
 }: {
@@ -90,13 +140,15 @@ export function ReceiveCash({
   // Their rate for one order. Empty: not set.
   fee: number | null;
   deliveries: SettleDelivery[];
+  inHand: SettleWith[];
   cancelled: SettleCancelled[];
   currency: string;
 }) {
   const [open, setOpen] = useState(false);
   const [bill, setBill] = useState<Bill | null>(null);
-  // The cancelled orders ticked "pay", and the amount if it was changed.
-  const [pay, setPay] = useState<string[]>([]);
+  // What was chosen or typed for an order: where nothing was, the line
+  // shows what is recorded.
+  const [said, setSaid] = useState<Record<string, { to?: To; rate?: string; cash?: string }>>({});
   const [typed, setTyped] = useState<string | null>(null);
   const [result, save, saving] = useActionState(receiveCash.bind(null, riderId), null);
   const [seen, setSeen] = useState(result);
@@ -105,22 +157,120 @@ export function ReceiveCash({
     if (result?.bill) {
       setOpen(false);
       setBill(result.bill);
-      setPay([]);
+      setSaid({});
       setTyped(null);
     }
   }
   const money = (value: number) => formatMoney(value, currency);
   const rate = fee ?? 0;
-  const paid = cancelled.filter((one) => pay.includes(one.id));
-  const tripCash = cents(deliveries.reduce((sum, one) => sum + one.cash, 0));
-  const tripFees = cents(deliveries.reduce((sum, one) => sum + one.fee, 0));
-  const cancelPay = cents(rate * paid.length);
-  const commission = cents(tripFees + cancelPay);
+  const lines: Line[] = [
+    ...deliveries.map(
+      (one): Line => ({
+        id: one.id,
+        name: one.name,
+        customer: one.customer,
+        was: "delivered",
+        note: one.fixed ? "Delivered, returned since" : "He marked it as delivered",
+        choices: one.fixed ? ["delivered"] : ["delivered", "opened", "cancelled"],
+        cash: one.cash,
+        rate: one.fee,
+        fixed: one.fixed === true,
+      }),
+    ),
+    ...inHand.map(
+      (one): Line => ({
+        id: one.id,
+        name: one.name,
+        customer: one.customer,
+        was: "with",
+        note: one.state,
+        choices: one.picked ? ["with", "delivered", "opened", "cancelled"] : ["with", "delivered", "cancelled"],
+        cash: one.due,
+        rate,
+        fixed: false,
+      }),
+    ),
+    ...cancelled.map(
+      (one): Line => ({
+        id: one.id,
+        name: one.name,
+        customer: one.customer,
+        was: "back",
+        note: `Cancelled ${one.when}, he brought it back`,
+        choices: ["cancelled", "opened"],
+        cash: 0,
+        rate: 0,
+        fixed: false,
+      }),
+    ),
+  ];
+  // What a line is set to, and the numbers that go with it.
+  const read = (line: Line) => {
+    const mine = said[line.id] ?? {};
+    const to: To = mine.to && line.choices.includes(mine.to) ? mine.to : line.choices[0];
+    // His pay as it stands when nothing is typed: what is recorded for a
+    // delivery he marked, his rate for a delivery or an opened parcel,
+    // nothing for an order that was simply cancelled.
+    const usual =
+      to === "delivered" ? (line.was === "delivered" ? line.rate : rate) : to === "opened" ? rate : 0;
+    const rateText = mine.rate ?? usual.toFixed(2);
+    const cashText = mine.cash ?? line.cash.toFixed(2);
+    const pay = to === "with" ? 0 : typedNumber(rateText);
+    const cash = to === "delivered" ? (line.fixed ? line.cash : typedNumber(cashText)) : 0;
+    return { to, rateText, cashText, pay, cash };
+  };
+  const set = (id: string, change: { to?: To; rate?: string; cash?: string }) =>
+    setSaid((was) => ({
+      ...was,
+      // Another outcome starts from its usual pay again.
+      [id]: change.to ? { cash: was[id]?.cash, to: change.to } : { ...was[id], ...change },
+    }));
+  const rows = lines.map((line) => ({ line, ...read(line) }));
+  const wrong = rows.some((row) => row.pay === null || row.cash === null);
+  const settled = rows.filter((row) => row.to !== "with");
+  const delivered = settled.filter((row) => row.to === "delivered");
+  const stopped = settled.filter((row) => row.to !== "delivered");
+  const paid = stopped.filter((row) => (row.pay ?? 0) > 0);
+  const tripCash = cents(delivered.reduce((sum, row) => sum + (row.cash ?? 0), 0));
+  const commission = cents(settled.reduce((sum, row) => sum + (row.pay ?? 0), 0));
+  // The cash with him once the list is as it is set here: an order marked
+  // as delivered here adds its cash, one that was not delivered takes it off.
+  const cashWas = cents(deliveries.reduce((sum, one) => sum + one.cash, 0));
+  const held = cents(holds - cashWas + tripCash);
   // Cash from before this trip that is still with them (or owed to them).
-  const before = cents(holds - tripCash);
-  const due = Math.max(cents(holds - commission), 0);
-  const owed = Math.max(cents(commission - holds), 0);
-  const something = deliveries.length > 0 || cancelled.length > 0 || holds > 0.004;
+  const before = cents(holds - cashWas);
+  const due = Math.max(cents(held - commission), 0);
+  const owed = Math.max(cents(commission - held), 0);
+  const something = lines.length > 0 || holds > 0.004;
+  // What is sent: every delivery and every cancelled order of the list, and
+  // of the orders still with him only those said to be something else.
+  const sent = rows
+    .filter((row) => row.line.was !== "with" || row.to !== "with")
+    .map((row) => ({ id: row.line.id, was: row.line.was, to: row.to, rate: row.pay ?? 0, cash: row.cash ?? 0 }));
+  const groups: { was: Was; title: string; hint: string; icon: typeof PackageCheck; tone: string }[] = [
+    {
+      was: "delivered",
+      title: "Delivered this trip",
+      hint: "What he marked as delivered since he last gave back cash. If one was not delivered after all, say so.",
+      icon: PackageCheck,
+      tone: "text-emerald-700",
+    },
+    {
+      was: "with",
+      title: "Still with him",
+      hint: "Not marked by him yet. If he delivered one, or it was cancelled, say so here: it is saved with this cash.",
+      icon: Bike,
+      tone: "text-sky-700",
+    },
+    {
+      was: "back",
+      title: "Cancelled, he brought them back",
+      hint: "He went to the door and the order was cancelled. Type what he is paid for the trip (0: nothing).",
+      icon: PackageX,
+      tone: "text-rose-700",
+    },
+  ];
+  const box = "input h-8 w-full px-2 py-1 text-right text-sm tabular-nums";
   return (
     <>
       <button
@@ -136,124 +286,117 @@ export function ReceiveCash({
       {open && (
         <Modal
           title={`Cash from ${rider}`}
-          subtitle="What he delivered, his commission, and what comes to the company"
+          subtitle="Every order he had: what became of it, his pay for it, and what comes to the company"
           onClose={() => setOpen(false)}
           wide
         >
           <form action={save} data-receive-form>
             <input type="hidden" name="held" value={holds.toFixed(2)} />
-            <input type="hidden" name="commission" value={commission.toFixed(2)} />
-            {cancelled.map((one) => (
-              <input key={one.id} type="hidden" name="shown" value={one.id} />
-            ))}
-            {paid.map((one) => (
-              <input key={one.id} type="hidden" name="pay" value={one.id} />
-            ))}
+            <input type="hidden" name="rows" value={JSON.stringify(sent)} />
             <div className="space-y-4 p-4 text-sm">
-              <section data-settle-delivered>
-                <h3 className="mb-1 flex items-center gap-2 text-sm font-bold">
-                  <PackageCheck className="size-4 text-emerald-700" /> Delivered this trip
-                  <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-bold text-emerald-900 tabular-nums">
-                    {deliveries.length}
-                  </span>
-                </h3>
-                {deliveries.length === 0 ? (
-                  <p className="rounded-lg bg-stone-50 px-3 py-2 text-xs text-stone-600">
-                    Nothing delivered since he last gave back cash.
-                  </p>
-                ) : (
-                  <div className="max-h-64 overflow-y-auto rounded-lg border border-stone-200">
-                    <table className="w-full text-sm">
-                      <thead className="sticky top-0 bg-stone-50 text-xs text-stone-600">
-                        <tr>
-                          <th className="px-3 py-1.5 text-left font-semibold">Order</th>
-                          <th className="px-3 py-1.5 text-right font-semibold">Cash collected</th>
-                          <th className="px-3 py-1.5 text-right font-semibold">His rate</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-stone-100">
-                        {deliveries.map((one) => (
-                          <tr key={one.id} data-settle-order={one.name}>
-                            <td className="px-3 py-1.5">
-                              <b>{one.name}</b> <span className="text-stone-600">{one.customer}</span>
-                            </td>
-                            <td className="px-3 py-1.5 text-right whitespace-nowrap tabular-nums">{money(one.cash)}</td>
-                            <td className="px-3 py-1.5 text-right font-semibold whitespace-nowrap text-amber-800 tabular-nums">
-                              {money(one.fee)}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                      <tfoot className="sticky bottom-0 border-t border-stone-200 bg-stone-50 font-bold">
-                        <tr>
-                          <td className="px-3 py-1.5">Total</td>
-                          <td className="px-3 py-1.5 text-right whitespace-nowrap tabular-nums">{money(tripCash)}</td>
-                          <td className="px-3 py-1.5 text-right whitespace-nowrap text-amber-800 tabular-nums">
-                            {money(tripFees)}
-                          </td>
-                        </tr>
-                      </tfoot>
-                    </table>
-                  </div>
-                )}
-              </section>
-
-              {cancelled.length > 0 && (
-                <section data-settle-cancelled>
-                  <h3 className="mb-1 flex items-center gap-2 text-sm font-bold">
-                    <PackageX className="size-4 text-rose-700" /> Cancelled, he brought them back
-                    <span className="rounded-full bg-rose-50 px-2 py-0.5 text-xs font-bold text-rose-800 tabular-nums">
-                      {cancelled.length}
-                    </span>
-                  </h3>
-                  <p className="mb-1.5 text-xs text-stone-600">
-                    {rate > 0
-                      ? `He went to the door and the order was cancelled. Choose for each one whether he is paid his rate of ${money(rate)}.`
-                      : "His fee is not set (Staff → his details), so there is nothing to pay for these."}
-                  </p>
-                  <ul className="divide-y divide-stone-100 rounded-lg border border-stone-200">
-                    {cancelled.map((one) => {
-                      const on = pay.includes(one.id);
-                      const choose = (yes: boolean) =>
-                        setPay((was) => (yes ? [...was.filter((id) => id !== one.id), one.id] : was.filter((id) => id !== one.id)));
-                      return (
-                        <li
-                          key={one.id}
-                          data-settle-cancelled-order={one.name}
-                          data-paid={on}
-                          className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5"
-                        >
-                          <span className="min-w-0 flex-1">
-                            <b>{one.name}</b> <span className="text-stone-600">{one.customer}</span>
-                            <span className="block text-xs text-stone-500">cancelled {one.when}</span>
-                          </span>
-                          {rate > 0 && (
-                            <span className="flex overflow-hidden rounded-lg border border-stone-300 text-xs font-bold">
-                              <button
-                                type="button"
-                                data-settle-pay
-                                aria-pressed={on}
-                                onClick={() => choose(true)}
-                                className={"cursor-pointer px-2.5 py-1.5 " + (on ? "bg-amber-500 text-white" : "bg-white text-stone-700 hover:bg-stone-100")}
-                              >
-                                Pay {money(rate)}
-                              </button>
-                              <button
-                                type="button"
-                                data-settle-no-pay
-                                aria-pressed={!on}
-                                onClick={() => choose(false)}
-                                className={"cursor-pointer border-l border-stone-300 px-2.5 py-1.5 " + (!on ? "bg-stone-700 text-white" : "bg-white text-stone-700 hover:bg-stone-100")}
-                              >
-                                Don&apos;t pay
-                              </button>
+              {lines.length === 0 && (
+                <p className="rounded-lg bg-stone-50 px-3 py-2 text-xs text-stone-600" data-settle-none>
+                  Nothing delivered since he last gave back cash, and no order is with him.
+                </p>
+              )}
+              {groups.map((group) => {
+                const mine = rows.filter((row) => row.line.was === group.was);
+                if (mine.length === 0) return null;
+                return (
+                  <section key={group.was} data-settle-group={group.was}>
+                    <h3 className="mb-0.5 flex items-center gap-2 text-sm font-bold">
+                      <group.icon className={"size-4 " + group.tone} /> {group.title}
+                      <span className="rounded-full bg-stone-100 px-2 py-0.5 text-xs font-bold text-stone-700 tabular-nums">
+                        {mine.length}
+                      </span>
+                    </h3>
+                    <p className="mb-1.5 text-xs text-stone-600">{group.hint}</p>
+                    <ul className="divide-y divide-stone-100 rounded-lg border border-stone-200 sm:max-h-80 sm:overflow-y-auto">
+                      <li className="sticky top-0 z-[1] hidden grid-cols-[minmax(0,1fr)_14rem_6.5rem_6.5rem] gap-2 bg-stone-50 px-3 py-1.5 text-xs font-semibold text-stone-600 sm:grid">
+                        <span>Order</span>
+                        <span>What happened</span>
+                        <span className="text-right">Cash collected</span>
+                        <span className="text-right">His pay</span>
+                      </li>
+                      {mine.map((row) => {
+                        const { line } = row;
+                        const marker =
+                          line.was === "delivered"
+                            ? { "data-settle-order": line.name }
+                            : line.was === "with"
+                              ? { "data-settle-with-order": line.name }
+                              : { "data-settle-cancelled-order": line.name };
+                        return (
+                          <li
+                            key={line.id}
+                            {...marker}
+                            data-to={row.to}
+                            data-paid={row.to !== "with" && (row.pay ?? 0) > 0}
+                            className="grid grid-cols-2 items-center gap-x-2 gap-y-1.5 px-3 py-2 sm:grid-cols-[minmax(0,1fr)_14rem_6.5rem_6.5rem]"
+                          >
+                            <span className="col-span-2 min-w-0 sm:col-span-1">
+                              <b>{line.name}</b> <span className="text-stone-600">{line.customer}</span>
+                              <span className="block text-xs text-stone-500">{line.note}</span>
                             </span>
-                          )}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </section>
+                            <select
+                              data-settle-outcome
+                              aria-label={`What happened to ${line.name}`}
+                              value={row.to}
+                              disabled={line.choices.length < 2}
+                              onChange={(event) => set(line.id, { to: event.target.value as To })}
+                              className={
+                                "col-span-2 h-8 w-full cursor-pointer rounded-lg border px-2 text-sm font-semibold sm:col-span-1 " +
+                                toTone[row.to]
+                              }
+                            >
+                              {line.choices.map((choice) => (
+                                <option key={choice} value={choice}>
+                                  {toLabel[choice]}
+                                </option>
+                              ))}
+                            </select>
+                            <label className={row.to === "delivered" ? "block" : "hidden sm:block"}>
+                              <span className="label mb-0.5 text-[11px] sm:hidden">Cash collected</span>
+                              {row.to === "delivered" ? (
+                                <input
+                                  data-settle-cash-of
+                                  aria-label={`Cash collected for ${line.name}`}
+                                  inputMode="decimal"
+                                  value={row.cashText}
+                                  readOnly={line.fixed}
+                                  onChange={(event) => set(line.id, { cash: event.target.value })}
+                                  className={box + (row.cash === null ? " border-rose-500" : "")}
+                                />
+                              ) : (
+                                <span className="block text-right text-stone-400">—</span>
+                              )}
+                            </label>
+                            <label className={row.to === "with" ? "hidden sm:block" : row.to === "delivered" ? "block" : "col-span-2 block sm:col-span-1"}>
+                              <span className="label mb-0.5 text-[11px] sm:hidden">His pay</span>
+                              {row.to === "with" ? (
+                                <span className="block text-right text-stone-400">—</span>
+                              ) : (
+                                <input
+                                  data-settle-rate
+                                  aria-label={`His pay for ${line.name}`}
+                                  inputMode="decimal"
+                                  value={row.rateText}
+                                  onChange={(event) => set(line.id, { rate: event.target.value })}
+                                  className={box + " font-semibold text-amber-800" + (row.pay === null ? " border-rose-500" : "")}
+                                />
+                              )}
+                            </label>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </section>
+                );
+              })}
+              {fee === null && lines.length > 0 && (
+                <p className="text-xs text-stone-500" data-settle-no-fee>
+                  His fee is not set (Staff → his details), so his pay starts at 0: type it where he is paid.
+                </p>
               )}
 
               <dl className="space-y-1.5 rounded-xl bg-stone-50 px-4 py-3" data-settle-bill>
@@ -274,8 +417,8 @@ export function ReceiveCash({
                 <div className="flex items-baseline justify-between gap-3 text-amber-900">
                   <dt>
                     His commission{" "}
-                    <span className="text-xs">
-                      ({deliveries.length} {deliveries.length === 1 ? "delivery" : "deliveries"}
+                    <span className="text-xs" data-settle-counts>
+                      ({delivered.length} {delivered.length === 1 ? "delivery" : "deliveries"}
                       {paid.length > 0 && ` + ${paid.length} cancelled`})
                     </span>
                   </dt>
@@ -316,7 +459,14 @@ export function ReceiveCash({
               </div>
               <p className="text-xs text-stone-500">
                 He keeps his commission out of the cash. It is recorded as received by you, today, and his trip ends.
+                {stopped.some((row) => row.line.was !== "back") &&
+                  " The orders set as cancelled here are cancelled when you confirm."}
               </p>
+              {wrong && (
+                <p className="text-xs font-semibold text-rose-700" data-settle-wrong>
+                  A number in the list is not right (marked in red): type an amount, 0 or more.
+                </p>
+              )}
               {result?.error && (
                 <p role="alert" className="text-sm font-semibold text-rose-700">
                   {result.error}
@@ -327,7 +477,7 @@ export function ReceiveCash({
               <button type="button" onClick={() => setOpen(false)} className="btn-secondary">
                 Cancel
               </button>
-              <button type="submit" disabled={saving} data-settle-confirm className="btn px-5">
+              <button type="submit" disabled={saving || wrong} data-settle-confirm className="btn px-5">
                 {saving ? "Saving…" : "Confirm"}
               </button>
             </footer>

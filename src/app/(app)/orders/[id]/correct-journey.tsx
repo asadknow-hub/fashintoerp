@@ -1,6 +1,7 @@
 "use client";
 
 import { Route } from "lucide-react";
+import Link from "next/link";
 import { useActionState, useState, useTransition } from "react";
 import { Modal } from "@/components/modal";
 import { correctJourney } from "../actions";
@@ -37,6 +38,8 @@ export function CorrectJourney({
   paid,
   piecesBack,
   exchangedWith,
+  exchangedId,
+  exchangedCod,
   currency,
   days,
 }: {
@@ -64,8 +67,11 @@ export function CorrectJourney({
   paid: number;
   // Pieces of this order that were put back into stock.
   piecesBack: number;
-  // The order that replaced this one in an exchange, if any.
+  // The order that replaced this one in an exchange, if any: its name, its
+  // id, and what it collects at the door.
   exchangedWith: string | null;
+  exchangedId?: string | null;
+  exchangedCod?: number | null;
   currency: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -77,13 +83,15 @@ export function CorrectJourney({
     if (result?.ok) setOpen(false);
   }
 
-  const [target, setTarget] = useState<Target>(current);
+  // An exchanged order has one correction of its own: cancelled in truth.
+  const first: Target = exchangedWith ? "cancelled" : current;
+  const [target, setTarget] = useState<Target>(first);
   const [company, setCompany] = useState(rider ? "rider" : (companyId ?? companies[0]?.id ?? ""));
   const [out, setOut] = useState(sentOut);
   const [opened, setOpened] = useState(cancelFee !== null);
   const [fee, setFee] = useState<string | null>(null);
   const start = () => {
-    setTarget(current);
+    setTarget(first);
     setCompany(rider ? "rider" : (companyId ?? companies[0]?.id ?? ""));
     setOut(sentOut);
     setOpened(cancelFee !== null);
@@ -146,15 +154,7 @@ export function CorrectJourney({
           subtitle="For an order that was marked wrongly: set what really happened to it."
           onClose={() => setOpen(false)}
         >
-          {exchangedWith ? (
-            <div className="space-y-3 p-4 text-sm" data-journey-form>
-              <p className="rounded-lg bg-amber-50 px-3 py-2 text-amber-900">
-                This order was exchanged with <b>{exchangedWith}</b>, so what happened next is on
-                that order. Correct that order first (cancel it if the exchange never happened),
-                then come back to this one.
-              </p>
-            </div>
-          ) : (
+          {/* (An exchanged order has one correction: cancelled in truth.) */}
             <form
               data-journey-form
               onSubmit={(event) => {
@@ -165,11 +165,37 @@ export function CorrectJourney({
               }}
             >
               <input type="hidden" name="was" value={status} />
+              {exchangedWith && <input type="hidden" name="separate" value="on" />}
               <div className="space-y-3 p-4 text-sm">
+                {exchangedWith && (
+                  <div className="space-y-1.5 rounded-lg bg-amber-50 px-3 py-2 text-amber-900" data-journey-exchanged>
+                    <p>
+                      This order was exchanged with{" "}
+                      {exchangedId ? (
+                        <Link href={`/orders/${exchangedId}`} className="font-bold underline">
+                          {exchangedWith}
+                        </Link>
+                      ) : (
+                        <b>{exchangedWith}</b>
+                      )}
+                      . If the exchange did happen, what came next is on that order: correct it there.
+                    </p>
+                    <p>
+                      If the customer never kept this parcel (it was cancelled at the door), set it as{" "}
+                      <b>Cancelled</b> here. <b>{exchangedWith}</b> then stops being an exchange: it is an order of
+                      its own
+                      {exchangedCod != null && ` and keeps its COD of ${currency} ${exchangedCod.toFixed(2)}`}, and
+                      nothing comes back for it from this order. Check its COD afterwards (Edit Order) if the
+                      customer pays something else.
+                    </p>
+                  </div>
+                )}
                 <fieldset>
                   <legend className="label">What really happened</legend>
                   <div className="grid gap-1.5 sm:grid-cols-2">
-                    {targets.map((option) => (
+                    {targets
+                      .filter((option) => !exchangedWith || option.key === "cancelled")
+                      .map((option) => (
                       <label
                         key={option.key}
                         data-target={option.key}
@@ -351,7 +377,6 @@ export function CorrectJourney({
                 </button>
               </footer>
             </form>
-          )}
         </Modal>
       )}
     </>

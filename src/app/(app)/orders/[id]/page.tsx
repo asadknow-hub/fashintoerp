@@ -170,6 +170,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
           number: orders.number,
           ref: orders.trackingNumber,
           status: orders.status,
+          codAmount: orders.codAmount,
           createdAt: orders.createdAt,
         })
         .from(orders)
@@ -560,6 +561,8 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                 .filter((item) => item.backState === "stock")
                 .reduce((sum, item) => sum + item.quantity, 0)}
               exchangedWith={swappedWith ? orderName(swappedWith.ref, swappedWith.number) : null}
+              exchangedId={swappedWith?.id ?? null}
+              exchangedCod={swappedWith ? Number(swappedWith.codAmount) : null}
               currency={currency}
               days={{
                 delivered: order.deliveredAt ? dayIn(order.deliveredAt, timezone) : "",

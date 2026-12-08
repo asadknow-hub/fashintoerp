@@ -60,6 +60,7 @@ import {
   undoExchange,
 } from "@/lib/held-pieces";
 import { GIFT_SIZES, giftWords } from "@/lib/gift";
+import { cancelOpen, inStockOrder, liveExchange, notInExport } from "@/lib/order-close";
 import { nextRefNumber } from "@/lib/order-ref";
 import { getPrefs } from "@/lib/settings";
 import { changeStock, piecesShort, StockError } from "@/lib/stock";
@@ -118,15 +119,56 @@ function readOrderDate(form: FormData, timezone: string) {
   return { date: typed };
 }
 
-// The name of the order that replaced this one in an exchange, if there is
-// one that was not cancelled.
-async function liveExchange(tx: Tx, orderId: string) {
-  const [next] = await tx
-    .select({ number: orders.number, ref: orders.trackingNumber })
+
+// An order was recorded as delivered and then "exchanged", but in truth the
+// customer never kept it (they sent the parcel back at the door and ordered
+// again). The order made as its exchange becomes an order of its own:
+// nothing comes back for it from this one any more, and this one is a plain
+// delivered order again, ready to be corrected. Pieces already received back
+// stay as they were settled. Answers the names of the orders set free.
+async function separateExchange(tx: Tx, orderId: string) {
+  const next = await tx
+    .select({
+      id: orders.id,
+      number: orders.number,
+      ref: orders.trackingNumber,
+      status: orders.status,
+      payment: orders.payment,
+      codAmount: orders.codAmount,
+      total: orders.total,
+    })
     .from(orders)
     .where(and(eq(orders.exchangeOfId, orderId), ne(orders.status, "cancelled")))
-    .limit(1);
-  return next ? orderName(next.ref, next.number) : null;
+    .orderBy(orders.createdAt, orders.id)
+    .for("update");
+  const freed: { id: string; name: string; cod: string }[] = [];
+  for (const one of next) {
+    const name = orderName(one.ref, one.number);
+    // What happened after it hangs on it being an exchange.
+    if (one.status === "returned") {
+      throw new StockError(`Order ${name} was returned. Correct that order first.`);
+    }
+    const again = await liveExchange(tx, one.id);
+    if (again) {
+      throw new StockError(`Order ${name} was itself exchanged with ${again}. Correct that order first.`);
+    }
+    await undoExchange(tx, one.id, orderId);
+    // What already came back for it stays settled, as pieces of the order
+    // they are on and of nothing else.
+    await tx
+      .update(orderItems)
+      .set({ backFor: null, backReturn: false })
+      .where(and(eq(orderItems.backFor, one.id), eq(orderItems.backReturn, false)));
+    await tx.update(orders).set({ exchangeOfId: null, refundBase: null }).where(eq(orders.id, one.id));
+    // A cancelled exchange of it carried what was paid on the first order:
+    // from now on that is what is paid on this one.
+    await tx
+      .update(orders)
+      .set({ refundBase: one.payment === "cod" ? one.codAmount : one.total })
+      .where(eq(orders.exchangeOfId, one.id));
+    freed.push({ id: one.id, name, cod: one.payment === "cod" ? one.codAmount : "0.00" });
+  }
+  return freed;
 }
 
 // An FO number is its number: FO46 and FO046 are the same one, however many
@@ -145,10 +187,6 @@ const sameRef = (ref: string) => {
       )`;
 };
 
-// Pieces in the order their stock is always locked in (by item), so two
-// changes that share items can never wait on each other.
-const inStockOrder = <T extends { variantId: string; id: string }>(items: T[]) =>
-  [...items].sort((a, b) => a.variantId.localeCompare(b.variantId) || a.id.localeCompare(b.id));
 
 // One shipper ref belongs to one order. Taking a lock on the ref first means
 // two people saving the same one at the same moment can't both get through.
@@ -567,9 +605,6 @@ const noRider = {
 // beforehand).
 const codDue = (order: { payment: string; codAmount: string; exchangeOfId: string | null }) =>
   order.payment === "cod" || order.exchangeOfId ? order.codAmount : "0.00";
-// An order that is moved by hand is no part of an AWB export that waits to
-// be confirmed: put back to New later, it is a plain New order.
-const notInExport = { awbExportedAt: null, awbExportedByName: null, awbCompanyId: null };
 
 // "Add Note" on the order page. Notes work like the replies on a ticket: each
 // one is kept, with who wrote it and when.
@@ -1682,37 +1717,7 @@ export async function cancelOrder(
       if (opened && !isOut(order)) {
         throw new StockError("The parcel has not been dispatched, so it can't have been opened.");
       }
-      if (!isOut(order)) {
-        const items = await tx
-          .select()
-          .from(orderItems)
-          .where(eq(orderItems.orderId, orderId))
-          .for("update");
-        for (const item of inStockOrder(items)) {
-          // A piece that was already put back or thrown away is settled.
-          if (item.backState === "stock" || item.backState === "discarded") continue;
-          await changeStock(tx, {
-            variantId: item.variantId,
-            change: item.quantity,
-            reason: "cancelled",
-            note: `Order ${orderName(order.ref, order.number)}`,
-            orderId,
-            userId: user.id,
-          });
-          await tx
-            .update(orderItems)
-            .set({ backState: "stock", backAt: sql`now()` })
-            .where(eq(orderItems.id, item.id));
-        }
-      }
-      await tx
-        .update(orders)
-        .set({ status: "cancelled", cancelledAt: sql`now()`, cancelFee: fee, ...notInExport })
-        .where(eq(orders.id, orderId));
-      await forgetKept(tx, orderId);
-      // A cancelled exchange brings nothing back from the order it replaced.
-      if (order.exchangeOfId) await undoExchange(tx, orderId, order.exchangeOfId);
-      wasOut = isOut(order);
+      wasOut = await cancelOpen(tx, user.id, orderId, order, fee);
     });
   } catch (err) {
     // The screen was behind: it is brought up to date, so a second try
@@ -2116,6 +2121,9 @@ export async function correctJourney(
   if (!target) return { error: "Choose what really happened to the order." };
   // The state the pop-up was opened on.
   const was = text(form, "was");
+  // An order that was exchanged: "it was cancelled in truth, and the order
+  // made as its exchange is an order of its own".
+  const separate = target === "cancelled" && form.get("separate") === "on";
 
   // Did the parcel leave the building? Always for a dispatched, delivered or
   // returned order; for a cancelled one it is asked.
@@ -2175,6 +2183,8 @@ export async function correctJourney(
   }
 
   let log: { subject: string; from: Status; pieces: string } | null = null;
+  // The orders that stopped being this one's exchange.
+  let freed: { id: string; name: string; cod: string }[] = [];
   try {
     await db.transaction(async (tx) => {
       const [order] = await tx
@@ -2204,9 +2214,12 @@ export async function correctJourney(
       // What happened next is on the order that replaced this one.
       const swapped = await liveExchange(tx, orderId);
       if (swapped) {
-        throw new StockError(
-          `This order was exchanged with ${swapped}. Correct (or cancel) that order first.`,
-        );
+        if (!separate) {
+          throw new StockError(
+            `This order was exchanged with ${swapped}. Correct (or cancel) that order first.`,
+          );
+        }
+        freed = await separateExchange(tx, orderId);
       }
       // A cancelled exchange can only come back while the order it replaces
       // is still delivered and was not exchanged again.
@@ -2465,9 +2478,21 @@ export async function correctJourney(
           ? `Corrected the journey details (${statusName[to]})`
           : `Corrected the journey: ${statusName[entry.from]} → ${statusName[to]}`) +
         (numbers ? `: ${numbers}` : "") +
-        entry.pieces,
+        entry.pieces +
+        (freed.length > 0
+          ? `; ${freed.map((one) => `Order ${one.name}`).join(", ")}, made as its exchange, is now an order of its own`
+          : ""),
       orderId,
     });
+    for (const one of freed) {
+      await audit(user, {
+        area: "orders",
+        action: "order.exchange_separated",
+        subject: `Order ${one.name}`,
+        summary: `No longer an exchange of ${entry.subject} (that order was cancelled in truth): it is an order of its own, with its COD of ${formatMoney(one.cod)}`,
+        orderId: one.id,
+      });
+    }
   }
   pagesChanged();
   return { ok: "Journey corrected." };

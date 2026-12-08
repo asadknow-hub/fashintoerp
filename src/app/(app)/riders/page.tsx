@@ -127,6 +127,7 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
         exchangeOfId: orders.exchangeOfId,
         city: orders.city,
         area: orders.area,
+        riderId: orders.riderId,
         rider: orders.riderName,
         portalAt: orders.portalAt,
         dispatchedAt: orders.dispatchedAt,
@@ -154,6 +155,7 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
         number: orders.number,
         ref: orders.trackingNumber,
         riderId: orders.riderId,
+        status: orders.status,
         handoverId: orders.riderHandoverId,
         deliveredAt: orders.deliveredAt,
         cash: orders.riderCash,
@@ -329,7 +331,27 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
                           customer: one.customer,
                           cash: Number(one.cash ?? 0),
                           fee: Number(one.fee ?? 0),
+                          fixed: one.status !== "delivered",
                         }))}
+                        inHand={withRiders
+                          .filter((one) => one.riderId === row.id)
+                          // What left with him first, then what waits to be picked up.
+                          .sort((a, b) => Number(b.status === "shipped") - Number(a.status === "shipped") || a.number - b.number)
+                          .map((one) => ({
+                            id: one.id,
+                            name: orderName(one.ref, one.number),
+                            customer: one.customer,
+                            state:
+                              one.status !== "shipped"
+                                ? "Not picked up yet"
+                                : one.failedAt
+                                  ? `He could not deliver it${one.note ? `: ${one.note}` : ""}`
+                                  : one.later
+                                    ? "Out with him, put on a later day"
+                                    : "Out with him",
+                            picked: one.status === "shipped",
+                            due: one.payment === "cod" || one.exchangeOfId !== null ? Number(one.codAmount) : 0,
+                          }))}
                         cancelled={(toSettle.get(row.id) ?? []).map((one) => ({
                           id: one.id,
                           name: orderName(one.ref, one.number),

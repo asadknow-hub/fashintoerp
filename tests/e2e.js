@@ -3274,7 +3274,9 @@ const waMessage = (id, text) => ({
     await adminPage.locator("[data-correct-journey]").click();
     const lockedForm = admin.locator("[data-journey-form]:visible");
     await lockedForm.waitFor();
-    check("journey: an exchanged order points to the order that replaced it", (await lockedForm.innerText()).includes("exchanged with FO781") && (await lockedForm.locator("button[type=submit]").count()) === 0);
+    check("journey: an exchanged order points to the order that replaced it, and can only be set as cancelled (the parcel was sent back at the door)", (await lockedForm.innerText()).includes("exchanged with FO781") && (await lockedForm.locator("[data-target]").count()) === 1 && (await lockedForm.locator("[data-target=cancelled] input").isChecked()) && (await lockedForm.locator("[data-journey-exchanged] a").getAttribute("href")) === "/orders/" + idOf("FO781"));
+    await lockedForm.locator('button:has-text("Close")').click();
+    await lockedForm.waitFor({ state: "detached" });
     sqlOne("update orders set exchange_of_id = null where tracking_number = 'FO781'");
     await openOrder("FO779");
 

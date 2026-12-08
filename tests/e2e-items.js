@@ -1880,7 +1880,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await boss.locator("[data-bill-done]").click();
     await boss.locator("[data-final-bill]").waitFor({ state: "detached" });
     await boss.locator('main:visible [data-rider-card="Bilal Rider"] [data-rider-holds]:has-text("AED 0.00")').waitFor();
-    check("riders: the office can record cash it received; the rider then holds nothing", Number(offered) === held - 80 && tooMuch.includes(aed(held - 80)) && restBill === `${aed(0)}|${aed(held - 80)}` && handovers() === `60.00:${staffName}:true ${(held - 80).toFixed(2)}:${bossName}:true` && (await boss.locator('main:visible [data-rider-card="Imran Rider"] [data-receive-cash]').isDisabled()), offered + " " + tooMuch + " " + handovers());
+    check("riders: the office can record cash it received; the rider then holds nothing", Number(offered) === held - 80 && tooMuch.includes(aed(held - 80)) && restBill === `${aed(0)}|${aed(held - 80)}` && handovers() === `60.00:${staffName}:true ${(held - 80).toFixed(2)}:${bossName}:true` && (await boss.locator('main:visible [data-rider-card="Imran Rider"] [data-receive-cash]').isDisabled()) === (sql(`select count(*) from orders where rider_id = '${imran}' and (status in ('confirmed', 'packed', 'shipped') or rider_cash is not null)`) === "0"), offered + " " + tooMuch + " " + handovers());
     // A confirmed one can be taken out again, by an Owner or the System Admin only.
     await boss.locator('main:visible [data-handover="Bilal Rider"]').filter({ hasText: aed(60) }).locator("[data-handover-reject]").click();
     await boss.locator("[data-ask-yes]").click();
@@ -2064,24 +2064,28 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     const settle = boss.locator("[data-receive-form]");
     await settle.waitFor();
     const settleRows = `${await settle.locator(`[data-settle-order="${ref(t4)}"]`).count()}${await settle.locator("[data-settle-order]").count()}${await settle.locator(`[data-settle-cancelled-order="${ref(t2)}"]`).count()}${await settle.locator("[data-settle-cancelled-order]").count()}`;
-    const settleRow = await flat(settle.locator(`[data-settle-order="${ref(t4)}"]`));
+    const settleRow = `${await settle.locator(`[data-settle-order="${ref(t4)}"] [data-settle-cash-of]`).inputValue()}|${await settle.locator(`[data-settle-order="${ref(t4)}"] [data-settle-rate]`).inputValue()}|${await settle.locator(`[data-settle-order="${ref(t4)}"] [data-settle-outcome]`).inputValue()}`;
+    const backRow = settle.locator(`[data-settle-cancelled-order="${ref(t2)}"]`);
+    // (the order that is still out with him is listed too, as still with him)
+    const withRows = `${await settle.locator(`[data-settle-with-order="${ref(t5)}"]`).count()}${await settle.locator("[data-settle-with-order]").count()}|${await settle.locator(`[data-settle-with-order="${ref(t5)}"] [data-settle-outcome]`).inputValue()}`;
     const settleBill = async () => `${await flat(settle.locator("[data-settle-cash]"))}|${await flat(settle.locator("[data-settle-commission]"))}|${await flat(settle.locator("[data-settle-due]"))}|${await settle.locator("[name=amount]").inputValue()}`;
     const billUnpaid = await settleBill();
     check("settle: Receive cash lists the trip's deliveries with the cash and his rate, and the cancelled orders he brought back",
-      settleRows === "1111" && settleRow.includes(aed(50)) && settleRow.endsWith(aed(10)) && cameBackNote.startsWith("1 cancelled, brought back") && (await settle.locator(`[data-settle-cancelled-order="${ref(t2)}"]`).getAttribute("data-paid")) === "false",
-      settleRows + " | " + settleRow + " | " + cameBackNote);
-    await settle.locator("[data-settle-pay]").click();
-    const billPaid = await settleBill();
-    await settle.locator("[data-settle-no-pay]").click();
+      settleRows === "1111" && settleRow === "50.00|10.00|delivered" && withRows === "11|with" && cameBackNote.startsWith("1 cancelled, brought back") && (await backRow.getAttribute("data-paid")) === "false" && (await backRow.locator("[data-settle-outcome]").inputValue()) === "cancelled",
+      settleRows + " | " + settleRow + " | " + withRows + " | " + cameBackNote);
+    // "Opened, then cancelled" pays him his rate for the trip; "Cancelled" pays nothing (either can be typed over).
+    await backRow.locator("[data-settle-outcome]").selectOption("opened");
+    const billPaid = `${await settleBill()}|${await backRow.locator("[data-settle-rate]").inputValue()}`;
+    await backRow.locator("[data-settle-outcome]").selectOption("cancelled");
     const billBack = await settleBill();
     check("settle: it shows his commission and what comes to the company, and paying him for a cancelled order or not changes both",
-      billUnpaid === `${aed(50)}|− ${aed(10)}|${aed(40)}|40.00` && billPaid === `${aed(50)}|− ${aed(20)}|${aed(30)}|30.00` && billBack === billUnpaid,
+      billUnpaid === `${aed(50)}|− ${aed(10)}|${aed(40)}|40.00` && billPaid === `${aed(50)}|− ${aed(20)}|${aed(30)}|30.00|10.00` && billBack === billUnpaid,
       billUnpaid + " / " + billPaid + " / " + billBack);
     await settle.locator("[name=amount]").fill("45");
     await settle.locator("[data-settle-confirm]").click();
     await settle.locator("[role=alert]").waitFor();
     const overDue = await flat(settle.locator("[role=alert]"));
-    await settle.locator("[data-settle-pay]").click();
+    await backRow.locator("[data-settle-outcome]").selectOption("opened");
     await settle.locator("[name=amount]").fill("30");
     await settle.locator("[data-settle-confirm]").click();
     const finalBill = boss.locator("[data-final-bill]");
@@ -2103,7 +2107,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await boss.goto(BASE + "/riders");
     await tripCard.waitFor();
     check("settle: after it the rider holds nothing and has nothing to settle; the handover says what he kept, and the cancelled order what he was paid",
-      (await tripCard.locator("[data-receive-cash]").isDisabled()) && settledRowText.includes(`he kept ${aed(20)}`) && settledRowText.includes(`Paid for 1 cancelled (${ref(t2)}): ${aed(10)}`) && (await tripCard.locator("[data-rider-came-back]").count()) === 0,
+      (await flat(tripCard.locator("[data-rider-trip]"))).includes("nothing delivered yet") && settledRowText.includes(`he kept ${aed(20)}`) && settledRowText.includes(`Paid for 1 cancelled (${ref(t2)}): ${aed(10)}`) && (await tripCard.locator("[data-rider-came-back]").count()) === 0,
       settledRowText);
     // Taken out again (written by mistake), all of it is to settle once more.
     await settledRow.locator("[data-handover-reject]").click();
@@ -2128,6 +2132,94 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     check("settle: when his commission is more than the cash, nothing comes to the company and the rest stays owed to him",
       owedBill.startsWith(`${aed(5)}|− ${aed(10)}|${aed(0)}|0.00|`) && owedBill.includes(`${aed(5)} stays owed to him`) && owedFinal.includes(`${aed(5)} of his commission is still owed to Trip Rider`) && (await flat(tripCard)).includes("Owed to the rider") && paidBack() === "-:true",
       owedBill + " | " + owedFinal);
+    // The office says what really became of each order, in the same list.
+    {
+      const said = (id) => order(id, "status || '|' || coalesce(rider_cash::text, '-') || '|' || coalesce(delivery_charge::text, '-') || '|' || coalesce(rider_cancel_pay::text, '-') || '|' || (rider_handover_id is not null) || '|' || (rider_cancel_handover_id is not null) || '|' || (delivered_at is not null)");
+      const lastCash = () => sql(`select amount || ':' || commission from rider_handovers where rider_id = '${tripRider}' order by created_at desc limit 1`);
+      const told = (id, action) => sql(`select summary from audit_log where order_id = '${id}' and action = '${action}' order by at desc limit 1`);
+      const confirmIt = async () => {
+        await settle.locator("[data-settle-confirm]").click();
+        await finalBill.waitFor();
+        const text = await flat(finalBill);
+        await boss.locator("[data-bill-done]").click();
+        await finalBill.waitFor({ state: "detached" });
+        return text;
+      };
+      // 1. An order he never marked (still out with him) was delivered: said here, with its cash and his pay.
+      await tripCard.locator("[data-receive-cash]").click();
+      await settle.waitFor();
+      const outRow = settle.locator(`[data-settle-with-order="${ref(t5)}"]`);
+      const outChoices = (await outRow.locator("[data-settle-outcome] option").allInnerTexts()).join("|");
+      const dueAtDoor = Number(order(t5, "cod_amount")).toFixed(2);
+      await outRow.locator("[data-settle-outcome]").selectOption("delivered");
+      const offeredCash = `${await outRow.locator("[data-settle-cash-of]").inputValue()}|${await outRow.locator("[data-settle-rate]").inputValue()}`;
+      await outRow.locator("[data-settle-cash-of]").fill("70");
+      await outRow.locator("[data-settle-rate]").fill("x");
+      const wrongRate = `${await settle.locator("[data-settle-wrong]").count()}${await settle.locator("[data-settle-confirm]").isDisabled()}`;
+      await outRow.locator("[data-settle-rate]").fill("12");
+      const outBill = `${await settleBill()}|${await flat(settle.locator("[data-settle-before]"))}`;
+      const outFinal = await confirmIt();
+      check("settle: an order still with him can be said to be delivered in the list, with the cash he took and his pay for it",
+        outChoices === "Still with him|Delivered|Opened, then cancelled|Cancelled" && offeredCash === `${dueAtDoor}|10.00` && wrongRate === "1true" && outBill === `${aed(70)}|− ${aed(12)}|${aed(53)}|53.00|Owed to him from before − ${aed(5)}` && said(t5) === "delivered|70.00|12.00|-|true|false|true" && lastCash() === "53.00:12.00" && outFinal.includes("1 delivery") && told(t5, "order.delivered").includes("Marked as delivered at Receive cash (rider Trip Rider): cash collected AED 70.00, the rider's pay AED 12.00") && sql(`select outcome from rider_runs where order_id = '${t5}' and rider_id = '${tripRider}' order by given_at desc limit 1`) === "delivered",
+        outChoices + " | " + offeredCash + " | " + wrongRate + " | " + outBill + " | " + said(t5) + " | " + lastCash() + " | " + outFinal);
+
+      // 2. His pay for a delivery can be typed over, and a delivery he marked that was really
+      // opened and cancelled at the door is set so: its cash goes, he is paid for the trip.
+      sql(`update orders set rider_handover_id = null, rider_cash = 50, delivery_charge = 10 where id in ('${t4}', '${t5}')`);
+      sql(`delete from rider_handovers where rider_id = '${tripRider}' and id <> '${tripCash}'`);
+      await boss.reload();
+      await tripCard.locator(`[data-rider-holds]:has-text("${aed(100)}")`).waitFor();
+      await tripCard.locator("[data-receive-cash]").click();
+      await settle.waitFor();
+      const paidRow = settle.locator(`[data-settle-order="${ref(t4)}"]`);
+      const notRow = settle.locator(`[data-settle-order="${ref(t5)}"]`);
+      await paidRow.locator("[data-settle-rate]").fill("15");
+      const ratedBill = await settleBill();
+      await notRow.locator("[data-settle-outcome]").selectOption("opened");
+      const openedBill = `${await settleBill()}|${await notRow.locator("[data-settle-rate]").inputValue()}|${await notRow.locator("[data-settle-cash-of]").count()}|${await flat(settle.locator("[data-settle-counts]"))}`;
+      const piecesBefore = sql(`select coalesce(string_agg(coalesce(back_state, 'out'), ','), '') from order_items where order_id = '${t5}'`);
+      const openedFinal = await confirmIt();
+      check("settle: his pay for a delivery can be changed in the list, and a delivery that was really opened and cancelled is set so: its cash goes and he is paid for the trip",
+        ratedBill === `${aed(100)}|− ${aed(25)}|${aed(75)}|75.00` && openedBill === `${aed(50)}|− ${aed(25)}|${aed(25)}|25.00|10.00|0|(1 delivery + 1 cancelled)` && said(t4) === "delivered|50.00|15.00|-|true|false|true" && said(t5) === "cancelled|-|-|10.00|false|true|false" && lastCash() === "25.00:25.00" && openedFinal.includes("1 delivery · 1 cancelled paid") && piecesBefore === "out" && sql(`select coalesce(string_agg(coalesce(back_state, 'out'), ','), '') from order_items where order_id = '${t5}'`) === "out" && told(t5, "order.cancelled").includes("the customer opened the parcel, then cancelled; it had been marked as delivered; its pieces are on their way back; the rider is paid AED 10.00") && told(t4, "order.delivery_updated").includes("the rider's pay AED 15.00 (was AED 10.00)"),
+        ratedBill + " | " + openedBill + " | " + said(t4) + " | " + said(t5) + " | " + lastCash() + " | " + openedFinal + " | " + told(t5, "order.cancelled"));
+      await tripCard.locator('[data-rider-holds]:has-text("AED 0.00")').waitFor();
+
+      // 3. An order he had not picked up yet is cancelled from the list: it never left, so its
+      // pieces go straight back into stock. (It can't have been opened.) Meanwhile something
+      // else changed: the list is brought up to date first.
+      const piece = sql(`select variant_id from order_items where order_id = '${t3}' limit 1`);
+      const stockOf = () => sql(`select stock from variants where id = '${piece}'`);
+      sql(`update orders set rider_id = '${tripRider}', rider_name = 'Trip Rider', status = 'confirmed', dispatched_at = null where id = '${t3}'`);
+      await boss.reload();
+      await tripCard.waitFor();
+      await tripCard.locator("[data-receive-cash]").click();
+      await settle.waitFor();
+      const shelfRow = settle.locator(`[data-settle-with-order="${ref(t3)}"]`);
+      const shelfChoices = (await shelfRow.locator("[data-settle-outcome] option").allInnerTexts()).join("|");
+      await shelfRow.locator("[data-settle-outcome]").selectOption("cancelled");
+      const stockBefore = Number(stockOf());
+      sql(`update orders set status = 'shipped', dispatched_at = now() where id = '${t3}'`);
+      sql(`insert into rider_handovers (rider_id, rider_name, amount, to_user_id, to_name, day, created_by_name) values ('${tripRider}', 'Trip Rider', 1, '${staffId}', '${staffName}', current_date, 'Trip Rider')`);
+      await settle.locator("[data-settle-confirm]").click();
+      await settle.locator("[role=alert]").waitFor();
+      const changedSaid = await flat(settle.locator("[role=alert]"));
+      const untouched = `${order(t3, "status")}|${stockOf()}`;
+      sql(`delete from rider_handovers where rider_id = '${tripRider}' and amount = 1`);
+      sql(`update orders set status = 'confirmed', dispatched_at = null where id = '${t3}'`);
+      await boss.reload();
+      await tripCard.waitFor();
+      await tripCard.locator("[data-receive-cash]").click();
+      await settle.waitFor();
+      await shelfRow.locator("[data-settle-outcome]").selectOption("cancelled");
+      const shelfFinal = await confirmIt();
+      check("settle: an order he had not picked up is cancelled from the list and its pieces go straight back into stock; a list that is behind is refused whole",
+        shelfChoices === "Still with him|Delivered|Cancelled" && changedSaid.includes("Something changed while this was open") && untouched === `shipped|${stockBefore}` && said(t3) === "cancelled|-|-|-|false|true|false" && Number(stockOf()) === stockBefore + 1 && lastCash() === "0.00:0.00" && shelfFinal.includes("0 deliveries · 1 cancelled not paid") && told(t3, "order.cancelled").includes("its pieces went back into stock; the rider is not paid for it"),
+        shelfChoices + " | " + changedSaid + " | " + untouched + " | " + said(t3) + " | " + stockOf() + " | " + lastCash() + " | " + shelfFinal);
+      // (as it was before, for what follows)
+      sql(`delete from stock_movements where order_id = '${t3}' and reason = 'cancelled'`);
+      sql(`update variants set stock = stock - 1 where id = '${piece}'`);
+      sql(`update order_items set back_state = null, back_at = null where order_id = '${t3}'`);
+    }
     // (the rider and his orders are taken out again, so what follows starts as before)
     sql(`update orders set status = 'cancelled', cancelled_at = now(), rider_id = null, rider_name = null, rider_cash = null, rider_handover_id = null, rider_cancel_handover_id = null, rider_cancel_pay = null where id in (${inList})`);
     sql(`delete from rider_handovers where rider_id = '${tripRider}'`);
@@ -3117,6 +3209,76 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       far.join("|") === last.join("|") && again.join("|") === last.join("|") && (await cards()).join("|") === last.join("|"), far.join(" ") + " | " + again.join(" "));
     sql(`update orders set rider_sort = null where rider_id = '${bilal}'`);
     await road.close();
+  }
+
+  /* ---------- An "exchange" that was really a parcel sent back at the door ---------- */
+  {
+    // P (Black M + White M) was marked delivered, and Q was made as its exchange: Black M comes back
+    // for a Black L, White M is kept. In truth the customer opened P and sent all of it back: the
+    // System Admin sets P as cancelled, and Q becomes an order of its own.
+    const p = await newOrder(staff, "Door Customer", "+971501110061", [["Black", "M", 1], ["White", "M", 1]], null);
+    deliver(p);
+    await staff.goto(BASE + "/orders/new?exchange=" + p);
+    const pick = staff.locator("[data-exchange-back]:visible");
+    await pick.locator("[data-piece]").first().waitFor();
+    await pick.locator('[data-piece="LS-BLA-M"] input[type=checkbox]').check();
+    await addLines(staff, [["Black", "L", 1]]);
+    const q = await create(staff);
+    const marks = (id) => sql(`select string_agg(v.sku || ':' || coalesce(i.back_state, 'open') || ':' || (i.back_for is not null), ' ' order by v.sku) from order_items i join variants v on v.id = i.variant_id where i.order_id = '${id}'`);
+    const tie = () => order(q, "(exchange_of_id is not null) || '|' || (refund_base is not null) || '|' || status");
+    const was = `${marks(p)} / ${tie()}`;
+    const codOfQ = order(q, "cod_amount");
+    const shelf = () => `${stock("LS-BLA-M")}|${stock("LS-WHI-M")}|${stock("LS-BLA-L")}`;
+    const shelfWas = shelf();
+    await boss.goto(BASE + "/orders/" + p);
+    await main(boss).locator("[data-correct-journey]").click();
+    const form = boss.locator("[data-journey-form]:visible");
+    await form.waitFor();
+    const notice = await flat(form.locator("[data-journey-exchanged]"));
+    const offered = (await form.locator("[data-target]").evaluateAll((all) => all.map((one) => one.getAttribute("data-target")))).join(",");
+    const linkTo = await form.locator("[data-journey-exchanged] a").getAttribute("href");
+    const startsAs = `${await form.locator("[data-target=cancelled] input").isChecked()}|${await form.locator("[name=sentOut]").isChecked()}`;
+    await form.locator("[name=opened]").check();
+    await form.locator("[name=cancelFee]").fill("7");
+    await form.locator('button:has-text("Save correction")').click();
+    await form.waitFor({ state: "detached" });
+    await main(boss).locator("h1 >> text=Cancelled").waitFor();
+    const qName = order(q, "tracking_number");
+    check("journey: an exchanged order that was really sent back at the door can be set as cancelled; the pop-up says what becomes of the order made as its exchange",
+      was === "LS-BLA-M:open:true LS-WHI-M:kept:false / true|true|new" && offered === "cancelled" && startsAs === "true|true" && linkTo === "/orders/" + q && notice.includes(`This order was exchanged with ${qName}`) && notice.includes("it is an order of its own") && notice.includes(`keeps its COD of AED ${codOfQ}`),
+      was + " | " + offered + " | " + startsAs + " | " + linkTo + " | " + notice);
+    check("journey: after it the first order is cancelled with the opened-parcel charge and all its pieces on their way back, and the other is a plain order: nothing comes back for it, its COD and stock as they were",
+      order(p, "status || '|' || coalesce(cancel_fee::text, '-') || '|' || coalesce(delivery_charge::text, '-') || '|' || (delivered_at is null)") === "cancelled|7.00|-|true" && marks(p) === "LS-BLA-M:open:false LS-WHI-M:open:false" && tie() === "false|false|new" && order(q, "cod_amount") === codOfQ && shelf() === shelfWas && sql(`select summary from audit_log where order_id = '${q}' and action = 'order.exchange_separated'`).includes("No longer an exchange of Order") && sql(`select summary from audit_log where order_id = '${p}' and action = 'order.corrected' order by at desc limit 1`).includes(`Order ${qName}, made as its exchange, is now an order of its own`),
+      order(p, "status || '|' || coalesce(cancel_fee::text, '-')") + " | " + marks(p) + " | " + tie() + " | " + shelf() + " vs " + shelfWas);
+    // Both pages agree: the first no longer says "exchanged", the second no longer lists old items to come back.
+    const pText = await flat(main(boss));
+    await boss.goto(BASE + "/orders/" + q);
+    await main(boss).locator("[data-order-road]").waitFor();
+    const qText = await flat(main(boss));
+    check("journey: the two order pages no longer speak of an exchange", !pText.includes("Exchanged with") && !qText.includes("Old items from Order") && !qText.includes("Exchange of"), pText.slice(0, 200) + " | " + qText.slice(0, 200));
+    // The piece that comes back is received on the cancelled order, like any parcel sent back.
+    await boss.goto(BASE + "/orders/" + p);
+    const backBox = main(boss).locator("[data-items-back]").first();
+    await backBox.locator('[data-back-item="LS-BLA-M"] button:has-text("Back in stock")').click();
+    await boss.locator("[data-ask-yes]").click();
+    await backBox.locator('[data-back-item="LS-BLA-M"] >> text=Back in stock ·').waitFor();
+    check("journey: its pieces are received back on it like any cancelled parcel", marks(p) === "LS-BLA-M:stock:false LS-WHI-M:open:false" && stock("LS-BLA-M") === Number(shelfWas.split("|")[0]) + 1, marks(p));
+    // An exchange that was itself returned or exchanged again is not pulled apart here.
+    const r = await newOrder(staff, "Door Customer Two", "+971501110062", [["Black", "M", 1]], null);
+    deliver(r);
+    await staff.goto(BASE + "/orders/new?exchange=" + r);
+    await pick.locator("[data-piece]").first().waitFor();
+    await pick.locator('[data-piece="LS-BLA-M"] input[type=checkbox]').check();
+    await addLines(staff, [["Black", "L", 1]]);
+    const t = await create(staff);
+    sql(`update orders set status = 'returned', portal_at = now(), dispatched_at = now(), delivered_at = now(), returned_at = now(), delivery_charge = 18, return_charge = 18, return_fee = 0, delivery_company_id = (select id from delivery_companies limit 1) where id = '${t}'`);
+    await boss.goto(BASE + "/orders/" + r);
+    await main(boss).locator("[data-correct-journey]").click();
+    await form.waitFor();
+    await form.locator('button:has-text("Save correction")').click();
+    await form.locator("[role=alert]").waitFor();
+    const refused = await flat(form.locator("[role=alert]"));
+    check("journey: when the exchange was itself returned, the first order is corrected through that order, as before", refused.includes("was returned. Correct that order first.") && order(r, "status") === "delivered" && order(t, "(exchange_of_id is not null)::text") === "true", refused);
   }
 
   check("no problems recorded on the server", sql("select count(*) from error_log where at > now() - interval '10 minutes'") === "0", sql("select message from error_log order by at desc limit 1"));

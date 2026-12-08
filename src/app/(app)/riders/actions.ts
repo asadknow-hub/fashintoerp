@@ -9,10 +9,12 @@ import { requireDesk } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
 import { formatDateTime, formatMoney, isUuid, orderName, plainNumber, text } from "@/lib/format";
 import { giftWords } from "@/lib/gift";
-import { cameBackUnsettled, cents, endTrip, goingCommission, riderCash } from "@/lib/riders";
+import { cancelDelivered, cancelOpen, notInExport } from "@/lib/order-close";
+import { cameBackUnsettled, cents, endTrip, goingCommission, onGoingTrip, riderCash } from "@/lib/riders";
 import { manages } from "@/lib/roles";
 import { realDay } from "@/lib/salary";
 import { getPrefs } from "@/lib/settings";
+import { StockError } from "@/lib/stock";
 import type { Company, OrderCard } from "../orders/order-actions";
 
 // The office's side of the riders' cash: confirming what a rider says they
@@ -106,13 +108,64 @@ export type Bill = {
 export type ReceiveState = { error?: string; bill?: Bill } | null;
 
 const CHANGED =
-  "Something changed while this was open (a new delivery, or cash handed over). The list is up to date now: check it and confirm again.";
+  "Something changed while this was open (a new delivery, an order moved, or cash handed over). The list is up to date now: check it and confirm again.";
+
+// What the office says became of an order the rider had.
+//   was – where it stood when the list was looked at: marked as delivered by
+//         the rider on this trip, still with them, or cancelled and brought
+//         back (not settled yet);
+//   to  – what it really is: delivered, still with the rider, cancelled
+//         after the customer opened the parcel, or simply cancelled;
+//   rate – what the rider is paid for it; cash – what they took at the door.
+const settleWas = ["delivered", "with", "back"] as const;
+const settleTo = ["delivered", "with", "opened", "cancelled"] as const;
+type SettleWas = (typeof settleWas)[number];
+type SettleTo = (typeof settleTo)[number];
+type Said = { id: string; was: SettleWas; to: SettleTo; rate: number; cash: number };
+const allowed: Record<SettleWas, readonly SettleTo[]> = {
+  delivered: ["delivered", "opened", "cancelled"],
+  with: ["with", "delivered", "opened", "cancelled"],
+  back: ["opened", "cancelled"],
+};
+
+// The lines of the pop-up, as it sent them.
+function readSaid(form: FormData): Said[] | null {
+  let list: unknown;
+  try {
+    const sent = form.get("rows");
+    list = JSON.parse(typeof sent === "string" && sent.length <= 400_000 ? sent || "[]" : "x");
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(list) || list.length > 600) return null;
+  const said: Said[] = [];
+  const seen = new Set<string>();
+  for (const one of list as Record<string, unknown>[]) {
+    if (!one || typeof one !== "object") return null;
+    const id = String(one.id ?? "");
+    const was = settleWas.find((key) => key === one.was);
+    const to = settleTo.find((key) => key === one.to);
+    const rate = Number(plainNumber(String(one.rate ?? "")) || NaN);
+    const cash = Number(plainNumber(String(one.cash ?? "")) || NaN);
+    if (!isUuid(id) || seen.has(id) || !was || !to || !allowed[was].includes(to)) return null;
+    if (!Number.isFinite(rate) || rate < 0 || rate > 99_999) return null;
+    if (!Number.isFinite(cash) || cash < 0 || cash > 99_999_999) return null;
+    seen.add(id);
+    said.push({ id, was, to, rate: cents(rate), cash: cents(cash) });
+  }
+  return said;
+}
+
+// Refused after something was already written: everything is taken back.
+class Refuse extends Error {}
 
 // "Receive cash": someone of the office takes the cash of a rider's trip
-// and settles it. The rider keeps their commission out of the cash: their
-// fee for each delivery, and for each cancelled order they brought back that
-// the office chooses to pay. What is left comes to the office. It is
-// confirmed at once, in the name of whoever took it.
+// and settles it. The pop-up lists every order the rider had: what they
+// marked as delivered, what is still with them, and the cancelled ones they
+// brought back. For each the office says what it really is (delivered,
+// opened and cancelled, cancelled) and what the rider is paid for it. The
+// rider keeps that pay out of the cash; what is left comes to the office.
+// It is confirmed at once, in the name of whoever took it.
 export async function receiveCash(riderId: string, _state: ReceiveState, form: FormData): Promise<ReceiveState> {
   const user = await requireDesk();
   if (!isUuid(String(riderId))) return { error: "That rider no longer exists." };
@@ -121,109 +174,220 @@ export async function receiveCash(riderId: string, _state: ReceiveState, form: F
   if (!Number.isFinite(sum) || sum < 0 || sum > 99_999_999) {
     return { error: "Enter the cash you received." };
   }
-  const ids = (key: string) => [...new Set(form.getAll(key).map(String).filter(isUuid))].slice(0, 500);
-  // The cancelled orders the pop-up listed, and the ones ticked "pay".
-  const shown = ids("shown");
-  const pay = new Set(ids("pay"));
-  // What the pop-up showed as held and as commission: the bill must be the
-  // one that was looked at.
+  const said = readSaid(form);
+  if (!said) return { error: "A rate or an amount in the list is not a number, 0 or more." };
+  // What the pop-up showed as held: the bill must be the one looked at.
   const seenHeld = Number(text(form, "held"));
-  const seenCommission = Number(text(form, "commission"));
   const note = text(form, "note").replace(/[\u0000-\u001f]/g, " ").slice(0, 200) || null;
   const { timezone } = await getPrefs();
-  const answer = await db.transaction(async (tx) => {
-    // One handover of this rider at a time, so two can't count the same cash.
-    const [rider] = await tx
-      .select({ id: users.id, name: users.name, fee: users.riderFee })
-      .from(users)
-      .where(and(eq(users.id, riderId), eq(users.role, "rider")))
-      .for("update");
-    if (!rider) return { error: "That rider no longer exists." } as const;
-    const [{ holds }, trip, cameBack] = [
-      await riderCash(tx, rider.id),
-      await goingCommission(tx, rider.id),
-      await tx
-        .select({ id: orders.id })
+  // What was done to single orders, for their history.
+  const lines: { orderId: string; action: string; subject: string; summary: string }[] = [];
+  let answer: { error: string } | { bill: Bill };
+  try {
+    answer = await db.transaction(async (tx) => {
+      // One handover of this rider at a time, so two can't count the same cash.
+      const [rider] = await tx
+        .select({ id: users.id, name: users.name })
+        .from(users)
+        .where(and(eq(users.id, riderId), eq(users.role, "rider")))
+        .for("update");
+      if (!rider) return { error: "That rider no longer exists." } as const;
+      const { holds: heldBefore } = await riderCash(tx, rider.id);
+      // The rider's orders the list is about, held still: the deliveries of
+      // the trip that is going, what is with them, what they brought back.
+      const now = await tx
+        .select({
+          id: orders.id,
+          number: orders.number,
+          ref: orders.trackingNumber,
+          status: orders.status,
+          dispatchedAt: orders.dispatchedAt,
+          exchangeOfId: orders.exchangeOfId,
+          cash: orders.riderCash,
+          charge: orders.deliveryCharge,
+          going: sql<boolean>`${onGoingTrip}`,
+          back: sql<boolean>`${cameBackUnsettled}`,
+        })
         .from(orders)
-        .where(and(eq(orders.riderId, rider.id), cameBackUnsettled)),
-    ];
-    const unsettled = new Set(cameBack.map((one) => one.id));
-    const settled = shown.filter((id) => unsettled.has(id));
-    const fee = Number(rider.fee ?? 0);
-    const paid = fee > 0 ? settled.filter((id) => pay.has(id)) : [];
-    const commission = cents(trip.fees + fee * paid.length);
-    if (
-      !(Math.abs(seenHeld - holds) <= 0.005) ||
-      !(Math.abs(seenCommission - commission) <= 0.005) ||
-      settled.length !== shown.length
-    ) {
-      return { error: CHANGED } as const;
-    }
-    if (trip.count === 0 && settled.length === 0 && holds <= 0.004) {
-      return { error: `${rider.name} has nothing to settle.` } as const;
-    }
-    // What is to come after the rider's pay. Nothing, when the pay is all
-    // the cash (or more: the rest is owed to the rider).
-    const due = Math.max(cents(holds - commission), 0);
-    if (sum > due + 0.004) {
-      return {
-        error:
+        .where(
+          and(
+            eq(orders.riderId, rider.id),
+            sql`(${onGoingTrip} or ${orders.status} in ('confirmed', 'packed', 'shipped') or ${cameBackUnsettled})`,
+          ),
+        )
+        .orderBy(orders.id)
+        .for("update");
+      const standing = (one: (typeof now)[number]): SettleWas =>
+        one.going ? "delivered" : one.status === "cancelled" ? "back" : "with";
+      const byId = new Map(now.map((one) => [one.id, one]));
+      // Every line must still be what the pop-up showed, and no delivery of
+      // this trip may be missing from it.
+      const stale =
+        !(Math.abs(seenHeld - heldBefore) <= 0.005) ||
+        said.some((one) => {
+          const order = byId.get(one.id);
+          return !order || standing(order) !== one.was;
+        }) ||
+        now.some((one) => standing(one) === "delivered" && !said.some((line) => line.id === one.id));
+      if (stale) return { error: CHANGED } as const;
+
+      // The cancelled orders settled now, with what the rider is paid for each.
+      const cancelled: { id: string; pay: number }[] = [];
+      const money = (value: number) => formatMoney(value);
+      for (const one of said) {
+        const order = byId.get(one.id)!;
+        const name = orderName(order.ref, order.number);
+        const line = (action: string, summary: string) =>
+          lines.push({ orderId: order.id, action, subject: `Order ${name}`, summary });
+        if (one.to === "with") continue;
+        if (one.to === "delivered") {
+          if (one.was === "delivered") {
+            // Delivered, as the rider said: the cash and the pay can be set right.
+            const cashWas = Number(order.cash ?? 0);
+            const rateWas = Number(order.charge ?? 0);
+            // An order returned since stays as it was: only its pay is set.
+            const cashNow = order.status === "delivered" ? one.cash : cashWas;
+            if (Math.abs(cashNow - cashWas) > 0.004 || Math.abs(one.rate - rateWas) > 0.004) {
+              await tx
+                .update(orders)
+                .set({ riderCash: cashNow.toFixed(2), deliveryCharge: one.rate.toFixed(2) })
+                .where(eq(orders.id, order.id));
+              line(
+                "order.delivery_updated",
+                `Set right at Receive cash (rider ${rider.name}): ` +
+                  [
+                    Math.abs(cashNow - cashWas) > 0.004 ? `cash collected ${money(cashNow)} (was ${money(cashWas)})` : "",
+                    Math.abs(one.rate - rateWas) > 0.004 ? `the rider's pay ${money(one.rate)} (was ${money(rateWas)})` : "",
+                  ]
+                    .filter(Boolean)
+                    .join(", "),
+              );
+            }
+            continue;
+          }
+          // Still with the rider by the screen, delivered in truth.
+          await tx
+            .update(orders)
+            .set({
+              status: "delivered",
+              portalAt: sql`coalesce(${orders.portalAt}, now())`,
+              dispatchedAt: sql`coalesce(${orders.dispatchedAt}, now())`,
+              deliveredAt: sql`coalesce(${orders.deliveredAt}, now())`,
+              deliveryCharge: one.rate.toFixed(2),
+              riderCash: one.cash.toFixed(2),
+              riderFailedAt: null,
+              riderNote: null,
+              riderScheduledFor: null,
+              packHoldAt: null,
+              packHoldByName: null,
+              ...notInExport,
+            })
+            .where(eq(orders.id, order.id));
+          line(
+            "order.delivered",
+            `Marked as delivered at Receive cash (rider ${rider.name}): cash collected ${money(one.cash)}, the rider's pay ${money(one.rate)}`,
+          );
+          continue;
+        }
+        // Cancelled: after the customer opened the parcel, or without.
+        const opened = one.to === "opened";
+        let pieces = "";
+        if (one.was === "delivered") {
+          if (order.status !== "delivered") {
+            throw new Refuse(`Order ${name} was returned since, so it stays as it is here. Correct it on the order.`);
+          }
+          await cancelDelivered(tx, order.id, order);
+          pieces = "; it had been marked as delivered; its pieces are on their way back";
+        } else if (one.was === "with") {
+          if (opened && order.dispatchedAt === null) {
+            throw new Refuse(`Order ${name} was not picked up, so the customer can't have opened it. Choose Cancelled.`);
+          }
+          const out = await cancelOpen(tx, user.id, order.id, order, null);
+          pieces = out ? "; its pieces are on their way back" : "; its pieces went back into stock";
+        }
+        cancelled.push({ id: order.id, pay: one.rate });
+        if (one.was !== "back" || one.rate > 0) {
+          line(
+            one.was === "back" ? "order.rider_paid" : "order.cancelled",
+            (one.was === "back"
+              ? `Settled at Receive cash (rider ${rider.name})`
+              : `Cancelled at Receive cash (rider ${rider.name})`) +
+              (opened ? ": the customer opened the parcel, then cancelled" : "") +
+              pieces +
+              (one.rate > 0 ? `; the rider is paid ${money(one.rate)} for the trip` : "; the rider is not paid for it"),
+          );
+        }
+      }
+
+      // The trip as it stands now: the cash with the rider, and their pay.
+      const [{ holds }, trip] = [await riderCash(tx, rider.id), await goingCommission(tx, rider.id)];
+      const paid = cancelled.filter((one) => one.pay > 0);
+      const commission = cents(trip.fees + paid.reduce((total, one) => total + one.pay, 0));
+      if (trip.count === 0 && cancelled.length === 0 && holds <= 0.004) {
+        throw new Refuse(`${rider.name} has nothing to settle.`);
+      }
+      // What is to come after the rider's pay. Nothing, when the pay is all
+      // the cash (or more: the rest is owed to the rider).
+      const due = Math.max(cents(holds - commission), 0);
+      if (sum > due + 0.004) {
+        throw new Refuse(
           due > 0
             ? `After the commission of ${rider.name} only ${formatMoney(due)} is to come.`
             : `After the commission of ${rider.name} no cash is to come: enter 0.`,
-      } as const;
-    }
-    if (trip.count === 0 && settled.length === 0 && sum <= 0) {
-      return { error: "Enter the cash you received, more than 0." } as const;
-    }
-    const [made] = await tx
-      .insert(riderHandovers)
-      .values({
-        riderId: rider.id,
-        riderName: rider.name,
-        amount: sum.toFixed(2),
-        commission: commission.toFixed(2),
-        toUserId: user.id,
-        toName: user.name,
-        day: todayIn(timezone),
-        note,
-        createdByName: user.name,
-        confirmedAt: sql`now()`,
-        confirmedByName: user.name,
-      })
-      .returning({ id: riderHandovers.id });
-    // Giving back the cash ends the rider's trip: what was delivered on it
-    // goes with this handover, and so do the cancelled orders settled now.
-    await endTrip(tx, rider.id, made.id);
-    if (settled.length > 0) {
-      await tx
-        .update(orders)
-        .set({
-          riderCancelHandoverId: made.id,
-          riderCancelPay:
-            paid.length > 0
-              ? sql`case when ${inArray(orders.id, paid)} then ${fee.toFixed(2)}::numeric end`
-              : null,
+        );
+      }
+      if (trip.count === 0 && cancelled.length === 0 && sum <= 0) {
+        throw new Refuse("Enter the cash you received, more than 0.");
+      }
+      const [made] = await tx
+        .insert(riderHandovers)
+        .values({
+          riderId: rider.id,
+          riderName: rider.name,
+          amount: sum.toFixed(2),
+          commission: commission.toFixed(2),
+          toUserId: user.id,
+          toName: user.name,
+          day: todayIn(timezone),
+          note,
+          createdByName: user.name,
+          confirmedAt: sql`now()`,
+          confirmedByName: user.name,
         })
-        .where(and(eq(orders.riderId, rider.id), inArray(orders.id, settled)));
-    }
-    const bill: Bill = {
-      rider: rider.name,
-      held: holds,
-      delivered: trip.count,
-      paid: paid.length,
-      unpaid: settled.length - paid.length,
-      commission,
-      amount: cents(sum),
-      left: cents(holds - commission - sum),
-    };
-    return { bill } as const;
-  });
+        .returning({ id: riderHandovers.id });
+      // Giving back the cash ends the rider's trip: what was delivered on it
+      // goes with this handover, and so do the cancelled orders settled now.
+      await endTrip(tx, rider.id, made.id);
+      for (const one of cancelled) {
+        await tx
+          .update(orders)
+          .set({ riderCancelHandoverId: made.id, riderCancelPay: one.pay > 0 ? one.pay.toFixed(2) : null })
+          .where(and(eq(orders.riderId, rider.id), eq(orders.id, one.id)));
+      }
+      const bill: Bill = {
+        rider: rider.name,
+        held: holds,
+        delivered: trip.count,
+        paid: paid.length,
+        unpaid: cancelled.length - paid.length,
+        commission,
+        amount: cents(sum),
+        left: cents(holds - commission - sum),
+      };
+      return { bill } as const;
+    });
+  } catch (err) {
+    if (!(err instanceof Refuse) && !(err instanceof StockError)) throw err;
+    answer = { error: err.message };
+  }
   if ("error" in answer) {
     pagesChanged();
     return { error: answer.error };
   }
   const { bill } = answer;
+  for (const line of lines) {
+    await audit(user, { area: "orders", ...line });
+  }
   const parts = [
     `${bill.delivered} ${bill.delivered === 1 ? "delivery" : "deliveries"}`,
     ...(bill.paid > 0 ? [`${bill.paid} cancelled paid`] : []),
