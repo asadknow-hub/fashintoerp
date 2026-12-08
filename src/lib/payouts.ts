@@ -133,7 +133,7 @@ const countedOrders = sql`
   -- The cash before the rider's pay is amount + kept; what came to the
   -- company is amount − due.
   trips as (
-    select g.id, g.rider_id, g.rider_name, g.to_name, g.day, g.confirmed_at, g.amount,
+    select g.id, g.rider_id, g.rider_name, g.to_name, g.day, g.confirmed_at, g.amount, g.draw_id,
       coalesce(g.commission, 0) as kept,
       least(coalesce(d.due, 0), g.amount) as due,
       coalesce(d.orders, 0)::int as orders,
@@ -245,11 +245,51 @@ export async function bankNow(tx: Tx | typeof db = db): Promise<Bank> {
 // The most orders a breakdown lists (the newest ones).
 const MOST = 500;
 
+// The riders' trips (the newest ones): the cash before their pay, the pay,
+// what came to the company, and the payout a trip was picked for. "open":
+// only the ones no payout has drawn yet, to pick from.
+export async function riderTrips(tx: Tx | typeof db = db, only?: "open"): Promise<TripLine[]> {
+  const rows = await tx.execute<{
+    id: string;
+    rider_id: string | null;
+    rider_name: string;
+    to_name: string;
+    day: string | null;
+    amount: string;
+    kept: string;
+    due: string;
+    orders: number;
+    cancelled: number;
+    payout: number | null;
+  }>(sql`
+    ${countedOrders}
+    select t.id, t.rider_id, t.rider_name, t.to_name, t.day::text as day, t.amount, t.kept, t.due, t.orders,
+      t.cancelled, p.number as payout
+    from trips t
+    left join payout_draws p on p.id = t.draw_id
+    ${only === "open" ? sql`where t.draw_id is null` : sql``}
+    order by t.day desc, t.confirmed_at desc, t.id
+    limit ${MOST}`);
+  return rows.map((row) => ({
+    id: row.id,
+    rider: row.rider_id ?? `name:${row.rider_name}`,
+    riderName: row.rider_name,
+    to: row.to_name,
+    day: row.day,
+    orders: row.orders,
+    cancelled: row.cancelled,
+    cash: cents(Number(row.amount) + Number(row.kept)),
+    pay: cents(Number(row.kept) + Number(row.due)),
+    amount: cents(Number(row.amount) - Number(row.due)),
+    payout: row.payout,
+  }));
+}
+
 // What is behind one side: the money that came in, the delivered orders it
 // was for (with the delivery charge and the stock cost of each), and the
 // refunds.
 export async function sideBreakdown(side: Side): Promise<Breakdown> {
-  const [moneyRows, tripRows, orderRows, [{ orders: orderCount }], refundRows] = await Promise.all([
+  const [moneyRows, trips, orderRows, [{ orders: orderCount }], refundRows] = await Promise.all([
     side === "company"
       ? db.execute<{ id: string; name: string; from: string; day: string | null; amount: string }>(sql`
           select r.id, 'Statement ' || r.invoice_no as name, c.name as "from", r.received_on::text as day,
@@ -260,25 +300,7 @@ export async function sideBreakdown(side: Side): Promise<Breakdown> {
           order by r.received_on desc, r.received_at desc, r.id
           limit ${MOST}`)
       : Promise.resolve([]),
-    side === "riders"
-      ? db.execute<{
-          id: string;
-          rider_id: string | null;
-          rider_name: string;
-          to_name: string;
-          day: string | null;
-          amount: string;
-          kept: string;
-          due: string;
-          orders: number;
-          cancelled: number;
-        }>(sql`
-          ${countedOrders}
-          select id, rider_id, rider_name, to_name, day::text as day, amount, kept, due, orders, cancelled
-          from trips
-          order by day desc, confirmed_at desc, id
-          limit ${MOST}`)
-      : Promise.resolve([]),
+    side === "riders" ? riderTrips() : Promise.resolve([]),
     db.execute<{
       id: string;
       number: number;
@@ -322,19 +344,6 @@ export async function sideBreakdown(side: Side): Promise<Breakdown> {
     day: row.day,
     amount: Number(row.amount),
     href: `/accounts/receipts/${row.id}`,
-  }));
-  // A rider's trip: the cash before their pay, the pay, and what came.
-  const trips: TripLine[] = tripRows.map((row) => ({
-    id: row.id,
-    rider: row.rider_id ?? `name:${row.rider_name}`,
-    riderName: row.rider_name,
-    to: row.to_name,
-    day: row.day,
-    orders: row.orders,
-    cancelled: row.cancelled,
-    cash: cents(Number(row.amount) + Number(row.kept)),
-    pay: cents(Number(row.kept) + Number(row.due)),
-    amount: cents(Number(row.amount) - Number(row.due)),
   }));
   const lines: OrderLine[] = orderRows.map((row) => ({
     orderId: row.id,

@@ -88,6 +88,8 @@ export type TripLine = {
   cash: number;
   pay: number;
   amount: number;
+  // The payout this trip was picked for ("Create a Payout"), if any.
+  payout: number | null;
 };
 
 export type RefundLine = { orderId: string; order: string; customer: string | null; amount: number };
@@ -104,6 +106,17 @@ export type Breakdown = {
 };
 
 export const cents = (value: number) => Math.round(value * 100) / 100;
+
+// A calendar day in words: "8 Dec 2026".
+export const dayLabel = (day: string | null) =>
+  day
+    ? new Date(day + "T00:00:00Z").toLocaleDateString("en-GB", {
+        timeZone: "UTC",
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      })
+    : "—";
 
 // The marketing total, shared by the money each side received (half each
 // while nothing has come in). The two shares add up to the total exactly.

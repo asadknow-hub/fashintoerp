@@ -1,0 +1,3 @@
+ALTER TABLE "rider_handovers" ADD COLUMN "draw_id" uuid;--> statement-breakpoint
+ALTER TABLE "rider_handovers" ADD CONSTRAINT "rider_handovers_draw_id_payout_draws_id_fk" FOREIGN KEY ("draw_id") REFERENCES "public"."payout_draws"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
+CREATE INDEX "rider_handovers_draw_idx" ON "rider_handovers" USING btree ("draw_id") WHERE "rider_handovers"."draw_id" IS NOT NULL;

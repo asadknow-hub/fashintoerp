@@ -1,12 +1,13 @@
-import { desc } from "drizzle-orm";
+import { desc, isNotNull } from "drizzle-orm";
 import { Wallet } from "lucide-react";
 import { Fresh } from "@/components/fresh";
 import { db } from "@/db";
-import { payoutDraws } from "@/db/schema";
+import { payoutDraws, riderHandovers } from "@/db/schema";
 import { requireOwner } from "@/lib/auth";
 import { formatDate } from "@/lib/format";
 import { builtAt, heldPage } from "@/lib/page-life";
-import { bankNow } from "@/lib/payouts";
+import { dayLabel } from "@/lib/payout-math";
+import { bankNow, riderTrips } from "@/lib/payouts";
 import { getPrefs } from "@/lib/settings";
 import { type MadePayout, Payouts } from "./payouts";
 
@@ -26,9 +27,17 @@ export default async function PayoutsPage() {
   "use cache: private";
   heldPage();
   const [, { currency, timezone }] = await Promise.all([requireOwner(), getPrefs()]);
-  const [bank, rows] = await Promise.all([
+  const [bank, rows, open, drawn] = await Promise.all([
     bankNow(),
     db.select().from(payoutDraws).orderBy(desc(payoutDraws.number)),
+    // The riders' trips to pick from at "Create a Payout", and the ones
+    // that were picked for a payout.
+    riderTrips(db, "open"),
+    db
+      .select({ drawId: riderHandovers.drawId, rider: riderHandovers.riderName, day: riderHandovers.day })
+      .from(riderHandovers)
+      .where(isNotNull(riderHandovers.drawId))
+      .orderBy(desc(riderHandovers.day), riderHandovers.riderName),
   ]);
   const made: MadePayout[] = rows.map((row) => ({
     id: row.id,
@@ -38,6 +47,7 @@ export default async function PayoutsPage() {
     note: row.note,
     on: formatDate(row.createdAt, timezone),
     by: row.byName,
+    trips: drawn.filter((trip) => trip.drawId === row.id).map((trip) => `${trip.rider} · ${dayLabel(trip.day)}`),
   }));
 
   return (
@@ -54,7 +64,7 @@ export default async function PayoutsPage() {
           </p>
         </div>
       </div>
-      <Payouts bank={bank} made={made} currency={currency} />
+      <Payouts bank={bank} made={made} trips={open.filter((trip) => trip.amount >= 0.01)} currency={currency} />
     </>
   );
 }

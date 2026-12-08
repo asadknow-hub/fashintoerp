@@ -27,6 +27,7 @@ import {
   type Bank,
   type Breakdown,
   cents,
+  dayLabel,
   marketingShares,
   type MoneyLine,
   type OrderLine,
@@ -52,18 +53,11 @@ export type MadePayout = {
   note: string;
   on: string;
   by: string;
+  // The riders' trips it was made for, when they were picked: "Hamza · 8 Dec 2026".
+  trips: string[];
 };
 
 const few = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
-const dayLabel = (day: string | null) =>
-  day
-    ? new Date(day + "T00:00:00Z").toLocaleDateString("en-GB", {
-        timeZone: "UTC",
-        day: "numeric",
-        month: "short",
-        year: "numeric",
-      })
-    : "—";
 const SIDE_ICON = { company: Truck, riders: Bike };
 
 /* ---------- The breakdown of a side ---------- */
@@ -302,6 +296,14 @@ function RiderTrips({
                     </td>
                     <td className="px-3 py-2 whitespace-nowrap">
                       {dayLabel(one.day)} <span className="text-xs text-stone-500">· given to {one.to}</span>
+                      {one.payout !== null && (
+                        <span
+                          className="ml-2 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-800"
+                          data-trip-payout={one.payout}
+                        >
+                          Payout {one.payout}
+                        </span>
+                      )}
                     </td>
                     <td className="px-3 py-2 text-right tabular-nums">
                       {one.orders}
@@ -499,19 +501,39 @@ function BreakdownBox({
 function PayoutForm({
   side,
   balance,
+  trips,
   currency,
   onClose,
 }: {
   side: Side;
   balance: number;
+  // The riders' trips no payout has drawn yet, to pick from.
+  trips: TripLine[];
   currency: string;
   onClose: () => void;
 }) {
-  const [typed, setTyped] = useState("");
+  const [typedAmount, setTyped] = useState("");
   const [note, setNote] = useState("");
+  const [picked, setPicked] = useState<string[]>([]);
+  const [rider, setRider] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, work] = useTransition();
   const money = (value: number) => formatMoney(value, currency);
+
+  // With trips picked, the amount is what they brought the company.
+  const riders = [...new Map(trips.map((one) => [one.rider, one.riderName])).entries()]
+    .map(([key, name]) => ({ key, name }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const listed = rider ? trips.filter((one) => one.rider === rider) : trips;
+  const chosen = trips.filter((one) => picked.includes(one.id));
+  const typed = chosen.length > 0 ? cents(chosen.reduce((sum, one) => sum + one.amount, 0)).toFixed(2) : typedAmount;
+  const pick = (id: string) => {
+    setPicked((now) => (now.includes(id) ? now.filter((one) => one !== id) : [...now, id]));
+    setError(null);
+  };
+  const pill = (on: boolean) =>
+    "cursor-pointer rounded-full border px-2.5 py-1 text-xs font-semibold " +
+    (on ? "border-brand bg-brand text-white" : "border-stone-300 bg-white text-stone-700 hover:bg-stone-100");
 
   const plain = plainNumber(typed.trim());
   const amount = plain === "" ? null : Number(plain);
@@ -532,7 +554,7 @@ function PayoutForm({
     }
     if (!note.trim()) return setError("Write the reason for this payout.");
     work(async () => {
-      const outcome = await createPayout({ side, amount: plain, note }).catch(() => ({
+      const outcome = await createPayout({ side, amount: plain, note, trips: chosen.map((one) => one.id) }).catch(() => ({
         error: "It could not be saved. Check the connection and try again.",
       }));
       if (outcome?.error) setError(outcome.error);
@@ -550,9 +572,79 @@ function PayoutForm({
             {money(Math.abs(balance))}
           </b>
         </p>
+        {trips.length > 0 && (
+          <fieldset data-payout-trips>
+            <legend className="label">Which trips is it for?</legend>
+            <p className="mb-1.5 text-xs text-stone-600">
+              Tick a rider&apos;s trip and its amount is filled in for you. Or tick nothing and type an amount.
+            </p>
+            {riders.length > 1 && (
+              <div className="mb-1.5 flex flex-wrap gap-1.5" data-payout-riders>
+                <button
+                  type="button"
+                  data-payout-rider="all"
+                  aria-pressed={rider === null}
+                  onClick={() => setRider(null)}
+                  className={pill(rider === null)}
+                >
+                  All riders
+                </button>
+                {riders.map((one) => (
+                  <button
+                    key={one.key}
+                    type="button"
+                    data-payout-rider={one.name}
+                    aria-pressed={rider === one.key}
+                    onClick={() => setRider(one.key)}
+                    className={pill(rider === one.key)}
+                  >
+                    {one.name}
+                  </button>
+                ))}
+              </div>
+            )}
+            <ul className="max-h-52 divide-y divide-stone-100 overflow-y-auto rounded-lg border border-stone-300 bg-white">
+              {listed.map((one) => {
+                const on = picked.includes(one.id);
+                return (
+                  <li key={one.id}>
+                    <label
+                      className={
+                        "flex cursor-pointer items-center gap-2.5 px-3 py-2 " + (on ? "bg-brand-50" : "hover:bg-stone-50")
+                      }
+                      data-payout-trip={one.riderName}
+                      data-picked={on}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={on}
+                        onChange={() => pick(one.id)}
+                        className="size-4 shrink-0 accent-brand"
+                      />
+                      <span className="min-w-0 flex-1">
+                        <b>{one.riderName}</b> · {dayLabel(one.day)}
+                        <span className="block text-xs text-stone-500">
+                          {few(one.orders, "order")} · given to {one.to}
+                        </span>
+                      </span>
+                      <b className="shrink-0 tabular-nums">{money(one.amount)}</b>
+                    </label>
+                  </li>
+                );
+              })}
+            </ul>
+          </fieldset>
+        )}
         <label className="block">
-          <span className="label">Amount to draw</span>
-          <span className="flex items-center gap-2 rounded-lg border border-stone-300 bg-white px-3 focus-within:border-brand">
+          <span className="label">
+            {chosen.length > 0 ? `Amount to draw: the ${few(chosen.length, "trip")} ticked` : "Amount to draw"}
+          </span>
+          <span
+            className={
+              "flex items-center gap-2 rounded-lg border border-stone-300 px-3 focus-within:border-brand " +
+              (chosen.length > 0 ? "bg-stone-50" : "bg-white")
+            }
+          >
             <span className="text-xs text-stone-500">{currency}</span>
             <input
               type="text"
@@ -560,6 +652,8 @@ function PayoutForm({
               autoComplete="off"
               data-autofocus
               data-payout-amount
+              readOnly={chosen.length > 0}
+              title={chosen.length > 0 ? "Untick the trips to type your own amount" : undefined}
               value={typed}
               onChange={(event) => {
                 setTyped(event.target.value);
@@ -569,7 +663,7 @@ function PayoutForm({
               aria-label="Amount to draw"
               className="min-w-0 flex-1 bg-transparent py-2 text-right text-base font-extrabold tabular-nums outline-none placeholder:font-normal placeholder:text-stone-400"
             />
-            {balance >= 0.01 && (
+            {balance >= 0.01 && chosen.length === 0 && (
               <button
                 type="button"
                 onClick={() => {
@@ -707,7 +801,18 @@ function Marketing({ saved, currency }: { saved: number; currency: string }) {
 
 /* ---------- The page ---------- */
 
-export function Payouts({ bank, made, currency }: { bank: Bank; made: MadePayout[]; currency: string }) {
+export function Payouts({
+  bank,
+  made,
+  trips,
+  currency,
+}: {
+  bank: Bank;
+  made: MadePayout[];
+  // The riders' trips no payout has drawn yet.
+  trips: TripLine[];
+  currency: string;
+}) {
   const [error, setError] = useState<string | null>(null);
   const [working, work] = useTransition();
   const [drawing, setDrawing] = useState<Side | null>(null);
@@ -982,6 +1087,11 @@ export function Payouts({ bank, made, currency }: { bank: Bank; made: MadePayout
                     </td>
                     <td data-label="Reason" className="max-w-md px-3 py-2 break-words" data-cell="note">
                       {payout.note}
+                      {payout.trips.length > 0 && (
+                        <span className="block text-xs text-stone-500" data-payout-for>
+                          For the {payout.trips.length === 1 ? "trip" : "trips"} of {payout.trips.join(", ")}
+                        </span>
+                      )}
                     </td>
                     <td data-label="Amount" className="px-3 py-2 text-right font-bold tabular-nums" data-cell="amount">
                       {money(payout.amount)}
@@ -1023,6 +1133,7 @@ export function Payouts({ bank, made, currency }: { bank: Bank; made: MadePayout
           key={drawingSide.key}
           side={drawingSide.key}
           balance={drawingSide.balance}
+          trips={drawingSide.key === "riders" ? trips : []}
           currency={currency}
           onClose={() => setDrawing(null)}
         />

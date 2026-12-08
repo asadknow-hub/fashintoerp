@@ -570,10 +570,15 @@ export const riderHandovers = pgTable(
     confirmedByName: text("confirmed_by_name"),
     // The payout this cash was counted in (see payouts). Empty: not yet.
     payoutId: uuid("payout_id").references((): AnyPgColumn => payouts.id, { onDelete: "set null" }),
+    // "Create a Payout" with this trip picked: the payout that drew its
+    // money (see payoutDraws). Empty: not picked for one (yet). A payout
+    // that is removed leaves its trips free again.
+    drawId: uuid("draw_id").references((): AnyPgColumn => payoutDraws.id, { onDelete: "set null" }),
     createdAt: createdAt(),
   },
   (t) => [
     index("rider_handovers_rider_idx").on(t.riderId, t.createdAt),
+    index("rider_handovers_draw_idx").on(t.drawId).where(sql`${t.drawId} IS NOT NULL`),
     // Nothing comes to the office when the rider's pay is all the cash
     // they collected.
     check("rider_handovers_amount_not_negative", sql`${t.amount} >= 0`),

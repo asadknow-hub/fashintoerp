@@ -330,6 +330,73 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
       firstTrips + " | " + oneTrip + " | " + emptyTrip.slice(0, 120) + " | " + cleared);
     await boss.keyboard.press("Escape");
     await report.waitFor({ state: "detached" });
+
+    // "Create a Payout" from the riders: the trips can be picked, so nobody has to remember an amount.
+    const tripRows = form.locator("[data-payout-trip]");
+    const tripsListed = async () => (await tripRows.evaluateAll((rows) => rows.map((row) => row.getAttribute("data-payout-trip")).filter((name) => name.startsWith("Paytest")))).sort().join(",");
+    await bank.locator('[data-create-payout="riders"]').click();
+    await form.waitFor();
+    const offered = `${await tripsListed()}|${await form.locator("[data-payout-all]").count()}|${await form.locator("[data-payout-amount]").inputValue()}`;
+    await form.locator('[data-payout-rider="Paytest Second"]').click();
+    const hisOnly = `${await tripRows.count()}|${await flat(tripRows.first())}`;
+    await tripRows.first().locator("input").check();
+    const filled = `${await form.locator("[data-payout-amount]").inputValue()}|${await form.locator("[data-payout-amount]").getAttribute("readonly") !== null}|${await form.locator("[data-payout-all]").count()}|${num(await flat(form.locator("[data-payout-left]")))}`;
+    await tripRows.first().locator("input").uncheck();
+    const unticked = `${await form.locator("[data-payout-amount]").inputValue()}|${await form.locator("[data-payout-amount]").getAttribute("readonly") !== null}`;
+    await tripRows.first().locator("input").check();
+    check("pick trips: the riders' form lists the trips no payout has drawn, by rider; ticking one fills in its amount, and unticking gives the box back",
+      offered === "Paytest Rider,Paytest Rider,Paytest Second|1|" && /^1\|Paytest Second · \d+ \w+ \d{4} 2 orders · given to Test Owner AED 220\.00$/.test(hisOnly) && filled === `220.00|true|0|${cents(eight.riders.balance - 220)}` && unticked === "|false",
+      offered + " | " + hisOnly + " | " + filled + " | " + unticked);
+    await form.locator("[data-payout-note]").fill("Second's cash to the bank");
+    await form.locator("[data-payout-save]").click();
+    const tripRow = past.locator('[data-payout-row]').filter({ hasText: "Second's cash to the bank" });
+    await tripRow.waitFor();
+    const nine = await both();
+    const drawNo = sql("select max(number) from payout_draws");
+    const kept = sql("select p.side || '|' || p.amount || '|' || (select string_agg(h.rider_name, ',') from rider_handovers h where h.draw_id = p.id) from payout_draws p order by p.number desc limit 1");
+    const saidFor = await flat(tripRow.locator("[data-payout-for]"));
+    const logged = sql("select summary from audit_log where action = 'payout.created' order by at desc limit 1");
+    check("pick trips: the payout is the amount of the trip, the trip remembers its payout, and the list and the record say whose trip it was",
+      kept === "riders|220.00|Paytest Second" && near(nine.riders.balance, eight.riders.balance - 220) && /^For the trip of Paytest Second · \d+ \w+ \d{4}$/.test(saidFor) && /for the trip of Paytest Second \(\d+ \w+ \d{4}, AED 220\.00\)\. Reason: Second's cash to the bank$/.test(logged),
+      kept + " | " + saidFor + " | " + logged);
+    await bank.locator('[data-side-breakdown="riders"]').click();
+    await report.locator('[data-report-section="orders"]').waitFor();
+    const tagged = `${await report.locator("[data-trip-payout]").count()}|${await flat(report.locator('[data-report-line="trip"]').filter({ hasText: "Paytest Second" }).locator("[data-trip-payout]"))}`;
+    await boss.keyboard.press("Escape");
+    await report.waitFor({ state: "detached" });
+    // A trip is drawn once: it is no longer offered. Two can be ticked together; one that went into a payout meanwhile is refused.
+    await bank.locator('[data-create-payout="riders"]').click();
+    await form.waitFor();
+    const offeredNow = await tripsListed();
+    const his = tripRows.filter({ hasText: "Paytest Rider" });
+    await his.nth(0).locator("input").check();
+    await his.nth(1).locator("input").check();
+    const ticked = `${await form.locator("[data-payout-amount]").inputValue()}|${await flat(form.locator("label:has([data-payout-amount]) .label"))}`;
+    sql(`update rider_handovers set draw_id = (select id from payout_draws order by number desc limit 1) where id = (select id from rider_handovers where rider_name = 'Paytest Rider' order by amount desc limit 1)`);
+    await form.locator("[data-payout-note]").fill("Both trips");
+    await form.locator("[data-payout-save]").click();
+    await formError.waitFor();
+    const stale = `${await flat(formError)}|${sql("select max(number) from payout_draws")}`;
+    sql("update rider_handovers set draw_id = null where rider_name = 'Paytest Rider'");
+    await boss.keyboard.press("Escape");
+    await form.waitFor({ state: "detached" });
+    check("pick trips: a trip in a payout is marked in the breakdown and is not offered again; several can be ticked, and one drawn meanwhile is refused",
+      tagged === `1|Payout ${drawNo}` && offeredNow === "Paytest Rider,Paytest Rider" && ticked === "270.00|Amount to draw: the 2 trips ticked" && stale === `These trips have changed since the list was opened. Close this and open it again.|${drawNo}`,
+      tagged + " | " + offeredNow + " | " + ticked + " | " + stale);
+    // Removing the payout frees its trip.
+    await look();
+    await tripRow.locator("[data-payout-remove]").click();
+    await boss.locator("[data-ask-yes]").click();
+    await tripRow.waitFor({ state: "detached" });
+    const ten = await both();
+    await bank.locator('[data-create-payout="riders"]').click();
+    await form.waitFor();
+    const again = await tripsListed();
+    await boss.keyboard.press("Escape");
+    await form.waitFor({ state: "detached" });
+    check("pick trips: removing the payout puts the amount back and frees its trip to be picked again",
+      near(ten.riders.balance, eight.riders.balance) && sql("select count(*) from rider_handovers where draw_id is not null") === "0" && again === "Paytest Rider,Paytest Rider,Paytest Second",
+      ten.riders.balance + " | " + again);
   }
 
   // Nothing is locked: money that turns out not to have arrived is taken

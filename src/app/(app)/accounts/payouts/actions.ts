@@ -1,15 +1,15 @@
 "use server";
 
-import { eq, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import type { ActionState } from "@/components/action-form";
 import { db } from "@/db";
-import { payoutDraws, settings } from "@/db/schema";
+import { payoutDraws, riderHandovers, settings } from "@/db/schema";
 import { audit } from "@/lib/audit";
 import { requireOwner } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
 import { formatMoney, isUuid, plainNumber } from "@/lib/format";
-import { type Breakdown, SIDE_NAME, type Side, worked } from "@/lib/payout-math";
-import { bankNow, sideBreakdown } from "@/lib/payouts";
+import { type Breakdown, SIDE_NAME, type Side, dayLabel, worked } from "@/lib/payout-math";
+import { bankNow, riderTrips, sideBreakdown } from "@/lib/payouts";
 
 // Payouts (the company's bank): creating a payout, taking one out again,
 // the marketing total, and the list behind a side. Only Owners and the
@@ -28,12 +28,19 @@ function typedAmount(typed: unknown): number | null {
   return Math.round(value * 100) / 100;
 }
 
+// The trips were picked from a list that is no longer what is there.
+const TRIPS_CHANGED = "These trips have changed since the list was opened. Close this and open it again.";
+
 // "Create a Payout": an amount is drawn from one side, with the reason in
-// words. It can't be more than what is left on that side.
+// words. It can't be more than what is left on that side. From the riders'
+// side, trips can be picked in place of typing the amount: the payout is
+// then what those trips brought the company, and each trip remembers its
+// payout, so it can't be picked twice.
 export async function createPayout(input: {
   side: string;
   amount: string;
   note: string;
+  trips?: string[];
 }): Promise<ActionState> {
   const user = await requireOwner();
   const side = input?.side;
@@ -42,11 +49,27 @@ export async function createPayout(input: {
   if (amount === null || amount < 0.01) return { error: "Enter the amount of the payout." };
   const note = String(input?.note ?? "").trim().replace(/\s+/g, " ").slice(0, 300);
   if (!note) return { error: "Write the reason for this payout." };
+  const picked = Array.isArray(input?.trips) ? [...new Set(input.trips.map(String))] : [];
+  if (picked.length > 200 || !picked.every(isUuid)) return { error: TRIPS_CHANGED };
+  if (picked.length > 0 && side !== "riders") return { error: TRIPS_CHANGED };
 
-  let made: { number: number; left: number } | null = null;
+  let made: { number: number; left: number; trips: string[] } | null = null;
   try {
     await db.transaction(async (tx) => {
       await tx.execute(oneAtATime);
+      // The picked trips: still there, not in a payout, and worth the amount.
+      let trips: Awaited<ReturnType<typeof riderTrips>> = [];
+      if (picked.length > 0) {
+        await tx
+          .select({ id: riderHandovers.id })
+          .from(riderHandovers)
+          .where(inArray(riderHandovers.id, picked))
+          .for("update");
+        const open = await riderTrips(tx, "open");
+        trips = open.filter((trip) => picked.includes(trip.id));
+        const worth = trips.reduce((sum, trip) => sum + trip.amount, 0);
+        if (trips.length !== picked.length || Math.abs(worth - amount) > 0.005) throw new Refused(TRIPS_CHANGED);
+      }
       const bank = await bankNow(tx);
       const { balance } = worked(bank[side], 0);
       if (amount > balance + 0.005) {
@@ -59,21 +82,31 @@ export async function createPayout(input: {
       const [{ next }] = await tx
         .select({ next: sql<number>`coalesce(max(${payoutDraws.number}), 0) + 1` })
         .from(payoutDraws);
-      await tx.insert(payoutDraws).values({
+      const [draw] = await tx
+        .insert(payoutDraws)
+        .values({
+          number: next,
+          side,
+          amount: amount.toFixed(2),
+          note,
+          byId: user.id,
+          byName: user.name,
+        })
+        .returning({ id: payoutDraws.id });
+      if (picked.length > 0) {
+        await tx.update(riderHandovers).set({ drawId: draw.id }).where(inArray(riderHandovers.id, picked));
+      }
+      made = {
         number: next,
-        side,
-        amount: amount.toFixed(2),
-        note,
-        byId: user.id,
-        byName: user.name,
-      });
-      made = { number: next, left: Math.round((balance - amount) * 100) / 100 };
+        left: Math.round((balance - amount) * 100) / 100,
+        trips: trips.map((trip) => `${trip.riderName} (${dayLabel(trip.day)}, ${formatMoney(trip.amount)})`),
+      };
     });
   } catch (err) {
     if (err instanceof Refused) return { error: err.message };
     throw err;
   }
-  const done = made as { number: number; left: number } | null;
+  const done = made as { number: number; left: number; trips: string[] } | null;
   if (done) {
     await audit(user, {
       area: "money",
@@ -81,7 +114,9 @@ export async function createPayout(input: {
       subject: `Payout ${done.number}`,
       summary:
         `Created payout ${done.number}: ${formatMoney(amount)} drawn from ${SIDE_NAME[side]} ` +
-        `(${formatMoney(done.left)} left). Reason: ${note}`,
+        `(${formatMoney(done.left)} left)` +
+        (done.trips.length > 0 ? `, for the ${done.trips.length === 1 ? "trip" : "trips"} of ${done.trips.join(", ")}` : "") +
+        `. Reason: ${note}`,
     });
   }
   pagesChanged();
