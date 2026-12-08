@@ -14,8 +14,9 @@ import {
   SquarePlus,
   Truck,
 } from "lucide-react";
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { type Company, type OrderCard, type Stage, StepsModal, type Way } from "./order-actions";
+import { setAwbSelect, useAwbSelect } from "./awb-select";
 import { printOwnAwbs } from "./own-awb-actions";
 import { StockListButton } from "./stock-list";
 
@@ -106,6 +107,62 @@ const ribbonOf = (card: OrderCard): { key: "packed" | "awb"; look: string; words
 const heldBack = (card: OrderCard) =>
   (card.stage === "new" || card.stage === "portal") && !!card.packing?.holdAt;
 
+const NONE: Set<string> = new Set();
+
+// Our own airway bill can be printed for it from the board: it is still New,
+// or with one of our riders and not gone out yet.
+const canTick = (card: OrderCard) => card.stage === "new" || (!!card.riderId && card.stage === "portal");
+
+// What is in an order, as pictures in the row's picture holder: each one
+// whole (nothing cut off), one on top of the other when there are two, in
+// two rows when there are more. A product with no photo yet has the
+// parcel icon.
+function Pictures({ of }: { of: NonNullable<OrderCard["pictures"]> }) {
+  if (!of.some((one) => one.src)) {
+    return (
+      <span className="flex w-10 shrink-0 items-center justify-center" data-card-pictures="0">
+        <span className="flex size-8 items-center justify-center rounded-lg bg-brand-50 text-brand">
+          <Package className="size-4" />
+        </span>
+      </span>
+    );
+  }
+  const shown = of.length > 4 ? of.slice(0, 3) : of;
+  const more = of.length - shown.length;
+  const cells = shown.length + (more ? 1 : 0);
+  return (
+    <span
+      data-card-pictures={of.length}
+      title={of.map((one) => one.name).join(", ")}
+      className={
+        "grid min-h-10 w-10 shrink-0 self-stretch overflow-hidden rounded-lg border border-stone-200 bg-white " +
+        (cells > 2 ? "grid-cols-2 grid-rows-2" : cells === 2 ? "grid-rows-2" : "")
+      }
+    >
+      {shown.map((one, at) => (
+        // (With three, the last one takes the whole bottom row.)
+        <span key={at} className={"relative min-h-0 min-w-0" + (cells === 3 && at === 2 ? " col-span-2" : "")}>
+          {one.src ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={one.src}
+              alt={one.name}
+              loading="lazy"
+              draggable={false}
+              className="absolute inset-0 size-full object-contain"
+            />
+          ) : (
+            <Package className="absolute inset-0 m-auto size-3.5 text-brand" aria-label={one.name} />
+          )}
+        </span>
+      ))}
+      {more > 0 && (
+        <span className="flex items-center justify-center text-[10px] font-bold text-stone-600">+{more}</span>
+      )}
+    </span>
+  );
+}
+
 // Which way an order goes out: with one of our riders, or a delivery company.
 const wayOf = (card: OrderCard): Way => (card.riderId ? "rider" : "company");
 
@@ -141,19 +198,28 @@ export function OrderBoard({
   // Each list has the highest FO number first, until its sort button is
   // pressed: then the lowest comes first.
   const [lowestFirst, setLowestFirst] = useState<Record<string, boolean>>({});
-  // The New orders ticked to print their airway bills (our own labels).
-  const [ticked, setTicked] = useState<Set<string>>(new Set());
+  // "Select Orders for AWB" (under the arrow beside Create AWB): the
+  // pictures on the rows turn into tick boxes, and the ticked orders' airway
+  // bills (our own labels) are printed from here.
+  const round = useAwbSelect();
+  const selecting = round > 0;
+  // Leaving the board ends it.
+  useEffect(() => () => setAwbSelect(false), []);
+  // (The ticks belong to the time selecting was turned on: turned on again,
+  // it starts with none.)
+  const [ticks, setTicks] = useState<{ round: number; ids: Set<string> }>({ round: 0, ids: NONE });
+  const ticked = ticks.round === round ? ticks.ids : NONE;
   const [printError, setPrintError] = useState<string | null>(null);
   const [printing, print] = useTransition();
   const tick = (ids: string[], add: boolean) => {
     setPrintError(null);
-    setTicked((now) => {
-      const next = new Set(now);
+    setTicks((now) => {
+      const next = new Set(now.round === round ? now.ids : NONE);
       for (const id of ids) {
         if (add) next.add(id);
         else next.delete(id);
       }
-      return next;
+      return { round, ids: next };
     });
   };
   // Their labels open in a new tab, ready to print. The tab is opened at
@@ -170,7 +236,7 @@ export function OrderBoard({
         }
         if (tab) tab.location.href = result.url;
         else window.location.href = result.url;
-        setTicked(new Set());
+        setAwbSelect(false);
       } catch {
         tab?.close();
         setPrintError("That did not go through. Check the connection and try again.");
@@ -202,6 +268,16 @@ export function OrderBoard({
         ? `Created in ${companyNames.join(" / ")}`
         : COMPANY.label,
   };
+
+  // The ticked orders a label can still be printed for, as the board has
+  // them: list by list, each from its top.
+  const laneOrder = (lane: Lane) => {
+    const up = lowestFirst[lane.key] === true;
+    return inLane(lane).sort((a, b) => (numberOf(a) - numberOf(b) || a.number - b.number) * (up ? 1 : -1));
+  };
+  const tickedNow = selecting
+    ? [NEW, HOLD, RIDERS].flatMap(laneOrder).filter((card) => canTick(card) && ticked.has(card.id))
+    : [];
 
   // What a list answers when a row is dragged over it and dropped on it.
   const zone = (lane: Lane) => ({
@@ -238,13 +314,11 @@ export function OrderBoard({
   // A list: its heading (name, stock list, sort, how many) and its rows.
   const list = (lane: Lane) => {
     const up = lowestFirst[lane.key] === true;
-    const mine = inLane(lane).sort(
-      (a, b) => (numberOf(a) - numberOf(b) || a.number - b.number) * (up ? 1 : -1),
-    );
-    // The New list: each row has a tick, to print the airway bills of the
-    // ticked ones.
-    const picks = lane.key === "new";
-    const picked = picks ? mine.filter((card) => ticked.has(card.id)) : [];
+    const mine = laneOrder(lane);
+    // While orders are being selected for their airway bills: the rows a
+    // label can be printed for have a tick.
+    const choices = selecting ? mine.filter(canTick) : [];
+    const picked = choices.filter((card) => ticked.has(card.id));
     return (
       <>
         <header title={lane.hint} className={"flex min-h-[3.25rem] items-center gap-2 px-3 py-2 " + lane.head}>
@@ -278,46 +352,37 @@ export function OrderBoard({
             {mine.length}
           </span>
         </header>
-        {/* The New orders ticked for their airway bills: print them from here. */}
-        {picks && picked.length > 0 && (
-          <div data-board-print className="border-b border-brand-100 bg-brand-50 px-3 py-1.5 text-xs">
-            <div className="flex items-center gap-2">
-              <b className="tabular-nums" data-board-print-count>
-                {picked.length} ticked
-              </b>
-              {picked.length < mine.length && (
+        {/* Selecting for airway bills: this list's ticks, all at once. */}
+        {choices.length > 0 && (
+          <div
+            data-board-ticks
+            className="flex items-center gap-2 border-b border-brand-100 bg-brand-50 px-3 py-1.5 text-xs"
+          >
+            <b className="tabular-nums" data-board-ticks-count>
+              {picked.length} of {choices.length} ticked
+            </b>
+            <span className="ml-auto flex items-center gap-3">
+              {picked.length < choices.length && (
                 <button
                   type="button"
-                  data-board-print-all
-                  onClick={() => tick(mine.map((card) => card.id), true)}
+                  data-board-ticks-all
+                  onClick={() => tick(choices.map((card) => card.id), true)}
                   className="cursor-pointer font-semibold text-brand hover:underline"
                 >
-                  All
+                  Tick all
                 </button>
               )}
-              <button
-                type="button"
-                data-board-print-none
-                onClick={() => tick(mine.map((card) => card.id), false)}
-                className="cursor-pointer font-semibold text-brand hover:underline"
-              >
-                None
-              </button>
-              <button
-                type="button"
-                data-board-print-go
-                disabled={printing}
-                onClick={() => printTicked(picked.map((card) => card.id))}
-                className="btn btn-sm ml-auto"
-              >
-                <Barcode className="size-3.5" /> {printing ? "Working…" : "Print AWB"}
-              </button>
-            </div>
-            {printError && (
-              <p role="alert" className="mt-1 font-semibold text-rose-700">
-                {printError}
-              </p>
-            )}
+              {picked.length > 0 && (
+                <button
+                  type="button"
+                  data-board-ticks-none
+                  onClick={() => tick(choices.map((card) => card.id), false)}
+                  className="cursor-pointer font-semibold text-brand hover:underline"
+                >
+                  Untick all
+                </button>
+              )}
+            </span>
           </div>
         )}
         {mine.length === 0 ? (
@@ -329,6 +394,8 @@ export function OrderBoard({
           <ul className="max-h-[calc(100dvh-11.5rem)] min-h-24 divide-y divide-stone-100 overflow-y-auto max-md:max-h-[calc(100dvh-22rem)]">
             {mine.map((card) => {
               const ribbon = ribbonOf(card);
+              // Its picture is a tick box while orders are being selected.
+              const picks = selecting && canTick(card);
               return (
               <li
                 key={card.id}
@@ -354,7 +421,7 @@ export function OrderBoard({
                 {picks && (
                   <label
                     title="Tick to print its airway bill"
-                    className="flex shrink-0 cursor-pointer items-center self-stretch py-2 pr-1 pl-3"
+                    className="flex w-[3.25rem] shrink-0 cursor-pointer items-center justify-center self-stretch py-2 pl-3"
                   >
                     <input
                       type="checkbox"
@@ -362,7 +429,7 @@ export function OrderBoard({
                       aria-label={`Tick order ${card.name} to print its airway bill`}
                       checked={ticked.has(card.id)}
                       onChange={(event) => tick([card.id], event.target.checked)}
-                      className="size-[18px] cursor-pointer accent-[#5b4fd9]"
+                      className="size-5 cursor-pointer accent-[#5b4fd9]"
                     />
                   </label>
                 )}
@@ -377,20 +444,17 @@ export function OrderBoard({
                 )}
                 <button
                   type="button"
-                  onClick={() => setOpened({ id: card.id })}
-                  aria-label={`Open order ${card.name}`}
-                  title={ribbon ? undefined : "See its details and update it"}
+                  // (While selecting, a click anywhere on the row ticks it.)
+                  onClick={() => (picks ? tick([card.id], !ticked.has(card.id)) : setOpened({ id: card.id }))}
+                  aria-label={picks ? `Tick order ${card.name}` : `Open order ${card.name}`}
+                  title={ribbon ? undefined : picks ? "Tick it to print its airway bill" : "See its details and update it"}
                   className={
                     "flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 py-2 pr-3 text-left hover:bg-black/5 " +
-                    (picks ? "pl-1.5" : "pl-3")
+                    (picks ? "pl-2.5" : "pl-3")
                   }
                 >
-                  {/* (In the New list the tick box takes the icon's place.) */}
-                  {!picks && (
-                    <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand">
-                      <Package className="size-4" />
-                    </span>
-                  )}
+                  {/* What is in it, as pictures (the tick box takes their place). */}
+                  {!picks && <Pictures of={card.pictures ?? []} />}
                   <span className="min-w-0 flex-1">
                     <span className="flex items-baseline gap-1.5">
                       <b className="text-sm leading-tight tabular-nums">{card.name}</b>
@@ -522,6 +586,52 @@ export function OrderBoard({
         {column(DISPATCHED)}
         {column(DELIVERED)}
       </div>
+      {/* Selecting orders for their airway bills: how many are ticked, and
+          the button that prints them. It floats over the bottom of the board. */}
+      {selecting && (
+        <div
+          data-board-print
+          className="fixed bottom-5 left-1/2 z-40 w-max max-w-[calc(100vw-1.5rem)] -translate-x-1/2 rounded-2xl border border-brand-200 bg-white px-4 py-2.5 text-sm shadow-2xl max-md:bottom-[calc(4.75rem+env(safe-area-inset-bottom))]"
+        >
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <span className="min-w-0">
+              <b className="block">Select Orders for AWB</b>
+              <span className="block text-xs text-stone-600" data-board-print-count>
+                {tickedNow.length === 0
+                  ? "Tick the orders on the board."
+                  : `${tickedNow.length} ${tickedNow.length === 1 ? "order" : "orders"} ticked`}
+              </span>
+            </span>
+            <span className="ml-auto flex items-center gap-2">
+              <button
+                type="button"
+                data-board-print-go
+                disabled={printing || tickedNow.length === 0}
+                onClick={() => printTicked(tickedNow.map((card) => card.id))}
+                className="btn"
+              >
+                <Barcode className="size-4" /> {printing ? "Working…" : "Print AWB"}
+              </button>
+              <button
+                type="button"
+                data-board-print-done
+                onClick={() => {
+                  setAwbSelect(false);
+                  setPrintError(null);
+                }}
+                className="btn-secondary"
+              >
+                Done
+              </button>
+            </span>
+          </div>
+          {printError && (
+            <p role="alert" className="mt-1 text-xs font-semibold text-rose-700">
+              {printError}
+            </p>
+          )}
+        </div>
+      )}
       {open && (
         <StepsModal
           key={open.id + (opened?.preset ?? "") + (opened?.way ?? "") + (opened?.hold ?? "")}

@@ -1,15 +1,15 @@
-import { and, asc, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { Live } from "@/components/live";
 import { db } from "@/db";
 import { customers, orders, riderPlaces, users } from "@/db/schema";
 import { formatDateTime, orderName } from "@/lib/format";
 import { ridersMapPulse } from "@/lib/pulse";
+import { RIDER_COLOURS as COLOURS, riderOrder } from "@/lib/riders";
 import { areaSpot } from "@/lib/uae-areas";
 import { type MapRider, RidersMap } from "./riders-map";
 
-// One colour for each rider, the same on their pin, their stops and their
-// line of the list.
-const COLOURS = ["#4f46e5", "#0d9488", "#db2777", "#d97706", "#2563eb", "#7c3aed", "#059669", "#dc2626"];
+// (One colour for each rider, the same on their pin, their stops and their
+// line of the list: see RIDER_COLOURS.)
 
 // A place seen this long ago still counts as where the rider is now.
 const FRESH_SECONDS = 300;
@@ -36,7 +36,7 @@ export async function RidersMapView({ timezone }: { timezone: string }) {
       .from(users)
       .leftJoin(riderPlaces, eq(riderPlaces.riderId, users.id))
       .where(eq(users.role, "rider"))
-      .orderBy(desc(users.active), asc(users.name)),
+      .orderBy(...riderOrder),
     db
       .select({
         id: orders.id,

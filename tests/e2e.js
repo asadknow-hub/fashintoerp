@@ -1207,7 +1207,7 @@ const waMessage = (id, text) => ({
   const steps = page.locator("[role=dialog]:visible");
   await rowOf(1002).locator('button:has-text("Actions")').click();
   const stepNames = (await steps.locator("label[for]").allInnerTexts()).map((x) => x.trim()).join("|");
-  check("actions: the pop-up lists the steps, the first one going two ways", (await steps.getAttribute("aria-label")) === "Order FO779" && stepNames === "Created in delivery portal|Assign to private rider|Packed|On hold for packing|Dispatched|Delivered" && (await steps.locator('select[aria-label="Rider"]').count()) === 0 && (await steps.locator('select[aria-label="Delivery company"]').count()) === 0, stepNames);
+  check("actions: the pop-up lists the steps, the first one going two ways", (await steps.getAttribute("aria-label")) === "Order FO779" && stepNames === "Created in delivery portal|Assign to private rider|Packed|On hold for packing|Dispatched|Delivered" && (await steps.locator("[data-rider-choices]").count()) === 0 && (await steps.locator('select[aria-label="Delivery company"]').count()) === 0, stepNames);
   await steps.locator("label:has-text('Created in delivery portal')").click();
   const offeredCompanies = (await steps.locator('select[aria-label="Delivery company"] option').allInnerTexts()).join("|");
   check("actions: ticking the portal step asks which company", offeredCompanies === "Choose the delivery company|Aramex — AED 18.00" && (await steps.locator('select[aria-label="Delivery company"]').inputValue()) !== "", offeredCompanies);
@@ -2587,7 +2587,7 @@ const waMessage = (id, text) => ({
   // (dropped on the riders' list, it opens on "Assign to private rider")
   await bundleCard.dragTo(lane("riders"));
   await boardSteps.waitFor();
-  const onRiders = (await boardSteps.locator("input[name=rider]").isChecked()) && !(await boardSteps.locator("input[name=portal]").isChecked()) && (await boardSteps.locator('select[aria-label="Rider"]').count()) === 1;
+  const onRiders = (await boardSteps.locator("input[name=rider]").isChecked()) && !(await boardSteps.locator("input[name=portal]").isChecked()) && (await boardSteps.locator("[data-rider-choices]").count()) === 1;
   await boardSteps.locator('button:has-text("Close")').click();
   await boardSteps.waitFor({ state: "detached" });
   await bundleCard.dragTo(lane("company"));

@@ -1,8 +1,20 @@
 "use client";
 
-import { Barcode, Bike, Check, ExternalLink, Inbox, LoaderCircle, Pencil, Search } from "lucide-react";
-import { useState, useTransition } from "react";
+import {
+  Barcode,
+  Bike,
+  Check,
+  ChevronDown,
+  ExternalLink,
+  Inbox,
+  ListChecks,
+  LoaderCircle,
+  Pencil,
+  Search,
+} from "lucide-react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { Modal } from "@/components/modal";
+import { setAwbSelect, useAwbSelect } from "./awb-select";
 import { createOwnAwb, type OwnAwbState, ownAwbState, saveShipper } from "./own-awb-actions";
 
 type Row = OwnAwbState["orders"][number];
@@ -76,6 +88,30 @@ export function CreateAwb() {
   // On a phone one list is shown at a time.
   const [tab, setTab] = useState<string | null>(null);
   const [working, work] = useTransition();
+  // The small menu under the arrow beside the button: where it opens (it is
+  // placed on the screen itself, so the row of tools can't cut it off).
+  const [menu, setMenu] = useState<{ top: number; right: number } | null>(null);
+  const arrow = useRef<HTMLButtonElement>(null);
+  const selecting = useAwbSelect() > 0;
+  useEffect(() => {
+    if (!menu) return;
+    const away = (event: Event) => {
+      if (event instanceof KeyboardEvent ? event.key === "Escape" : !arrow.current?.contains(event.target as Node)) {
+        setMenu(null);
+      }
+    };
+    const gone = () => setMenu(null);
+    document.addEventListener("click", away);
+    document.addEventListener("keydown", away);
+    window.addEventListener("resize", gone);
+    window.addEventListener("scroll", gone, true);
+    return () => {
+      document.removeEventListener("click", away);
+      document.removeEventListener("keydown", away);
+      window.removeEventListener("resize", gone);
+      window.removeEventListener("scroll", gone, true);
+    };
+  }, [menu]);
 
   // `fresh` starts the ticks over: every order with a rider that has no
   // label yet.
@@ -169,9 +205,62 @@ export function CreateAwb() {
 
   return (
     <>
-      <button type="button" data-create-awb onClick={show} className="btn-secondary shrink-0 whitespace-nowrap">
-        <Barcode className="size-4" /> Create AWB
-      </button>
+      {/* The button, and an arrow beside it for the other way: ticking the
+          orders on the board itself. */}
+      <span className="flex shrink-0" data-create-awb-group>
+        <button
+          type="button"
+          data-create-awb
+          onClick={show}
+          className="btn-secondary shrink-0 rounded-r-none whitespace-nowrap"
+        >
+          <Barcode className="size-4" /> Create AWB
+        </button>
+        <button
+          ref={arrow}
+          type="button"
+          data-create-awb-more
+          aria-label="More ways to create AWB"
+          aria-haspopup="menu"
+          aria-expanded={!!menu}
+          onClick={() => {
+            const at = arrow.current?.getBoundingClientRect();
+            setMenu(menu || !at ? null : { top: at.bottom + 6, right: Math.max(window.innerWidth - at.right, 8) });
+          }}
+          className={
+            "btn-secondary -ml-px shrink-0 rounded-l-none px-2 " + (selecting ? "bg-brand-50 text-brand" : "")
+          }
+        >
+          <ChevronDown className="size-4" />
+        </button>
+      </span>
+      {menu && (
+        <div
+          role="menu"
+          data-create-awb-menu
+          style={{ top: menu.top, right: menu.right }}
+          className="card fixed z-40 w-72 max-w-[calc(100vw-1rem)] overflow-hidden shadow-lg"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            data-awb-select={selecting ? "on" : "off"}
+            onClick={() => setAwbSelect(!selecting)}
+            className="flex w-full cursor-pointer items-start gap-2.5 px-3 py-2.5 text-left text-sm hover:bg-brand-50"
+          >
+            <ListChecks className="mt-0.5 size-4 shrink-0 text-brand" />
+            <span className="min-w-0 flex-1">
+              <b className="block">{selecting ? "Stop selecting orders" : "Select Orders for AWB"}</b>
+              <span className="block text-xs text-stone-600">
+                {selecting
+                  ? "The tick boxes turn back into the pictures."
+                  : "The pictures on the board turn into tick boxes. Tick the orders, then print."}
+              </span>
+            </span>
+            {selecting && <Check className="mt-0.5 size-4 shrink-0 text-emerald-600" />}
+          </button>
+        </div>
+      )}
       {open && (
         <Modal
           title="Create AWB"

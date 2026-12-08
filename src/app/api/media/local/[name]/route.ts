@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { getUser } from "@/lib/auth";
+import { getDesk } from "@/lib/auth";
 import { isLocalName, localPath, mediaMode } from "@/lib/media";
 
 const types: Record<string, string> = {
@@ -22,7 +22,8 @@ export async function GET(
   if (mediaMode() !== "local" || !isLocalName(name)) {
     return new Response("Not found", { status: 404 });
   }
-  if (!(await getUser())) return new Response("Unauthorized", { status: 401 });
+  // (The Logistics Manager too: the Order Board shows the products' pictures.)
+  if (!(await getDesk())) return new Response("Unauthorized", { status: 401 });
 
   try {
     const data = await readFile(localPath(name));

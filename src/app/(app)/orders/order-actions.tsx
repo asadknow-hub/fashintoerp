@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, Ban, ChevronDown, Gift, ListChecks, Printer, Repeat, Undo2 } from "lucide-react";
+import { ArrowLeft, Ban, Check, ChevronDown, Gift, ListChecks, Printer, Repeat, Undo2 } from "lucide-react";
 import { IntentLink as Link } from "@/components/intent-link";
 import { startTransition, useActionState, useEffect, useState, useTransition } from "react";
 import { CopyButton } from "@/components/copy-button";
@@ -21,7 +21,8 @@ import { printOwnAwb } from "./own-awb-actions";
 export type Company = { id: string; name: string; rate: number; openedFee: number };
 
 // One of our own riders, and what a delivery costs with them.
-export type RiderChoice = { id: string; name: string; fee: number };
+// (Their colour is the one they have on the Riders page's map.)
+export type RiderChoice = { id: string; name: string; fee: number; colour?: string | null };
 
 // The riders an order can be given to. Asked for when a pop-up opens, and
 // kept for a minute, so every screen with the pop-up has them without being
@@ -99,6 +100,9 @@ export type OrderCard = {
   packing?: { packedAt: string | null; holdAt: string | null };
   // A gift goes into the parcel: what it is, written out ("Scarf (size M)").
   gift?: string | null;
+  // The products in it, one picture each (none when a product has no photo
+  // yet). Only the board shows them.
+  pictures?: { name: string; src: string | null }[];
   // The rest of what was typed on the order, shown in the pop-up beside
   // the steps with a copy button each (the board sends it; the list has
   // all of this in its own columns).
@@ -322,7 +326,10 @@ export function StepsModal({
   // (there before the list has arrived, or after their access was removed).
   const riderList =
     order.riderId && !(riders ?? []).some((one) => one.id === order.riderId)
-      ? [{ id: order.riderId, name: order.rider ?? "The rider", fee: order.deliveryCharge ?? 0 }, ...(riders ?? [])]
+      ? [
+          { id: order.riderId, name: order.rider ?? "The rider", fee: order.deliveryCharge ?? 0 } as RiderChoice,
+          ...(riders ?? []),
+        ]
       : (riders ?? []);
   // (With one rider only, there is nothing to choose.)
   const riderChosen = riderId || (riderList.length === 1 ? riderList[0].id : "");
@@ -736,23 +743,47 @@ export function StepsModal({
             )}
             {viaRider && (
               <div className="mt-2">
-                <label className="block">
-                  <span className="label">Which rider?</span>
-                  <select
-                    name="riderId"
-                    aria-label="Rider"
-                    value={riderChosen}
-                    onChange={(event) => setRiderId(event.target.value)}
-                    className="input"
-                  >
-                    <option value="">{riders === null ? "Loading the riders…" : "Choose the rider"}</option>
-                    {riderList.map((one) => (
-                      <option key={one.id} value={one.id}>
+                {/* A button for each rider, in the rider's own colour. */}
+                <span className="label" id={`riders-${order.id}`}>
+                  Which rider?
+                </span>
+                <input type="hidden" name="riderId" value={riderChosen} />
+                <div
+                  role="radiogroup"
+                  aria-labelledby={`riders-${order.id}`}
+                  data-rider-choices
+                  className="flex flex-wrap gap-2"
+                >
+                  {riders === null && riderList.length === 0 && (
+                    <span className="py-1.5 text-xs text-stone-500">Loading the riders…</span>
+                  )}
+                  {riderList.map((one) => {
+                    const on = one.id === riderChosen;
+                    const colour = one.colour ?? "#5b4fd9";
+                    return (
+                      <button
+                        key={one.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={on}
+                        data-rider-choice={one.id}
+                        onClick={() => setRiderId(one.id)}
+                        style={
+                          on
+                            ? { backgroundColor: colour, borderColor: colour, color: "#ffffff" }
+                            : { borderColor: colour, color: colour }
+                        }
+                        className={
+                          "flex cursor-pointer items-center gap-1.5 rounded-lg border-2 px-3 py-1.5 text-sm font-bold transition " +
+                          (on ? "shadow-sm" : "bg-white hover:bg-stone-50")
+                        }
+                      >
+                        {on && <Check className="size-4 shrink-0" strokeWidth={3} />}
                         {one.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                      </button>
+                    );
+                  })}
+                </div>
                 {riders !== null && riderList.length === 0 ? (
                   <p className="mt-1.5 text-xs text-amber-800" data-no-riders>
                     No riders yet. An Owner adds them under Staff, with the role Rider.

@@ -18,6 +18,7 @@ import {
   orderItems,
   orders,
   ownAwbPrints,
+  productMedia,
   products,
   users,
   variants,
@@ -496,6 +497,7 @@ export default async function OrdersPage({
         .select({
           orderId: orderItems.orderId,
           quantity: orderItems.quantity,
+          productId: products.id,
           product: products.name,
           size: variants.size,
           color: variants.color,
@@ -542,6 +544,41 @@ export default async function OrdersPage({
     }
   }
   const when = (date: Date | null) => (date ? formatDateTime(date, timezone) : null);
+
+  // The board shows what is in an order as pictures: one for each product
+  // in it (the small version of its "Main photo" if there is one, otherwise
+  // its first photo, otherwise a frame from a video).
+  const inOrder = new Map<string, Map<string, string>>();
+  if (board) {
+    for (const line of lines) {
+      const mine = inOrder.get(line.orderId) ?? new Map<string, string>();
+      mine.set(line.productId, line.product);
+      inOrder.set(line.orderId, mine);
+    }
+  }
+  const pictured = [...new Set([...inOrder.values()].flatMap((mine) => [...mine.keys()]))];
+  // (The product is named in full inside the inner question: with one table
+  // asked, its columns are written without the table, and "id" there would
+  // be the photo's own.)
+  const photoRows = pictured.length
+    ? await db
+        .select({
+          id: products.id,
+          photo: sql<string | null>`(
+            select coalesce(${productMedia.thumbUrl}, ${productMedia.url}) from ${productMedia}
+            where ${productMedia.productId} = "products"."id"
+              and (${productMedia.kind} = 'image' or ${productMedia.thumbUrl} is not null)
+            order by (${productMedia.tag} = 'Main photo') desc,
+              (${productMedia.kind} = 'image') desc, ${productMedia.createdAt}
+            limit 1
+          )`,
+        })
+        .from(products)
+        .where(inArray(products.id, pictured))
+    : [];
+  const photoOf = new Map(photoRows.map((row) => [row.id, row.photo]));
+  const pictures = (orderId: string): OrderCard["pictures"] =>
+    [...(inOrder.get(orderId) ?? [])].map(([productId, name]) => ({ name, src: photoOf.get(productId) ?? null }));
 
   // Each order written out for the Actions pop-up and the board.
   const stageOf = (status: Status): OrderCard["stage"] =>
@@ -632,6 +669,7 @@ export default async function OrdersPage({
     ownAwb: ownAwb(row),
     packing: packing(row),
     gift: row.giftNote ? giftWords(row.giftNote, row.giftSize) : null,
+    ...(board && { pictures: pictures(row.id) }),
     // The board's pop-up shows the rest of the order too.
     ...(board && {
       facts: {

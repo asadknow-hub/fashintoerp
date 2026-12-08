@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, or, sql } from "drizzle-orm";
 import { db, type Tx } from "@/db";
 import { orders, users } from "@/db/schema";
 
@@ -10,6 +10,21 @@ import { orders, users } from "@/db/schema";
 // hand over (see riderHandovers in the schema).
 
 export type Rider = { id: string; name: string; fee: number };
+
+// One colour for each rider, the same wherever the rider is shown: on the
+// Riders page's map (their pin, their stops, their line of the list) and on
+// their button where an order is given to a rider. The riders take them in
+// turn: the ones who can sign in first, by name.
+export const RIDER_COLOURS = ["#4f46e5", "#0d9488", "#db2777", "#d97706", "#2563eb", "#7c3aed", "#059669", "#dc2626"];
+export const riderOrder = [desc(users.active), asc(users.name)];
+export async function riderColours(tx: Tx | typeof db = db): Promise<Map<string, string>> {
+  const rows = await tx
+    .select({ id: users.id })
+    .from(users)
+    .where(eq(users.role, "rider"))
+    .orderBy(...riderOrder);
+  return new Map(rows.map((row, index) => [row.id, RIDER_COLOURS[index % RIDER_COLOURS.length]]));
+}
 
 // The riders an order can be given to: those who can sign in, and the one
 // it is with already (whose access may have been switched off since).

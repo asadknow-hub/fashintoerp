@@ -19,7 +19,7 @@ import {
   variants,
 } from "@/db/schema";
 import { audit, orderSubject } from "@/lib/audit";
-import { ridersToChoose } from "@/lib/riders";
+import { riderColours, ridersToChoose } from "@/lib/riders";
 import { requireDesk, requireUser } from "@/lib/auth";
 import {
   amount,
@@ -1633,7 +1633,9 @@ export async function setOrderProgress(
 // The riders an order can be given to, for the "Actions" pop-up.
 export async function ridersForOrders() {
   await requireDesk();
-  return ridersToChoose();
+  // Each with their colour (the one they have on the Riders page's map).
+  const [list, colours] = await Promise.all([ridersToChoose(), riderColours()]);
+  return list.map((rider) => ({ ...rider, colour: colours.get(rider.id) ?? null }));
 }
 
 // The dates set while an order is on its way: is the parcel out of the

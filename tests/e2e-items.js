@@ -23,7 +23,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await context.addCookies([{ name: "session", value: token, url: BASE, httpOnly: true, sameSite: "Lax" }]);
     const page = await context.newPage();
     page.on("pageerror", (e) => errors.push(String(e)));
-    page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+    page.on("console", (m) => m.type() === "error" && errors.push(m.text() + (m.location()?.url ? " @ " + m.location().url : "")));
     return page;
   };
   const staff = await signedIn("staff");
@@ -1521,22 +1521,22 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await dialog(staff).locator("label:has-text('Created in delivery portal')").click();
     const companyAsked = await dialog(staff).locator('select[aria-label="Delivery company"]').count();
     await dialog(staff).locator("label:has-text('Assign to private rider')").click();
-    check("riders: the first step is either the delivery portal or a private rider, never both", companyAsked === 1 && (await dialog(staff).locator('select[aria-label="Delivery company"]').count()) === 0 && (await dialog(staff).locator('select[aria-label="Rider"]').count()) === 1 && !(await dialog(staff).locator("input[name=portal]").isChecked()));
+    check("riders: the first step is either the delivery portal or a private rider, never both", companyAsked === 1 && (await dialog(staff).locator('select[aria-label="Delivery company"]').count()) === 0 && (await dialog(staff).locator("[data-rider-choices]").count()) === 1 && !(await dialog(staff).locator("input[name=portal]").isChecked()));
     await dialog(staff).locator('button[type=submit]').click();
     await dialog(staff).locator('[role=alert]:has-text("Choose the rider.")').waitFor();
-    const riderNames = (await dialog(staff).locator('select[aria-label="Rider"] option').allInnerTexts()).join("|");
-    await dialog(staff).locator('select[aria-label="Rider"]').selectOption(bilal);
+    const riderNames = (await dialog(staff).locator("[data-rider-choices] button").allInnerTexts()).join("|");
+    await dialog(staff).locator(`[data-rider-choice="${bilal}"]`).click();
     await save();
     check("riders: an order is given to a rider from the pop-up", order(a, "status || '|' || rider_id || '|' || rider_name || '|' || coalesce(delivery_company_id::text, 'no company') || '|' || (portal_at is not null)") === `confirmed|${bilal}|Bilal Rider|no company|true` && riderNames.includes("Bilal Rider") && riderNames.includes("Imran Rider") && !riderNames.includes(staffName), order(a, "status || '|' || rider_name") + " " + riderNames);
     await staff.locator(`[data-board]:visible [data-card]:has-text("${ref(a)}") [data-rider]`).waitFor();
     check("riders: the board shows which rider has the order, and the activity log says who gave it", (await flat(staff.locator(`[data-board]:visible [data-card]:has-text("${ref(a)}")`))).includes("Bilal Rider") && sql(`select summary from audit_log where order_id = '${a}' and action = 'order.rider_assigned'`).includes("Bilal Rider"));
     await openCard(b);
     await dialog(staff).locator("label:has-text('Assign to private rider')").click();
-    await dialog(staff).locator('select[aria-label="Rider"]').selectOption(bilal);
+    await dialog(staff).locator(`[data-rider-choice="${bilal}"]`).click();
     await save();
     await openCard(c);
     await dialog(staff).locator("label:has-text('Assign to private rider')").click();
-    await dialog(staff).locator('select[aria-label="Rider"]').selectOption(imran);
+    await dialog(staff).locator(`[data-rider-choice="${imran}"]`).click();
     await save();
     // The other way still works as before.
     await openCard(d);
@@ -1629,7 +1629,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
     const rider = await phone.newPage();
     rider.on("pageerror", (e) => errors.push(String(e)));
-    rider.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+    rider.on("console", (m) => m.type() === "error" && errors.push(m.text() + (m.location()?.url ? " @ " + m.location().url : "")));
     await rider.goto(BASE + "/login");
     await rider.fill("[name=email]", "bilal.rider@example.com");
     await rider.fill("[name=password]", "rider-pass-123");
@@ -1786,7 +1786,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       // Everything else goes through the order's usual pop-up.
       await peek.locator("[data-peek-more]").click();
       await dialog(staff).locator("[data-first-step]").waitFor();
-      check("riders: the office takes a wrong 'could not deliver' off; another rider, delivered or cancelled go through the order's usual pop-up", cleared === "shipped|false|no day|true" && sql(`select count(*) from audit_log where order_id = '${b}' and action = 'order.rider_failed_cleared'`) === "1" && (await dialog(staff).locator("input[name=rider]").isChecked()) && (await dialog(staff).locator("input[name=dispatched]").isChecked()) && (await dialog(staff).locator('select[aria-label="Rider"]').inputValue()) === bilal, cleared);
+      check("riders: the office takes a wrong 'could not deliver' off; another rider, delivered or cancelled go through the order's usual pop-up", cleared === "shipped|false|no day|true" && sql(`select count(*) from audit_log where order_id = '${b}' and action = 'order.rider_failed_cleared'`) === "1" && (await dialog(staff).locator("input[name=rider]").isChecked()) && (await dialog(staff).locator("input[name=dispatched]").isChecked()) && (await dialog(staff).locator("input[name=riderId]").inputValue()) === bilal, cleared);
       await dialog(staff).locator('button:has-text("Close")').click();
       await dialog(staff).waitFor({ state: "hidden" });
       // (As the rest of the test expects it: reported as not delivered.)
@@ -1924,8 +1924,8 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     // ...and can no longer be chosen; the order they had stays theirs until it is given to someone else.
     await staff.goto(BASE + "/orders?view=board");
     await openCard(c);
-    const still = (await dialog(staff).locator('select[aria-label="Rider"] option').allInnerTexts()).join("|");
-    await dialog(staff).locator('select[aria-label="Rider"]').selectOption(bilal);
+    const still = (await dialog(staff).locator("[data-rider-choices] button").allInnerTexts()).join("|");
+    await dialog(staff).locator(`[data-rider-choice="${bilal}"]`).click();
     await save();
     check("riders: an order can be moved to another rider", still.includes("Imran Rider") && order(c, "rider_name || '|' || status") === "Bilal Rider|confirmed", still + " " + order(c, "rider_name"));
     // Nobody refreshes anything: what one does shows on the others' screens by itself.
@@ -2155,7 +2155,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     const desk = await browser.newContext({ viewport: { width: 1280, height: 900 } });
     const lm = await desk.newPage();
     lm.on("pageerror", (err) => errors.push(String(err)));
-    lm.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+    lm.on("console", (m) => m.type() === "error" && errors.push(m.text() + (m.location()?.url ? " @ " + m.location().url : "")));
     await lm.goto(BASE + "/login");
     await lm.fill("[name=email]", "kamran.logistics@example.com");
     await lm.fill("[name=password]", "logistics-pass-123");
@@ -2694,41 +2694,85 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       check("create awb: 'Hide the already printed' leaves only the orders with no label yet", printedOnes > 0 && left === all - printedOnes && hidden === 0 && (await pop.locator("[data-own-awb-order]").count()) === all, `${all} ${printedOnes} ${left} ${hidden}`);
       await staff.keyboard.press("Escape");
 
-      // On the board itself: the New list has a tick on each row, to print from there.
+      // On the board, a row shows what is in the order as pictures: one for each product.
       const card = (id) => staff.locator(`main:visible [data-column="new"] [data-card="${no(id)}"]`);
-      const strip = staff.locator("main:visible [data-board-print]");
-      await card(p).waitFor();
-      const elsewhere = await staff.locator('main:visible [data-board] [data-card-tick]').count() - await staff.locator('main:visible [data-column="new"] [data-card-tick]').count();
-      const quiet = await strip.count();
+      const bar = staff.locator("main:visible [data-board-print]");
+      const photo = sql("select url from product_media where kind = 'image' order by created_at limit 1");
+      const first = sql(`select v.product_id from order_items i join variants v on v.id = i.variant_id where i.order_id = '${q}' limit 1`);
+      const other = sql(`select v.id || '|' || v.product_id from variants v where v.product_id <> '${first}' order by v.created_at limit 1`).split("|");
+      sql(`insert into product_media (product_id, kind, url, tag, file_name) values ('${first}', 'image', '${photo}', 'Main photo', 'test-board-picture'), ('${other[1]}', 'image', '${photo}', 'Main photo', 'test-board-picture'); insert into order_items (order_id, variant_id, quantity, unit_price) values ('${q}', '${other[0]}', 1, 0)`);
+      await staff.goto(BASE + "/orders?view=board");
+      await card(q).locator("[data-card-pictures] img").first().waitFor();
+      await card(q).locator("[data-card-pictures] img").evaluateAll((all) => Promise.all(all.map((one) => (one.complete ? null : new Promise((done) => { one.onload = one.onerror = done; })))));
+      const whole = await card(q).locator("[data-card-pictures] img").evaluateAll((all) => all.map((one) => getComputedStyle(one).objectFit + ":" + (one.complete && one.naturalWidth > 0)).join(","));
+      const stacked = await card(q).locator("[data-card-pictures] img").evaluateAll((all) => { const [a, b] = all.map((one) => one.getBoundingClientRect()); return Math.abs(a.bottom - b.top) < 1 && Math.abs(a.left - b.left) < 1 && a.width > 20 && a.height > 12; });
+      const ticksAtRest = await staff.locator("main:visible [data-board] [data-card-tick]").count();
+      check("board: a row has the pictures of the products in its order, each whole and one on top of the other; no tick boxes until they are asked for",
+        (await card(q).locator("[data-card-pictures]").getAttribute("data-card-pictures")) === "2" && whole === "contain:true,contain:true" && stacked && (await card(p).locator("[data-card-pictures] img").count()) === 1 && ticksAtRest === 0 && (await bar.count()) === 0,
+        `${whole} ${stacked} ${ticksAtRest}`);
+      sql(`delete from order_items where order_id = '${q}' and variant_id = '${other[0]}'; delete from product_media where file_name = 'test-board-picture'`);
+
+      // "Select Orders for AWB", under the arrow beside Create AWB: the pictures turn into tick boxes.
+      const select = async () => {
+        await staff.locator("main:visible [data-create-awb-more]").click();
+        await staff.locator("[data-create-awb-menu] [data-awb-select]").click();
+        await bar.waitFor();
+      };
+      const menuSays = async () => {
+        await staff.locator("main:visible [data-create-awb-more]").click();
+        const words = await flat(staff.locator("[data-create-awb-menu] [data-awb-select] b"));
+        await staff.keyboard.press("Escape");
+        return words;
+      };
+      const offered = await menuSays();
+      await select();
+      const gone = await staff.locator('main:visible [data-column="dispatched"] [data-card-tick], main:visible [data-column="delivered"] [data-card-tick]').count();
+      const withRiders = await staff.locator('main:visible [data-lane="riders"] [data-card]').count();
+      const riderTicks = await staff.locator('main:visible [data-lane="riders"] [data-card-tick]').count();
+      const news = await staff.locator('main:visible [data-column="new"] [data-card]').count();
+      const quiet = await flat(bar.locator("[data-board-print-count]"));
+      await card(p).locator("[data-card-tick]").check();
+      // (A click anywhere on the row ticks it too.)
+      await card(q).locator('button[aria-label^="Tick order"]').click();
+      const two = await flat(bar.locator("[data-board-print-count]"));
+      const inList = await flat(staff.locator('main:visible [data-column="new"] [data-board-ticks-count]'));
+      await staff.locator('main:visible [data-column="new"] [data-board-ticks-none]').click();
+      const cleared = (await flat(bar.locator("[data-board-print-count]"))) === "Tick the orders on the board." && !(await card(p).locator("[data-card-tick]").isChecked()) && (await bar.locator("[data-board-print-go]").isDisabled());
+      check("board: 'Select Orders for AWB' turns the pictures of the orders not gone out yet (New, with our riders) into tick boxes, counts the ticked ones, and a list unticks its own",
+        offered === "Select Orders for AWB" && gone === 0 && riderTicks === withRiders && (await staff.locator('main:visible [data-column="new"] [data-card-tick]').count()) === news && (await card(p).locator("[data-card-pictures]").count()) === 0 && quiet === "Tick the orders on the board." && two === "2 orders ticked" && inList === `2 of ${news} ticked` && cleared && (await menuSays()) === "Stop selecting orders",
+        [offered, gone, riderTicks, withRiders, quiet, two, inList, cleared].join(" | "));
       await card(p).locator("[data-card-tick]").check();
       await card(q).locator("[data-card-tick]").check();
-      const two = await flat(strip.locator("[data-board-print-count]"));
-      await strip.locator("[data-board-print-none]").click();
-      const cleared = (await strip.count()) === 0 && !(await card(p).locator("[data-card-tick]").isChecked());
-      // A row still opens its order when the rest of it is clicked.
-      await card(p).locator('button[aria-label^="Open order"]').click();
-      await staff.locator("[data-order-facts]").waitFor();
-      await staff.keyboard.press("Escape");
-      check("board: each row of the New list has a tick (the other lists have none); ticking shows how many are ticked with 'Print AWB', and 'None' unticks them", elsewhere === 0 && quiet === 0 && two === "2 ticked" && cleared, `${elsewhere} ${quiet} ${two} ${cleared}`);
-      await card(p).locator("[data-card-tick]").check();
-      await card(q).locator("[data-card-tick]").check();
-      const [labels] = await Promise.all([staff.context().waitForEvent("page"), strip.locator("[data-board-print-go]").click()]);
+      const [labels] = await Promise.all([staff.context().waitForEvent("page"), bar.locator("[data-board-print-go]").click()]);
       labels.on("pageerror", (err) => errors.push(String(err)));
       await labels.waitForURL(/\/awb\?ids=/);
       await labels.locator("[data-awb-sheet]").first().waitFor();
       await staff.locator(`main:visible [data-card="${no(p)}"][data-tone="awb"]`).waitFor();
-      check("board: 'Print AWB' opens the labels of the ticked New orders (as the list has them), marks them printed and unticks them",
-        labels.url() === `${BASE}/awb?ids=${q},${p}` && (await labels.locator("[data-awb-sheet]").count()) === 2 && made(p).startsWith("true|") && made(q).startsWith("true|") && (await strip.count()) === 0 && (await card(q).getAttribute("data-tone")) === "awb",
+      await bar.waitFor({ state: "detached" });
+      check("board: 'Print AWB' opens the labels of the ticked orders (as the board has them), marks them printed, and the pictures are back",
+        labels.url() === `${BASE}/awb?ids=${q},${p}` && (await labels.locator("[data-awb-sheet]").count()) === 2 && made(p).startsWith("true|") && made(q).startsWith("true|") && (await staff.locator("main:visible [data-board] [data-card-tick]").count()) === 0 && (await card(q).getAttribute("data-tone")) === "awb" && (await card(p).locator("[data-card-pictures]").count()) === 1,
         labels.url() + " | " + made(p) + " | " + made(q));
       await labels.close();
+      // Asked for again, it starts with nothing ticked; "Done" ends it, and a row opens its order as before.
+      await select();
+      const again = await staff.locator("main:visible [data-board] [data-card-tick]:checked").count();
+      await card(p).locator("[data-card-tick]").check();
+      await bar.locator("[data-board-print-done]").click();
+      await bar.waitFor({ state: "detached" });
+      const back = await staff.locator("main:visible [data-board] [data-card-tick]").count();
+      await card(p).locator('button[aria-label^="Open order"]').click();
+      await staff.locator("[data-order-facts]").waitFor();
+      await staff.keyboard.press("Escape");
+      check("board: selecting starts with nothing ticked each time, and 'Done' ends it with nothing printed", again === 0 && back === 0 && Number(sql(`select count(*) from own_awb_prints where order_id = '${p}'`)) === 1, `${again} ${back}`);
       // One that is gone meanwhile is left out.
       const r = await newOrder(staff, "Awb Pick Three", "+971501110033", [["White", "M", 1]], null);
       await staff.goto(BASE + "/orders?view=board");
       await card(r).waitFor();
+      await select();
       await card(r).locator("[data-card-tick]").check();
       await card(p).locator("[data-card-tick]").check();
       sql(`update orders set status = 'cancelled', cancelled_at = now() where id = '${r}'`);
-      const [rest] = await Promise.all([staff.context().waitForEvent("page"), strip.locator("[data-board-print-go]").click()]);
+      const [rest] = await Promise.all([staff.context().waitForEvent("page"), bar.locator("[data-board-print-go]").click()]);
       await rest.waitForURL(/\/awb\?ids=/);
       await rest.locator("[data-awb-sheet]").first().waitFor();
       check("board: an order cancelled meanwhile gets no label; the rest are printed", rest.url() === `${BASE}/awb?ids=${p}` && made(r) === "false|nobody" && Number(sql(`select count(*) from own_awb_prints where order_id = '${p}'`)) === 2, rest.url() + " | " + made(r));
@@ -2837,7 +2881,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     });
     const rider = await road.newPage();
     rider.on("pageerror", (err) => errors.push(String(err)));
-    rider.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+    rider.on("console", (m) => m.type() === "error" && errors.push(m.text() + (m.location()?.url ? " @ " + m.location().url : "")));
     await rider.goto(BASE + "/login");
     await rider.fill("[name=email]", "bilal.rider@example.com");
     await rider.fill("[name=password]", "rider-pass-123");
@@ -2933,7 +2977,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await office.route(/tile\.openstreetmap\.org/, (route) => route.fulfill({ contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64") }));
     const lm = await office.newPage();
     lm.on("pageerror", (err) => errors.push(String(err)));
-    lm.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+    lm.on("console", (m) => m.type() === "error" && errors.push(m.text() + (m.location()?.url ? " @ " + m.location().url : "")));
     await lm.goto(BASE + "/login");
     await lm.fill("[name=email]", "kamran.logistics@example.com");
     await lm.fill("[name=password]", "logistics-pass-123");
@@ -2991,7 +3035,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     const road = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
     const rider = await road.newPage();
     rider.on("pageerror", (err) => errors.push(String(err)));
-    rider.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+    rider.on("console", (m) => m.type() === "error" && errors.push(m.text() + (m.location()?.url ? " @ " + m.location().url : "")));
     await rider.goto(BASE + "/login");
     await rider.fill("[name=email]", "bilal.rider@example.com");
     await rider.fill("[name=password]", "rider-pass-123");
