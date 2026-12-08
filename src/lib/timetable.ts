@@ -1,7 +1,8 @@
 // The Timetable: when each Customer Support person works, week after week,
 // in UAE time. The arithmetic of it, shared by the page and by what saves.
 //
-// A shift is on one day of the week (0 = Monday … 6 = Sunday) and runs from
+// A shift is on one day of the week (0 = Monday … 6 = Sunday; the page
+// shows the week from Sunday) and runs from
 // `startMin` to `endMin`, minutes of the day (540 = 09:00). When its end is
 // not after its start it runs over midnight into the next day (20:00 to
 // 04:00; an end of 0 is midnight itself). It may have one break, written
@@ -15,6 +16,8 @@ export const STEP = 15;
 
 export const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"] as const;
 export const DAYS_SHORT = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
+// The week as it is shown: Sunday first.
+export const WEEK_ORDER = [6, 0, 1, 2, 3, 4, 5] as const;
 
 export type Shift = {
   id: string;
@@ -26,10 +29,27 @@ export type Shift = {
   breakEndMin: number | null;
 };
 
-// "09:30", in the 24-hour way. The end of a shift at midnight reads "24:00".
-export const clock = (min: number) =>
-  `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
-export const clockEnd = (min: number) => (min === 0 ? "24:00" : clock(min));
+// "9:30 AM", "4:00 PM"; midnight is "12:00 AM".
+export const time12 = (min: number) => {
+  const hour = Math.floor(min / 60) % 24;
+  return `${hour % 12 === 0 ? 12 : hour % 12}:${String(min % 60).padStart(2, "0")} ${hour < 12 ? "AM" : "PM"}`;
+};
+// "8:00 AM – 4:00 PM"
+export const hoursOf = (shift: Pick<Shift, "startMin" | "endMin">) => `${time12(shift.startMin)} – ${time12(shift.endMin)}`;
+
+// The kinds of shift, told apart by color. The four usual ones can be
+// chosen with one tap; a shift with other hours is the kind its start
+// falls in.
+export const KINDS = {
+  day: { label: "Day Support", startMin: 8 * 60, endMin: 16 * 60 },
+  evening: { label: "Evening Support", startMin: 16 * 60, endMin: 0 },
+  night: { label: "Night Support", startMin: 0, endMin: 8 * 60 },
+  late: { label: "Late-Night Support", startMin: 22 * 60, endMin: 6 * 60 },
+} as const;
+export type Kind = keyof typeof KINDS;
+export const KIND_ORDER: Kind[] = ["day", "evening", "night", "late"];
+export const kindOf = (startMin: number): Kind =>
+  startMin < 5 * 60 ? "night" : startMin < 12 * 60 ? "day" : startMin < 20 * 60 ? "evening" : "late";
 
 // How long something from `from` to `to` lasts, going over midnight if it must.
 const span = (from: number, to: number) => ((to - from + DAY - 1) % DAY) + 1;
@@ -55,14 +75,23 @@ export function hoursSaid(minutes: number) {
 }
 export const workedOf = (shift: Shift) => lengthOf(shift) - (breakOf(shift)?.length ?? 0);
 
-// A stretch of one day, in minutes of that day.
-export type Piece = { from: number; to: number; kind: "work" | "break"; shift: Shift };
+// What one day shows of a shift: from when to when (minutes of that day),
+// whether it came over from the day before, and where its break lies.
+export type Block = {
+  from: number;
+  to: number;
+  shift: Shift;
+  carried: boolean;
+  rest: { from: number; to: number } | null;
+  // Shifts that are on at the same time stand side by side.
+  lane: number;
+  lanes: number;
+};
 
 // What a day holds of the given shifts: the shifts of that day (up to
-// midnight) and what runs over into it from the day before. Work and break
-// come apart, in the order of the clock.
-export function piecesOn(weekday: number, shifts: Shift[]): Piece[] {
-  const found: Piece[] = [];
+// midnight) and what runs over into it from the day before.
+export function blocksOn(weekday: number, shifts: Shift[]): Block[] {
+  const found: Block[] = [];
   for (const shift of shifts) {
     // Where this shift starts, counted from the start of the day asked for.
     const starts =
@@ -72,41 +101,70 @@ export function piecesOn(weekday: number, shifts: Shift[]): Piece[] {
           ? shift.startMin - DAY
           : null;
     if (starts === null) continue;
-    const rest = breakOf(shift);
-    const whole = lengthOf(shift);
-    const parts: { from: number; to: number; kind: "work" | "break" }[] = rest
-      ? [
-          { from: 0, to: rest.after, kind: "work" },
-          { from: rest.after, to: rest.after + rest.length, kind: "break" },
-          { from: rest.after + rest.length, to: whole, kind: "work" },
-        ]
-      : [{ from: 0, to: whole, kind: "work" }];
-    for (const part of parts) {
-      const from = Math.max(0, starts + part.from);
-      const to = Math.min(DAY, starts + part.to);
-      if (to > from) found.push({ from, to, kind: part.kind, shift });
-    }
+    const from = Math.max(0, starts);
+    const to = Math.min(DAY, starts + lengthOf(shift));
+    if (to <= from) continue;
+    const pause = breakOf(shift);
+    const restFrom = pause ? Math.max(from, starts + pause.after) : 0;
+    const restTo = pause ? Math.min(to, starts + pause.after + pause.length) : 0;
+    found.push({
+      from,
+      to,
+      shift,
+      carried: starts < 0,
+      rest: pause && restTo > restFrom ? { from: restFrom, to: restTo } : null,
+      lane: 0,
+      lanes: 1,
+    });
   }
-  return found.sort((a, b) => a.from - b.from || a.to - b.to);
+  found.sort((a, b) => a.from - b.from || b.to - a.to || a.shift.id.localeCompare(b.shift.id));
+  // Side by side: each block takes the first lane that is free, and the
+  // blocks that hang together share the width.
+  let group: Block[] = [];
+  let groupEnd = 0;
+  const close = () => {
+    const lanes = Math.max(0, ...group.map((one) => one.lane)) + 1;
+    for (const one of group) one.lanes = lanes;
+    group = [];
+  };
+  for (const block of found) {
+    if (group.length > 0 && block.from >= groupEnd) close();
+    const taken = new Set(group.filter((one) => one.to > block.from).map((one) => one.lane));
+    let lane = 0;
+    while (taken.has(lane)) lane++;
+    block.lane = lane;
+    group.push(block);
+    groupEnd = Math.max(groupEnd, block.to);
+    if (group.length === 1) groupEnd = block.to;
+  }
+  if (group.length > 0) close();
+  return found;
 }
 
-// What someone is doing at a minute of a day: working, on their break, or
-// nothing (not on).
-export function stateAt(weekday: number, minute: number, shifts: Shift[]) {
-  const piece = piecesOn(weekday, shifts).find((one) => minute >= one.from && minute < one.to);
-  return piece ? { kind: piece.kind, shift: piece.shift, until: piece.to } : null;
-}
-
-// The next time a shift of these starts after a minute of a day: how many
-// minutes from then, and which shift. Nothing when there are no shifts.
-export function nextStart(weekday: number, minute: number, shifts: Shift[]) {
-  const now = weekday * DAY + minute;
-  let best: { inMinutes: number; shift: Shift } | null = null;
+// When nobody is on: the stretches of the week without anyone (a stretch
+// over the end of the week counts once), how long they are in all, and
+// what each day shows of them.
+export function uncovered(shifts: Shift[]) {
+  const on = new Uint8Array(WEEK);
   for (const shift of shifts) {
-    const inMinutes = (shift.weekday * DAY + shift.startMin - now + WEEK - 1) % WEEK + 1;
-    if (!best || inMinutes < best.inMinutes) best = { inMinutes, shift };
+    const from = shift.weekday * DAY + shift.startMin;
+    for (let i = 0, length = lengthOf(shift); i < length; i++) on[(from + i) % WEEK] = 1;
   }
-  return best;
+  let minutes = 0;
+  let stretches = 0;
+  const byDay: { from: number; to: number }[][] = Array.from({ length: 7 }, () => []);
+  for (let at = 0; at < WEEK; at++) {
+    if (on[at]) continue;
+    minutes++;
+    if (on[(at + WEEK - 1) % WEEK]) stretches++;
+    const day = byDay[Math.floor(at / DAY)];
+    const minute = at % DAY;
+    const last = day.at(-1);
+    if (last && last.to === minute) last.to = minute + 1;
+    else day.push({ from: minute, to: minute + 1 });
+  }
+  // (Nobody at all, all week: one stretch.)
+  return { minutes, stretches: minutes === WEEK ? 1 : stretches, byDay };
 }
 
 // Whether two shifts of the same person run into each other, anywhere in
@@ -119,30 +177,39 @@ export function overlap(a: Pick<Shift, "weekday" | "startMin" | "endMin">, b: Pi
   return [-WEEK, 0, WEEK].some((shift) => fromA < toB + shift && fromB + shift < toA);
 }
 
-// The day of the week and the minute of the day it is now in the UAE.
+// The day of the week, the minute of the day and the date it is now in the
+// UAE.
 export function uaeNow(at: Date = new Date()) {
   const parts = new Intl.DateTimeFormat("en-GB", {
     timeZone: UAE,
     weekday: "short",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",
   }).formatToParts(at);
   const part = (type: string) => parts.find((one) => one.type === type)?.value ?? "";
   const weekday = Math.max(0, (DAYS_SHORT as readonly string[]).indexOf(part("weekday")));
-  return { weekday, minute: Number(part("hour")) * 60 + Number(part("minute")) };
+  return {
+    weekday,
+    minute: Number(part("hour")) * 60 + Number(part("minute")),
+    date: `${part("year")}-${part("month")}-${part("day")}`,
+  };
 }
 
-// The colors people are told apart by, on the clock and in the week.
-export const SHIFT_COLORS = [
-  "#5b4fcf",
-  "#0d9488",
-  "#d97706",
-  "#db2777",
-  "#2563eb",
-  "#65a30d",
-  "#9333ea",
-  "#dc2626",
-  "#0891b2",
-  "#a16207",
-] as const;
+// A date some days on from another ("2026-12-21", 3 → "2026-12-24").
+export function dateAfter(date: string, days: number) {
+  const at = new Date(date + "T00:00:00Z");
+  at.setUTCDate(at.getUTCDate() + days);
+  return at.toISOString().slice(0, 10);
+}
+// "Dec 21" and "Dec 21, 2026".
+export const dateSaid = (date: string, year = false) =>
+  new Date(date + "T00:00:00Z").toLocaleDateString("en-US", {
+    timeZone: "UTC",
+    month: "short",
+    day: "numeric",
+    ...(year ? { year: "numeric" } : {}),
+  });

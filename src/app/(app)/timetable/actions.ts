@@ -9,7 +9,7 @@ import { requireUser } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
 import { isUuid } from "@/lib/format";
 import { manages } from "@/lib/roles";
-import { breakOf, clock, clockEnd, DAY, DAYS, overlap, STEP } from "@/lib/timetable";
+import { breakOf, DAY, DAYS, hoursOf, overlap, STEP, time12 } from "@/lib/timetable";
 
 // The Timetable is read by everyone of the office, and written by Owners
 // and the System Admin.
@@ -56,7 +56,7 @@ export async function saveShift(input: ShiftInput): Promise<ActionState> {
   }
   if (hasBreak && !breakOf({ startMin, endMin, breakStartMin, breakEndMin })) {
     return {
-      error: `The break must be inside the shift (${clock(startMin)} to ${clockEnd(endMin)}), and shorter than it.`,
+      error: `The break must be inside the shift (${hoursOf({ startMin, endMin })}), and shorter than it.`,
     };
   }
   const weekdays = [...new Set(Array.isArray(input.weekdays) ? input.weekdays : [])]
@@ -88,7 +88,7 @@ export async function saveShift(input: ShiftInput): Promise<ActionState> {
       const clash = [...others, ...fresh.slice(0, at)].find((other) => overlap(one, other));
       if (clash) {
         return {
-          error: `${person.name} already has a shift then: ${DAYS[clash.weekday]} ${clock(clash.startMin)} to ${clockEnd(clash.endMin)}. Change that one, or choose other hours.`,
+          error: `${person.name} already has a shift then: ${DAYS[clash.weekday]} ${hoursOf(clash)}. Change that one, or choose other hours.`,
         } as const;
       }
     }
@@ -108,8 +108,8 @@ export async function saveShift(input: ShiftInput): Promise<ActionState> {
     subject: said.name,
     summary:
       `${id ? "Changed a shift on" : "Added to"} the timetable: ${said.name}, ${daysSaid(weekdays)}, ` +
-      `${clock(startMin)} to ${clockEnd(endMin)}` +
-      (breakStartMin !== null && breakEndMin !== null ? `, break ${clock(breakStartMin)} to ${clockEnd(breakEndMin)}` : ""),
+      hoursOf({ startMin, endMin }) +
+      (breakStartMin !== null && breakEndMin !== null ? `, break ${time12(breakStartMin)} – ${time12(breakEndMin)}` : ""),
   });
   pagesChanged();
   return { ok: "Saved." };
@@ -134,7 +134,7 @@ export async function deleteShift(shiftId: string): Promise<ActionState> {
       area: "staff",
       action: "timetable.removed",
       subject: person?.name ?? "Customer Support",
-      summary: `Removed from the timetable: ${person?.name ?? "someone"}, ${DAYS[gone.weekday]}, ${clock(gone.startMin)} to ${clockEnd(gone.endMin)}`,
+      summary: `Removed from the timetable: ${person?.name ?? "someone"}, ${DAYS[gone.weekday]}, ${hoursOf(gone)}`,
     });
   }
   pagesChanged();

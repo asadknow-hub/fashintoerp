@@ -95,72 +95,94 @@ const flat = async (locator) => ((await locator.evaluate((el) => (el instanceof 
   await staff.locator("main:visible #variants").waitFor();
   check("support: a product page shows her what it shows Staff (no purchase batches, no Damaged / lost)", (await her.locator('main:visible button:has-text("Add batch")').count()) === 0 && (await her.locator('main:visible button:has-text("Damaged / lost")').count()) === 0 && (await her.locator('main:visible button:has-text("Fresh count")').count()) === (await staff.locator('main:visible button:has-text("Fresh count")').count()));
 
-  /* ---------- Shifts ---------- */
+  /* ---------- The week ---------- */
   await boss.goto(BASE + "/timetable");
-  const week = boss.locator("main:visible [data-timetable-week]");
+  const shown = boss.locator("main:visible");
+  const week = shown.locator("[data-timetable-week]");
   await week.waitFor();
   const form = boss.locator("[data-shift-form]");
-  const day = (name) => week.locator(`[data-day="${name}"]`);
-  // A tap on the form's clock at a time of the day (minutes), on its ring.
-  const tap = async (minute) => {
-    await form.locator("[data-shift-dial]").scrollIntoViewIfNeeded();
-    const box = await form.locator("[data-shift-dial]").boundingBox();
-    const turn = (minute / 1440) * 2 * Math.PI;
-    const reach = (108 / 340) * box.width;
-    await boss.mouse.click(box.x + box.width / 2 + reach * Math.sin(turn), box.y + box.height / 2 - reach * Math.cos(turn));
-  };
-  // The hours of the shift: Starts is chosen, then the clock is tapped twice.
-  const hours = async (from, to) => {
-    await form.locator('[data-hand="start"]').click();
-    await tap(from);
-    await tap(to);
-  };
-  const hand = (which) => flat(form.locator(`[data-hand="${which}"] [data-hand-time]`));
+  const column = (name) => week.locator(`[data-day-column="${name}"]`);
+  const blocks = (name) => column(name).locator("[data-shift-block]");
+  const tile = async (name) => flat(shown.locator(`[data-tile="${name}"]`));
+  // Where a block stands, with the spaces of its style taken out ("top:235px;height:206px;left:…;width:…").
+  const placeOf = async (block) => ((await block.getAttribute("style")) ?? "").replace(/\s+/g, "").replace(/;$/, "");
+  const names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
   const shiftsOf = (id) => sql(`select coalesce(string_agg(weekday || ':' || start_min || '-' || end_min || ':' || coalesce(break_start_min::text, '') || '-' || coalesce(break_end_min::text, ''), ' ' order by weekday, start_min), 'none') from support_shifts where user_id = '${id}'`);
-  const emptyFirst = (await week.locator("[data-day]").count()) === 7 && (await week.locator("[data-day-empty]").count()) === 7 && (await flat(boss.locator("main:visible [data-now-list]"))).includes("Sana Support No shifts yet");
-  // Monday to Friday, 09:00 to 17:00, with a break.
-  await day("Monday").locator("[data-add-shift]").click();
-  await form.waitFor();
-  // The times are set on the clock; the arrow keys move one by a quarter of an hour.
-  const first = (await hand("start")) + "-" + (await hand("end")) + " " + (await form.locator("select:visible").count()) + " " + (await form.locator('[data-hand="break"]').count());
-  await form.locator('[data-hand="start"]').focus();
-  await boss.keyboard.press("ArrowRight");
-  const nudged = await hand("start");
-  await boss.keyboard.press("ArrowLeft");
-  await hours(8 * 60, 16 * 60);
-  const tapped = (await hand("start")) + "-" + (await hand("end")) + " " + (await flat(form.locator("[data-dial-time]")));
-  await hours(9 * 60, 17 * 60);
-  await form.locator('button:has-text("Monday to Friday")').click();
-  // The break: how long, then when (it starts in the middle, and is moved on the clock).
-  const lengths = (await form.locator("[data-break-length]").allInnerTexts()).join(",");
-  await form.locator('[data-break-length="60"]').click();
-  const middle = await flat(form.locator("[data-break-when]"));
-  await tap(13 * 60);
-  const moved = (await hand("break")) + " " + (await flat(form.locator("[data-break-when]")));
-  const times = [first, nudged, tapped, lengths, middle, moved].join(" | ");
-  const length = await flat(form.locator("[data-shift-length]"));
-  await form.locator("button[type=submit]").click();
-  await form.waitFor({ state: "detached" });
-  await day("Friday").locator("[data-shift-row]").first().waitFor();
-  const monday = await flat(day("Monday"));
-  check("timetable: a shift is added on several days at once, its times tapped on the 24-hour clock, with a break given as how long and when", emptyFirst && first === "09:00-17:00 1 0" && nudged === "09:15" && tapped === "08:00-16:00 16:00" && lengths === "No break,15 min,30 min,45 min,1 h,1 h 30 min,2 h" && middle.startsWith("Break from 12:30 to 13:30.") && moved.startsWith("13:00 Break from 13:00 to 14:00.") && length === "8 h. 7 h of work." && shiftsOf(sana) === "0:540-1020:780-840 1:540-1020:780-840 2:540-1020:780-840 3:540-1020:780-840 4:540-1020:780-840" && monday.includes("Sana Support 09:00 – 17:00 Break 13:00 – 14:00 · 7 h") && (await day("Saturday").locator("[data-day-empty]").count()) === 1 && sql("select summary from audit_log where action = 'timetable.added' order by at desc limit 1") === "Added to the timetable: Sana Support, Monday, Tuesday, Wednesday, Thursday and Friday, 09:00 to 17:00, break 13:00 to 14:00", times + " | " + shiftsOf(sana) + " | " + monday);
+  // The days ticked in the form, set to exactly these.
+  const setDays = async (wanted) => {
+    for (const name of names) {
+      const button = form.locator(`[data-shift-days] button[aria-label="${name}"]`);
+      if (((await button.getAttribute("aria-pressed")) === "true") !== wanted.includes(name)) await button.click();
+    }
+  };
+  const hours = async (from, to) => {
+    await form.locator("[data-shift-start]").selectOption(String(from));
+    await form.locator("[data-shift-end]").selectOption(String(to));
+  };
+  const dow = Number(sql("select extract(isodow from now() at time zone 'Asia/Dubai')::int - 1"));
+  await week.locator("[data-today]").waitFor();
+  const days = (await week.locator("[data-day] p:first-child").allInnerTexts()).join("|");
+  const dates = await week.locator("[data-day-date]").allInnerTexts();
+  const hourLabels = await week.locator("[data-hours] span").allInnerTexts();
+  const label = shown.locator("[data-week-label]");
+  const thisWeek = await flat(label);
+  await shown.locator("[data-week-next]").click();
+  const nextWeek = `${await flat(label)}|${await week.locator("[data-today]").count()}|${await label.getAttribute("data-this-week")}`;
+  const nextDates = await week.locator("[data-day-date]").allInnerTexts();
+  await label.click();
+  await week.locator("[data-today]").waitFor();
+  const look = [await flat(shown.locator("h1")), days, hourLabels.length, hourLabels[0], hourLabels[23], await week.locator("[data-today]").getAttribute("data-day"), await tile("staff"), await tile("open"), await tile("leave"), await flat(shown.locator("[data-goal]")), await shown.locator("[data-clock], [data-clock-ring], [data-now-list]").count()].join(" | ");
+  const legend = await flat(shown.locator("[data-legend]"));
+  check("timetable: the week is a grid from Sunday to Saturday with its dates and the hours down the side; on top how many are scheduled, the open stretches and who is on leave",
+    look === `Support Team Schedule | Sun|Mon|Tue|Wed|Thu|Fri|Sat | 24 | 12:00 AM | 11:00 PM | ${names[dow]} | Scheduled Staff 0 of 1 on Customer Support | Open Shifts 1 168 h a week with nobody on | Staff On Leave 0 Everyone is in | Goal: cover customer chats 24/7 | 0` && dates.every((date) => /^\w{3} \d+, \d{4}$/.test(date)) && legend.includes("Day Support (8:00 AM – 4:00 PM)") && legend.includes("Evening Support (4:00 PM – 12:00 AM)") && legend.includes("Night Support (12:00 AM – 8:00 AM)") && legend.includes("Late-Night Support (10:00 PM – 6:00 AM)") && legend.includes("Uncovered (No Support)"),
+    look + " | " + dates.join(";") + " | " + legend);
+  const weekLater = new Date(new Date(dates[0] + " UTC").getTime() + 7 * 86400000).toLocaleDateString("en-US", { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" });
+  check("timetable: the arrows move the week shown, and its name brings this week back",
+    /^Week: \w{3} \d+ – \w{3} \d+, \d{4}$/.test(thisWeek) && nextWeek.endsWith("|0|false") && !nextWeek.startsWith(thisWeek) && nextDates[0] === weekLater && (await flat(label)) === thisWeek && (await label.getAttribute("data-this-week")) === "true",
+    thisWeek + " | " + nextWeek + " | " + nextDates[0] + " | " + weekLater);
 
-  // The same person can't be on twice at once; a break has to be inside the shift.
-  await day("Tuesday").locator("[data-add-shift]").click();
+  /* ---------- Shifts ---------- */
+  // Monday to Friday, 9:00 AM to 5:00 PM, with a break.
+  await shown.locator("[data-add-shift]").click();
   await form.waitFor();
-  await hours(16 * 60, 20 * 60);
-  await form.locator("button[type=submit]").click();
+  const preset = `${(await form.locator('[data-shift-days] button[aria-pressed="true"]').getAttribute("aria-label"))}|${await form.locator("[data-shift-who] option").allInnerTexts()}`;
+  await form.locator('[data-shift-preset="evening"]').click();
+  const usual = `${await form.locator("[data-shift-start]").inputValue()}-${await form.locator("[data-shift-end]").inputValue()} ${await flat(form.locator("[data-shift-length]"))}`;
+  await hours(540, 1020);
+  await setDays(["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]);
+  const lengths = (await form.locator("[data-break-length] option").allInnerTexts()).join(",");
+  await form.locator("[data-break-length]").selectOption("60");
+  const middle = await flat(form.locator("[data-shift-break]"));
+  await form.locator("[data-break-when]").selectOption("780");
+  const moved = `${await flat(form.locator("[data-shift-break]"))} ${await flat(form.locator("[data-shift-length]"))}`;
+  await form.locator("[data-shift-save]").click();
+  await form.waitFor({ state: "detached" });
+  await blocks("Friday").first().waitFor();
+  const monday = `${await blocks("Monday").count()}|${await flat(blocks("Monday").first())}|${await blocks("Monday").first().getAttribute("data-kind")}|${await placeOf(blocks("Monday").first())}|${await blocks("Monday").first().locator("[data-shift-break]").count()}|${await blocks("Saturday").count()}`;
+  const tilesAfter = `${await tile("staff")} | ${await tile("open")}`;
+  check("timetable: a shift is added on several days at once, with one of the usual hours or its own, and a break given as how long and when",
+    preset === `${names[dow]}|Sana Support` && usual === "960-0 8 h, over midnight into the next day." && lengths === "No break,15 min,30 min,45 min,1 h,1 h 30 min,2 h" && middle === "Break 12:30 PM – 1:30 PM." && moved === "Break 1:00 PM – 2:00 PM. 7 h of work (8 h with the break)." && shiftsOf(sana) === "0:540-1020:780-840 1:540-1020:780-840 2:540-1020:780-840 3:540-1020:780-840 4:540-1020:780-840" && /^1\|Sana Support 9:00 AM – 5:00 PM \(Day Support\)\|day\|top:235px;height:206px;left:calc\(0%\+2px\);width:calc\(100%-4px\)\|1\|0$/.test(monday) && tilesAfter === "Scheduled Staff 1 of 1 on Customer Support | Open Shifts 5 128 h a week with nobody on" && sql("select summary from audit_log where action = 'timetable.added' order by at desc limit 1") === "Added to the timetable: Sana Support, Monday, Tuesday, Wednesday, Thursday and Friday, 9:00 AM – 5:00 PM, break 1:00 PM – 2:00 PM",
+    [preset, usual, lengths, middle, moved, shiftsOf(sana), monday, tilesAfter].join(" | "));
+
+  // An empty stretch is clicked to add a shift there. The same person can't be on twice at once; a break has to be inside the shift.
+  await column("Tuesday").locator("[data-gap]").first().click();
+  await form.waitFor();
+  const fromGap = `${await form.locator('[data-shift-days] button[aria-pressed="true"]').getAttribute("aria-label")}|${await form.locator("[data-shift-start]").inputValue()}-${await form.locator("[data-shift-end]").inputValue()}`;
+  await hours(960, 1200);
+  await form.locator("[data-shift-save]").click();
   await form.locator("[data-shift-error]").waitFor();
   const clash = await flat(form.locator("[data-shift-error]"));
   // A break moves with its shift: it can't be left outside it.
-  await hours(18 * 60, 22 * 60);
-  await form.locator('[data-break-length="60"]').click();
-  const inEvening = await flat(form.locator("[data-break-when]"));
-  await hours(10 * 60, 14 * 60);
-  const followed = await flat(form.locator("[data-break-when]"));
-  await hours(10 * 60, 10 * 60 + 30);
-  const tooShort = (await form.locator('[data-break-length="60"]').isDisabled()) + " " + (await form.locator('[data-hand="break"]').count()) + " " + (await form.locator('[data-break-length="0"]').getAttribute("aria-pressed"));
-  check("timetable: a shift that runs into another of the same person is refused; a break follows its shift and can't be left outside it", clash === "Sana Support already has a shift then: Tuesday 09:00 to 17:00. Change that one, or choose other hours." && inEvening.startsWith("Break from 19:30 to 20:30.") && followed.startsWith("Break from 12:45 to 13:45.") && tooShort === "true 0 true" && sql(`select count(*) from support_shifts where user_id = '${sana}'`) === "5", [clash, inEvening, followed, tooShort].join(" | "));
+  await hours(1080, 1320);
+  await form.locator("[data-break-length]").selectOption("60");
+  const inEvening = await flat(form.locator("[data-shift-break]"));
+  await hours(600, 840);
+  const followed = await flat(form.locator("[data-shift-break]"));
+  await form.locator("[data-shift-end]").selectOption("630");
+  const tooShort = `${(await form.locator("[data-break-length] option").allInnerTexts()).join(",")}|${await form.locator("[data-break-length]").inputValue()}|${await form.locator("[data-break-when]").count()}`;
+  check("timetable: a click on an empty stretch adds a shift there; one that runs into another of the same person is refused; a break follows its shift and can't be left outside it",
+    fromGap === "Tuesday|0-540" && clash === "Sana Support already has a shift then: Tuesday 9:00 AM – 5:00 PM. Change that one, or choose other hours." && inEvening === "Break 7:30 PM – 8:30 PM." && followed === "Break 12:45 PM – 1:45 PM." && tooShort === "No break|0|0" && sql(`select count(*) from support_shifts where user_id = '${sana}'`) === "5",
+    [fromGap, clash, inEvening, followed, tooShort].join(" | "));
   await boss.keyboard.press("Escape");
   await form.waitFor({ state: "detached" });
 
@@ -168,59 +190,84 @@ const flat = async (locator) => ((await locator.evaluate((el) => (el instanceof 
   const omar = sql(`insert into users (name, email, password_hash, role, support) select 'Omar Support', 'omar.support@example.com', password_hash, 'staff', true from users where id = '${sana}' returning id`).split("\n")[0];
   await boss.goto(BASE + "/timetable");
   await week.waitFor();
-  await day("Saturday").locator("[data-add-shift]").click();
+  await shown.locator("[data-add-shift]").click();
   await form.waitFor();
-  await form.locator('select[aria-label="Who"]').selectOption({ label: "Omar Support" });
-  await hours(22 * 60, 6 * 60);
-  const night = await flat(form.locator("[data-shift-length]"));
-  await form.locator("button[type=submit]").click();
+  await form.locator("[data-shift-who]").selectOption({ label: "Omar Support" });
+  await setDays(["Saturday"]);
+  await form.locator('[data-shift-preset="late"]').click();
+  const night = `${await flat(form.locator("[data-shift-length]"))}|${await flat(form.locator('[data-shift-end] option[value="360"]'))}`;
+  await form.locator("[data-shift-save]").click();
   await form.waitFor({ state: "detached" });
-  await day("Sunday").locator("[data-shift-row]").first().waitFor();
-  const saturday = await flat(day("Saturday"));
-  const sunday = await flat(day("Sunday"));
-  check("timetable: a shift over midnight is on its day, and on the next one until it ends", night === "8 h, over midnight into the next day." && shiftsOf(omar) === "5:1320-360:-" && saturday.includes("Omar Support 22:00 – 06:00 next day 8 h") && sunday.includes("Omar Support from Saturday night · until 06:00") && (await day("Sunday").locator("[data-shift-row]").count()) === 1 && (await day("Sunday").locator("[data-shift-own]").count()) === 0, saturday + " | " + sunday);
+  await blocks("Sunday").first().waitFor();
+  const saturday = `${await flat(blocks("Saturday").first())}|${await blocks("Saturday").first().getAttribute("data-kind")}|${await blocks("Saturday").first().getAttribute("data-carried")}`;
+  const sunday = `${await blocks("Sunday").count()}|${await flat(blocks("Sunday").first())}|${await blocks("Sunday").first().getAttribute("data-carried")}|${await blocks("Sunday").first().getAttribute("data-own")}`;
+  check("timetable: a shift over midnight is on its day, and on the next one until it ends",
+    night === "8 h, over midnight into the next day.|6:00 AM (next day)" && shiftsOf(omar) === "5:1320-360:-" && saturday === "Omar Support 10:00 PM – 6:00 AM (Late-Night Support)|late|null" && sunday === "1|Omar Support until 6:00 AM (Late-Night Support)|true|null",
+    night + " | " + saturday + " | " + sunday);
 
   // A shift is changed, and removed.
-  await day("Saturday").locator("[data-shift-row] button").click();
+  await blocks("Saturday").first().click();
   await form.waitFor();
-  await form.locator('[data-hand="end"]').click();
-  await tap(0);
-  const midnight = await hand("end");
-  await form.locator("button[type=submit]").click();
+  const changing = `${await boss.locator("[role=dialog]").getAttribute("aria-label")}|${await form.locator("[data-shift-day]").inputValue()}|${await form.locator("[data-shift-days]").count()}`;
+  await form.locator("[data-shift-end]").selectOption("0");
+  await form.locator("[data-shift-save]").click();
   await form.waitFor({ state: "detached" });
-  await day("Sunday").locator("[data-day-empty]").waitFor();
-  const changed = shiftsOf(omar) + " | " + (await flat(day("Saturday")));
-  await day("Saturday").locator("[data-shift-row] button").click();
+  await blocks("Sunday").first().waitFor({ state: "detached" });
+  const changed = shiftsOf(omar) + " | " + (await blocks("Saturday").first().getAttribute("title"));
+  await blocks("Saturday").first().click();
   await form.waitFor();
   await form.locator("[data-shift-remove]").click();
   const asks = await flat(boss.locator("[role=alertdialog]"));
   await boss.locator("[data-ask-yes]").click();
   await form.waitFor({ state: "detached" });
-  await day("Saturday").locator("[data-day-empty]").waitFor();
-  check("timetable: a shift is changed (to midnight: 24:00) and removed, after a question", midnight === "24:00" && changed.startsWith("5:1320-0:- | ") && changed.includes("Omar Support 22:00 – 24:00 2 h") && asks.includes("Remove this shift of Omar Support (Saturday, 22:00 to 24:00)?") && shiftsOf(omar) === "none" && sql("select summary from audit_log where action = 'timetable.removed' order by at desc limit 1") === "Removed from the timetable: Omar Support, Saturday, 22:00 to 24:00", changed + " | " + asks);
+  await blocks("Saturday").first().waitFor({ state: "detached" });
+  check("timetable: a shift is changed (to midnight) and removed, after a question",
+    changing === "Change shift|5|0" && changed === "5:1320-0:- | Omar Support: Saturday 10:00 PM – 12:00 AM (Late-Night Support)" && asks.includes("Remove this shift of Omar Support (Saturday, 10:00 PM – 12:00 AM)?") && shiftsOf(omar) === "none" && sql("select summary from audit_log where action = 'timetable.removed' order by at desc limit 1") === "Removed from the timetable: Omar Support, Saturday, 10:00 PM – 12:00 AM",
+    changing + " | " + changed + " | " + asks);
 
-  /* ---------- The clock: UAE time, and who is on now ---------- */
-  // Shifts that hold this very minute: Sana working, Omar on his break.
-  const [dow, minute, hhmm] = sql("select (extract(isodow from now() at time zone 'Asia/Dubai')::int - 1) || '|' || (extract(hour from now() at time zone 'Asia/Dubai') * 60 + extract(minute from now() at time zone 'Asia/Dubai'))::int || '|' || to_char(now() at time zone 'Asia/Dubai', 'HH24:MI')").split("|");
-  const startedAt = Math.floor(Number(minute) / 15) * 15 - 60;
-  const start = (startedAt + 1440) % 1440;
-  const weekday = startedAt < 0 ? (Number(dow) + 6) % 7 : Number(dow);
+  /* ---------- Cover, leave, and shifts side by side ---------- */
+  // Sana every day until noon and Omar from noon: someone is on at every hour.
   sql(`delete from support_shifts`);
-  sql(`insert into support_shifts (user_id, weekday, start_min, end_min) values ('${sana}', ${weekday}, ${start}, ${(start + 180) % 1440})`);
-  sql(`insert into support_shifts (user_id, weekday, start_min, end_min, break_start_min, break_end_min) values ('${omar}', ${weekday}, ${start}, ${(start + 180) % 1440}, ${(start + 45) % 1440}, ${(start + 105) % 1440})`);
+  sql(`insert into support_shifts (user_id, weekday, start_min, end_min) select '${sana}', d, 0, 720 from generate_series(0, 6) d`);
+  sql(`insert into support_shifts (user_id, weekday, start_min, end_min) select '${omar}', d, 720, 0 from generate_series(0, 6) d`);
   await boss.goto(BASE + "/timetable");
-  await boss.locator('main:visible [data-now-person="Sana Support"][data-now-state="work"]').waitFor();
-  const shown = await boss.locator("main:visible [data-clock-time]").textContent();
-  const apart = Math.abs((Number(shown.slice(0, 2)) * 60 + Number(shown.slice(3)) - Number(minute) + 1440) % 1440);
-  const names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-  const sanaNow = await flat(boss.locator('main:visible [data-now-person="Sana Support"]'));
-  const omarNow = await flat(boss.locator('main:visible [data-now-person="Omar Support"]'));
-  check("timetable: the clock shows UAE time in 24 hours, today's shifts as rings, and who is on or on a break now", /^\d\d:\d\d$/.test(shown) && (apart <= 2 || apart >= 1438) && (await boss.locator("main:visible [data-clock-day]").textContent()) === names[Number(dow)] && (await flat(day(names[Number(dow)]).locator("[data-today]"))) === "Today" && (await week.locator("[data-today]").count()) === 1 && (await boss.locator("main:visible [data-clock-ring]").count()) === 2 && (await boss.locator('main:visible [data-clock-ring="Omar Support"] [data-clock-piece="break"]').count()) === 1 && (await boss.locator("main:visible [data-clock-hand]").count()) === 1 && (await flat(boss.locator("main:visible [data-on-now]"))) === "1 on" && /^Sana Support On · until \d\d:\d\d$/.test(sanaNow) && /^Omar Support Break · back \d\d:\d\d$/.test(omarNow) && (await boss.locator("main:visible [data-now-list] li").first().getAttribute("data-now-person")) === "Sana Support", [shown, hhmm, sanaNow, omarNow].join(" | "));
+  await week.locator("[data-now-line]").waitFor();
+  const minute = Number(sql("select (extract(hour from now() at time zone 'Asia/Dubai') * 60 + extract(minute from now() at time zone 'Asia/Dubai'))::int"));
+  const lineAt = Number(/top: ([\d.]+)px/.exec(await week.locator("[data-now-line]").getAttribute("style"))?.[1] ?? -99);
+  const lineOff = Math.abs(lineAt - (minute / 60) * 26);
+  const covered = `${await tile("open")} | ${await flat(shown.locator("[data-goal]"))} | ${await week.locator("[data-gap]").count()} | ${await column(names[dow]).locator("[data-now-line]").count()}/${await week.locator("[data-now-line]").count()}`;
+  // Omar goes on leave: his hours are open again, and his shifts say so.
+  sql(`update users set employment = 'on_leave' where id = '${omar}'`);
+  await boss.goto(BASE + "/timetable");
+  await week.locator("[data-shift-block][data-leave]").first().waitFor();
+  const onLeave = `${await tile("leave")} | ${await tile("open")} | ${await week.locator('[data-shift-block="Omar Support"][data-leave]').count()} | ${await flat(blocks("Monday").nth(1))} | ${await flat(shown.locator("[data-goal]"))}`;
+  sql(`update users set employment = 'active' where id = '${omar}'`);
+  check("timetable: with someone on at every hour nothing is open and the goal is met; a line marks now; someone on leave leaves their hours open",
+    covered === `Open Shifts 0 Someone is on at every hour | Customer chats are covered 24/7 | 0 | 1/1` && (lineOff <= 1.5 || lineOff >= 622) && onLeave === "Staff On Leave 1 Omar Support | Open Shifts 7 84 h a week with nobody on | 7 | Omar Support 12:00 PM – 12:00 AM (On leave) | Goal: cover customer chats 24/7",
+    covered + " | " + lineAt + " at " + minute + " | " + onLeave);
+  // Two people on at once stand side by side; the list narrows to one person.
+  sql(`update support_shifts set start_min = 600 where user_id = '${omar}' and weekday = 0`);
+  await boss.goto(BASE + "/timetable");
+  await blocks("Monday").nth(1).waitFor();
+  const sideOf = async (block) => /left:.*$/.exec(await placeOf(block))?.[0];
+  const beside = `${await blocks("Monday").nth(0).getAttribute("data-shift-block")} ${await sideOf(blocks("Monday").nth(0))} | ${await blocks("Monday").nth(1).getAttribute("data-shift-block")} ${await sideOf(blocks("Monday").nth(1))} | ${await sideOf(blocks("Tuesday").nth(0))}`;
+  await shown.locator("[data-staff-filter]").selectOption({ label: "Omar Support" });
+  const narrowed = `${await week.locator("[data-shift-block]").count()}|${await week.locator('[data-shift-block="Sana Support"]').count()}|${await sideOf(blocks("Monday").first())}|${await tile("staff")}`;
+  await shown.locator("[data-staff-filter]").selectOption("");
+  const everyone = await week.locator("[data-shift-block]").count();
+  check("timetable: shifts at the same time stand side by side, and the list can show one person's shifts alone",
+    beside === "Sana Support left:calc(0%+2px);width:calc(50%-4px) | Omar Support left:calc(50%+2px);width:calc(50%-4px) | left:calc(0%+2px);width:calc(100%-4px)" && narrowed === "7|0|left:calc(0%+2px);width:calc(100%-4px)|Scheduled Staff 2 of 2 on Customer Support" && everyone === 14,
+    beside + " | " + narrowed + " | " + everyone);
+  await boss.setViewportSize({ width: 390, height: 844 });
+  await boss.goto(BASE + "/timetable");
+  await week.waitFor();
+  check("timetable: on a phone the page fits the screen, and the week scrolls sideways inside it", (await boss.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)) && (await week.evaluate((el) => el.scrollWidth > el.clientWidth)));
+  await boss.setViewportSize({ width: 1280, height: 900 });
 
   // Staff and Customer Support read it; they can't change it.
   await her.goto(BASE + "/timetable");
-  await her.locator('main:visible [data-now-person="Sana Support"]').waitFor();
-  check("timetable: Customer Support and Staff see it, with themselves marked, and can't change it", (await flat(her.locator('main:visible [data-now-person="Sana Support"]'))).includes("(you)") && (await her.locator("main:visible [data-add-shift]").count()) === 0 && (await her.locator("main:visible [data-shift-row] button").count()) === 0 && (await her.locator("main:visible [data-shift-row]").count()) >= 2);
+  await her.locator('main:visible [data-shift-block="Sana Support"]').first().waitFor();
+  check("timetable: Customer Support and Staff see it, with themselves marked, and can't change it", (await flat(her.locator('main:visible [data-shift-block="Sana Support"]').first())).includes("Sana Support (you)") && (await her.locator("main:visible [data-shift-block][data-own]").count()) === 7 && (await her.locator("main:visible [data-add-shift]").count()) === 0 && (await her.locator("main:visible [data-gap]").count()) === 0 && (await her.locator("main:visible button[data-shift-block]").count()) === 0 && (await her.locator("main:visible [data-shift-block]").count()) === 14);
 
   // The Logistics Manager and a rider have no timetable.
   for (const [role, home] of [["logistics", "/orders"], ["rider", "/rider"]]) {
@@ -241,10 +288,10 @@ const flat = async (locator) => ((await locator.evaluate((el) => (el instanceof 
   await boss.locator('main:visible button[type=submit]:has-text("Save")').first().click();
   await boss.locator('main:visible [data-staff-role-badge]:text-is("Staff")').waitFor();
   await boss.goto(BASE + "/timetable");
-  await boss.locator('main:visible [data-now-person="Omar Support"]').waitFor();
+  await boss.locator('main:visible [data-shift-block="Omar Support"]').first().waitFor();
   await her.goto(BASE + "/");
   await her.locator("[data-role]").waitFor();
-  check("support: changed back to Staff she is called Staff again and is off the timetable; nothing else of her account changes", chosen === "support" && badge === "Customer Support" && sql(`select role || '|' || support || '|' || active from users where id = '${sana}'`) === "staff|false|true" && (await boss.locator('main:visible [data-now-person="Sana Support"]').count()) === 0 && (await boss.locator("main:visible [data-clock-ring]").count()) === 1 && (await flat(her.locator("[data-role]"))) === "Staff" && (await menuOf(her)) === staffMenu);
+  check("support: changed back to Staff she is called Staff again and is off the timetable; nothing else of her account changes", chosen === "support" && badge === "Customer Support" && sql(`select role || '|' || support || '|' || active from users where id = '${sana}'`) === "staff|false|true" && (await boss.locator('main:visible [data-shift-block="Sana Support"]').count()) === 0 && (await flat(boss.locator('main:visible [data-tile="staff"]'))) === "Scheduled Staff 1 of 1 on Customer Support" && (await flat(her.locator("[data-role]"))) === "Staff" && (await menuOf(her)) === staffMenu);
 
   check("no problems recorded on the server", sql("select count(*) from error_log where at > now() - interval '3 minutes'") === "0", sql("select message from error_log order by at desc limit 1"));
   check("no browser errors", errors.length === 0, errors.slice(0, 4).join(" | "));

@@ -1,160 +1,69 @@
 "use client";
 
-import { Coffee, Plus, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState, useTransition } from "react";
+import {
+  CalendarDays,
+  CalendarX2,
+  ChevronLeft,
+  ChevronRight,
+  Coffee,
+  LoaderCircle,
+  MessageCircleMore,
+  Plane,
+  Plus,
+  Trash2,
+  Users,
+} from "lucide-react";
+import { useEffect, useState, useTransition } from "react";
 import { confirmBox } from "@/components/ask";
 import { Modal } from "@/components/modal";
 import { Empty } from "@/components/ui";
 import {
+  type Block,
+  blocksOn,
   breakOf,
-  clock,
-  clockEnd,
+  dateAfter,
+  dateSaid,
   DAY,
   DAYS,
   DAYS_SHORT,
+  hoursOf,
   hoursSaid,
+  KIND_ORDER,
+  type Kind,
+  kindOf,
+  KINDS,
   lengthOf,
-  nextStart,
   overnight,
-  type Piece,
-  piecesOn,
-  SHIFT_COLORS,
   type Shift,
-  stateAt,
   STEP,
+  time12,
   uaeNow,
-  workedOf,
+  uncovered,
+  WEEK_ORDER,
 } from "@/lib/timetable";
 import { deleteShift, saveShift } from "./actions";
 
-type Person = { id: string; name: string };
-type Now = { weekday: number; minute: number };
+// The Timetable: the week of Customer Support as a grid, a column for each
+// day (Sunday first) and the hours down the side. A shift is a block, in
+// the color of its kind. The shifts repeat every week; the arrows only
+// move the dates.
 
-/* ---------- The 24-hour clock ---------- */
+export type Person = { id: string; name: string; onLeave: boolean };
+type Now = { weekday: number; minute: number; date: string };
 
-const SIZE = 340;
-const MID = SIZE / 2;
-// A point of the dial: a minute of the day, at a distance from the middle.
-// Midnight is at the top, noon at the bottom, and time runs clockwise.
-const point = (minute: number, radius: number) => {
-  const angle = (minute / DAY) * 2 * Math.PI;
-  return [MID + radius * Math.sin(angle), MID - radius * Math.cos(angle)] as const;
+// How tall an hour is, in pixels.
+const HOUR = 26;
+const px = (minutes: number) => (minutes / 60) * HOUR;
+
+const KIND_LOOK: Record<Kind, { box: string; bar: string; swatch: string }> = {
+  day: { box: "bg-emerald-100", bar: "bg-emerald-500", swatch: "bg-emerald-200" },
+  evening: { box: "bg-violet-100", bar: "bg-violet-500", swatch: "bg-violet-200" },
+  night: { box: "bg-sky-100", bar: "bg-sky-500", swatch: "bg-sky-200" },
+  late: { box: "bg-orange-100", bar: "bg-orange-400", swatch: "bg-orange-200" },
 };
-const arc = (from: number, to: number, radius: number) => {
-  const [x1, y1] = point(from, radius);
-  // (A whole day is drawn a hair short: an arc can't end where it starts.)
-  const [x2, y2] = point(Math.min(to, from + DAY - 0.5), radius);
-  return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${radius} ${radius} 0 ${to - from > DAY / 2 ? 1 : 0} 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`;
-};
+const few = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 
-function Clock({
-  now,
-  rings,
-}: {
-  now: Now | null;
-  // One ring for each person who is on today, from the outside in.
-  rings: { person: Person; color: string; pieces: Piece[] }[];
-}) {
-  const outer = 128;
-  const inner = 62;
-  const width = Math.max(5, Math.min(16, (outer - inner) / Math.max(1, rings.length) - 3));
-  return (
-    <svg
-      viewBox={`0 0 ${SIZE} ${SIZE}`}
-      className="mx-auto block w-full max-w-[21rem]"
-      role="img"
-      aria-label="24-hour clock of today's Customer Support, UAE time"
-      data-clock
-    >
-      <circle cx={MID} cy={MID} r={MID - 2} className="fill-white stroke-stone-200" strokeWidth={1.5} />
-      {/* The hours: 00 at the top, 12 at the bottom. */}
-      {Array.from({ length: 24 }, (_, hour) => {
-        const [x1, y1] = point(hour * 60, 141);
-        const [x2, y2] = point(hour * 60, hour % 6 === 0 ? 133 : 136);
-        const [tx, ty] = point(hour * 60, 154);
-        return (
-          <g key={hour}>
-            <line x1={x1} y1={y1} x2={x2} y2={y2} className="stroke-stone-400" strokeWidth={hour % 6 === 0 ? 2 : 1} />
-            <text
-              x={tx}
-              y={ty}
-              textAnchor="middle"
-              dominantBaseline="central"
-              className={hour % 6 === 0 ? "fill-stone-900 font-bold" : "fill-stone-500"}
-              fontSize={hour % 6 === 0 ? 12 : 9.5}
-            >
-              {String(hour).padStart(2, "0")}
-            </text>
-          </g>
-        );
-      })}
-      {rings.map((ring, index) => {
-        const radius = outer - width / 2 - index * (width + 3);
-        return (
-          <g key={ring.person.id} data-clock-ring={ring.person.name}>
-            <circle cx={MID} cy={MID} r={radius} fill="none" className="stroke-stone-100" strokeWidth={width} />
-            {ring.pieces.map((piece) => (
-              <path
-                key={`${piece.shift.id}:${piece.from}`}
-                d={arc(piece.from, piece.to, radius)}
-                fill="none"
-                stroke={ring.color}
-                strokeWidth={piece.kind === "break" ? Math.max(2, width / 3) : width}
-                strokeOpacity={piece.kind === "break" ? 0.45 : 1}
-                strokeDasharray={piece.kind === "break" ? "2 3" : undefined}
-                data-clock-piece={piece.kind}
-              >
-                <title>
-                  {`${ring.person.name}: ${piece.kind === "break" ? "break " : ""}${clock(piece.from)} – ${clockEnd(piece.to % DAY)}`}
-                </title>
-              </path>
-            ))}
-          </g>
-        );
-      })}
-      {/* The hand: where the day is now. */}
-      {now && (
-        <g data-clock-hand>
-          <line
-            x1={point(now.minute, 50)[0]}
-            y1={point(now.minute, 50)[1]}
-            x2={point(now.minute, 144)[0]}
-            y2={point(now.minute, 144)[1]}
-            className="stroke-rose-600"
-            strokeWidth={2.5}
-            strokeLinecap="round"
-          />
-          <circle cx={point(now.minute, 144)[0]} cy={point(now.minute, 144)[1]} r={4} className="fill-rose-600" />
-        </g>
-      )}
-      <circle cx={MID} cy={MID} r={48} className="fill-brand-50 stroke-brand-100" strokeWidth={1.5} />
-      <text
-        x={MID}
-        y={MID - 6}
-        textAnchor="middle"
-        dominantBaseline="central"
-        className="fill-stone-900 font-extrabold tabular-nums"
-        fontSize={25}
-        data-clock-time
-      >
-        {now ? clock(now.minute) : "--:--"}
-      </text>
-      <text x={MID} y={MID + 15} textAnchor="middle" className="fill-stone-600 font-semibold" fontSize={10.5} data-clock-day>
-        {now ? DAYS[now.weekday] : ""}
-      </text>
-      <text x={MID} y={MID + 28} textAnchor="middle" className="fill-stone-500" fontSize={9}>
-        UAE time
-      </text>
-    </svg>
-  );
-}
-
-/* ---------- Picking times on the clock ---------- */
-
-// What a tap on the dial sets: when the shift starts, when it ends, or when
-// the break starts.
-type Hand = "start" | "end" | "break";
-const HAND_LABEL: Record<Hand, string> = { start: "Starts", end: "Ends", break: "Break at" };
+/* ---------- Adding and changing a shift ---------- */
 
 type Draft = {
   id: string | null;
@@ -167,9 +76,10 @@ type Draft = {
   breakStartMin: number;
 };
 
-// The breaks that are offered: minutes, then hours.
+// The breaks that are offered.
 const BREAKS = [15, 30, 45, 60, 90, 120];
-const breakSaid = (minutes: number) => hoursSaid(minutes);
+// Every quarter of an hour of the day.
+const TIMES = Array.from({ length: DAY / STEP }, (_, index) => index * STEP);
 
 // The break kept inside its shift: at least a quarter of an hour of work
 // before it and after it. One that is too long for the shift is dropped.
@@ -186,225 +96,46 @@ function midBreak(draft: Draft, length: number): Draft {
   return fitBreak({ ...draft, breakLength: length, breakStartMin: (draft.startMin + after) % DAY });
 }
 
-const RING = 108;
-// The minute of the day under the pointer, to the quarter hour.
-const minuteUnder = (event: { clientX: number; clientY: number }, svg: SVGSVGElement) => {
-  const box = svg.getBoundingClientRect();
-  const x = ((event.clientX - box.left) / box.width) * SIZE - MID;
-  const y = ((event.clientY - box.top) / box.height) * SIZE - MID;
-  const turn = (Math.atan2(x, -y) + 2 * Math.PI) % (2 * Math.PI);
-  return (Math.round(((turn / (2 * Math.PI)) * DAY) / STEP) * STEP) % DAY;
-};
-
-// The clock of the shift form: the shift is the thick arc, with a handle at
-// its start and at its end, and the break is the pale stretch in it. A tap
-// (or a drag) on the dial sets the time of the hand that is chosen; a
-// handle can also be dragged itself.
-function Dial({
-  draft,
-  hand,
-  color,
-  onHand,
-  onPick,
-}: {
-  draft: Draft;
-  hand: Hand;
-  color: string;
-  onHand: (hand: Hand) => void;
-  onPick: (hand: Hand, minute: number) => void;
-}) {
-  // The hand being dragged; and a handle that was pressed but not moved yet
-  // (pressed and let go without moving, it was a tap for the chosen hand).
-  const dragging = useRef<Hand | null>(null);
-  const pressed = useRef<Hand | null>(null);
-  const length = lengthOf(draft);
-  const breakAfter = (draft.breakStartMin - draft.startMin + DAY) % DAY;
-  const handles: { hand: Hand; minute: number }[] = [
-    { hand: "start", minute: draft.startMin },
-    { hand: "end", minute: draft.endMin },
-    ...(draft.breakLength > 0 ? [{ hand: "break" as const, minute: draft.breakStartMin }] : []),
-  ];
-  // The handle under the pointer, if it is on one (the chosen one first).
-  const handleUnder = (event: { clientX: number; clientY: number }, svg: SVGSVGElement) => {
-    const box = svg.getBoundingClientRect();
-    const x = ((event.clientX - box.left) / box.width) * SIZE;
-    const y = ((event.clientY - box.top) / box.height) * SIZE;
-    return [...handles]
-      .sort((a, b) => Number(b.hand === hand) - Number(a.hand === hand))
-      .find((one) => {
-        const [hx, hy] = point(one.minute, RING);
-        return Math.hypot(hx - x, hy - y) < 19;
-      })?.hand;
-  };
-  const shown = hand === "start" ? clock(draft.startMin) : hand === "end" ? clockEnd(draft.endMin) : clock(draft.breakStartMin);
-
-  return (
-    <svg
-      viewBox={`0 0 ${SIZE} ${SIZE}`}
-      className="mx-auto block w-full max-w-[17.5rem] cursor-pointer touch-none select-none"
-      role="img"
-      aria-label="24-hour clock: tap or drag to set the time"
-      data-shift-dial
-      onPointerDown={(event) => {
-        const svg = event.currentTarget;
-        svg.setPointerCapture(event.pointerId);
-        const grabbed = handleUnder(event, svg);
-        if (grabbed && grabbed !== hand) {
-          pressed.current = grabbed;
-          return;
-        }
-        dragging.current = hand;
-        onPick(hand, minuteUnder(event, svg));
-      }}
-      onPointerMove={(event) => {
-        const minute = minuteUnder(event, event.currentTarget);
-        // Another hand's handle, pulled away: that hand is the one being set.
-        if (pressed.current && minute !== handles.find((one) => one.hand === pressed.current)?.minute) {
-          dragging.current = pressed.current;
-          pressed.current = null;
-          onHand(dragging.current);
-        }
-        if (dragging.current) onPick(dragging.current, minute);
-      }}
-      onPointerUp={(event) => {
-        if (pressed.current) {
-          pressed.current = null;
-          dragging.current = hand;
-          onPick(hand, minuteUnder(event, event.currentTarget));
-        }
-        // The start is set: the end is next.
-        if (dragging.current === "start") onHand("end");
-        dragging.current = null;
-      }}
-      onPointerCancel={() => {
-        dragging.current = null;
-        pressed.current = null;
-      }}
-    >
-      <circle cx={MID} cy={MID} r={MID - 2} className="fill-white stroke-stone-200" strokeWidth={1.5} />
-      {Array.from({ length: 24 }, (_, hour) => {
-        const [x1, y1] = point(hour * 60, 141);
-        const [x2, y2] = point(hour * 60, hour % 6 === 0 ? 132 : 136);
-        const [tx, ty] = point(hour * 60, 154);
-        return (
-          <g key={hour}>
-            <line x1={x1} y1={y1} x2={x2} y2={y2} className="stroke-stone-400" strokeWidth={hour % 6 === 0 ? 2 : 1} />
-            <text
-              x={tx}
-              y={ty}
-              textAnchor="middle"
-              dominantBaseline="central"
-              className={hour % 6 === 0 ? "fill-stone-900 font-bold" : "fill-stone-600"}
-              fontSize={hour % 6 === 0 ? 13 : 11}
-            >
-              {String(hour).padStart(2, "0")}
-            </text>
-          </g>
-        );
-      })}
-      <circle cx={MID} cy={MID} r={RING} fill="none" className="stroke-stone-100" strokeWidth={24} />
-      {/* The shift, and the break in it. */}
-      <path d={arc(draft.startMin, draft.startMin + length, RING)} fill="none" stroke={color} strokeWidth={24} strokeLinecap="round" />
-      {draft.breakLength > 0 && (
-        <path
-          d={arc(draft.startMin + breakAfter, draft.startMin + breakAfter + draft.breakLength, RING)}
-          fill="none"
-          stroke="#fde68a"
-          strokeWidth={24}
-          data-dial-break
-        />
-      )}
-      {handles.map((one) => {
-        const [x, y] = point(one.minute, RING);
-        const on = one.hand === hand;
-        return (
-          <g key={one.hand} data-dial-handle={one.hand}>
-            {on && <circle cx={x} cy={y} r={19} fill={one.hand === "break" ? "#d97706" : color} fillOpacity={0.2} />}
-            <circle
-              cx={x}
-              cy={y}
-              r={one.hand === "break" ? 9 : 12}
-              fill={one.hand === "end" ? "#fff" : one.hand === "break" ? "#d97706" : color}
-              stroke={one.hand === "break" ? "#fff" : color}
-              strokeWidth={one.hand === "end" ? 5 : 3}
-            />
-            {one.hand === "start" && <circle cx={x} cy={y} r={4} fill="#fff" />}
-          </g>
-        );
-      })}
-      <text x={MID} y={MID - 22} textAnchor="middle" className="fill-stone-500 font-semibold" fontSize={12}>
-        {HAND_LABEL[hand]}
-      </text>
-      <text
-        x={MID}
-        y={MID + 4}
-        textAnchor="middle"
-        dominantBaseline="central"
-        className="fill-stone-900 font-extrabold tabular-nums"
-        fontSize={34}
-        data-dial-time
-      >
-        {shown}
-      </text>
-      <text x={MID} y={MID + 30} textAnchor="middle" className="fill-stone-500" fontSize={10.5}>
-        tap the clock
-      </text>
-    </svg>
-  );
-}
-
-/* ---------- Adding or changing a shift ---------- */
-
 function ShiftForm({
   people,
   draft: first,
-  colorOf,
   onClose,
 }: {
   people: Person[];
   draft: Draft;
-  colorOf: (userId: string) => string;
   onClose: () => void;
 }) {
   const [draft, setDraft] = useState(first);
-  // The hand the clock sets. (With no break there is no break hand.)
-  const [chosen, setHand] = useState<Hand>("start");
   const [error, setError] = useState<string | null>(null);
   const [working, work] = useTransition();
-  const set = (change: Partial<Draft>) => setDraft((current) => fitBreak({ ...current, ...change }));
-  const hand: Hand = chosen === "break" && draft.breakLength === 0 ? "start" : chosen;
+  const set = (change: Partial<Draft>) => {
+    setError(null);
+    setDraft((current) => fitBreak({ ...current, ...change }));
+  };
   const editing = draft.id !== null;
   const length = lengthOf(draft);
   const breakEnd = (draft.breakStartMin + draft.breakLength) % DAY;
+  // Where a break of this length can start.
+  const breakStarts =
+    draft.breakLength > 0
+      ? TIMES.filter((after) => after >= STEP && after <= length - draft.breakLength - STEP).map(
+          (after) => (draft.startMin + after) % DAY,
+        )
+      : [];
 
-  // A time picked on the clock (or with the arrow keys) for one of the hands.
-  const pick = (which: Hand, minute: number) => {
-    setError(null);
-    setDraft((current) => {
-      // (A start put where the end is pushes the end on: the shift keeps its length.)
-      if (which === "start") {
-        return fitBreak({
-          ...current,
-          startMin: minute,
-          endMin: minute === current.endMin ? (minute + lengthOf(current)) % DAY : current.endMin,
-        });
-      }
-      if (which === "end") return minute === current.startMin ? current : fitBreak({ ...current, endMin: minute });
-      return fitBreak({ ...current, breakStartMin: minute });
-    });
-  };
-  const timeOf = (which: Hand) =>
-    which === "start" ? draft.startMin : which === "end" ? draft.endMin : draft.breakStartMin;
+  const setStart = (minute: number) =>
+    // (A start put where the end is pushes the end on: the shift keeps its length.)
+    set({ startMin: minute, endMin: minute === draft.endMin ? (minute + length) % DAY : draft.endMin });
   const setBreak = (minutes: number) => {
     setError(null);
-    if (minutes === 0) {
-      setDraft((current) => ({ ...current, breakLength: 0 }));
-      if (hand === "break") setHand("start");
-      return;
-    }
     // A break that is on already keeps its place; a new one goes in the middle.
-    setDraft((current) => (current.breakLength > 0 ? fitBreak({ ...current, breakLength: minutes }) : midBreak(current, minutes)));
-    setHand("break");
+    setDraft((current) =>
+      minutes === 0
+        ? { ...current, breakLength: 0 }
+        : current.breakLength > 0
+          ? fitBreak({ ...current, breakLength: minutes })
+          : midBreak(current, minutes),
+    );
   };
   const toggleDay = (day: number) =>
     set({
@@ -413,7 +144,9 @@ function ShiftForm({
         : [...draft.weekdays, day].sort((a, b) => a - b),
     });
 
-  const save = () =>
+  const save = () => {
+    if (draft.weekdays.length === 0) return setError("Choose at least one day.");
+    if (draft.startMin === draft.endMin) return setError("The shift ends at the time it starts. Choose another end.");
     work(async () => {
       const outcome = await saveShift({
         id: draft.id,
@@ -427,69 +160,49 @@ function ShiftForm({
       if (outcome?.error) setError(outcome.error);
       else onClose();
     });
+  };
   const remove = async () => {
     if (!draft.id) return;
     const who = people.find((person) => person.id === draft.userId)?.name ?? "this person";
     // (Asked before the saving starts.)
-    const sure = await confirmBox(
-      `Remove this shift of ${who} (${DAYS[first.weekdays[0]]}, ${clock(first.startMin)} to ${clockEnd(first.endMin)})?`,
-      { title: "Remove shift", yes: "Remove", danger: true },
-    );
+    const sure = await confirmBox(`Remove this shift of ${who} (${DAYS[first.weekdays[0]]}, ${hoursOf(first)})?`, {
+      title: "Remove shift",
+      yes: "Remove",
+      danger: true,
+    });
     if (!sure) return;
     const id = draft.id;
     work(async () => {
-      const outcome = await deleteShift(id).catch(() => ({ error: "It could not be removed. Try again." }));
+      const outcome = await deleteShift(id).catch(() => ({
+        error: "It could not be removed. Check the connection and try again.",
+      }));
       if (outcome?.error) setError(outcome.error);
       else onClose();
     });
   };
 
-  const chip = (which: Hand, text: string) => (
-    <button
-      type="button"
-      data-hand={which}
-      aria-pressed={hand === which}
-      title="Choose it, then tap the clock (or use the arrow keys)"
-      onClick={() => setHand(which)}
-      onKeyDown={(event) => {
-        const step = ["ArrowUp", "ArrowRight"].includes(event.key) ? STEP : ["ArrowDown", "ArrowLeft"].includes(event.key) ? -STEP : 0;
-        if (!step) return;
-        event.preventDefault();
-        setHand(which);
-        pick(which, (timeOf(which) + step + DAY) % DAY);
-      }}
-      className={
-        "min-w-0 flex-1 cursor-pointer rounded-xl border px-2 py-1.5 text-center " +
-        (hand === which ? "border-brand bg-brand text-white" : "border-stone-300 bg-white hover:border-brand")
-      }
-    >
-      <span className={"block text-[11px] font-semibold " + (hand === which ? "text-white/80" : "text-stone-500")}>
-        {HAND_LABEL[which]}
-      </span>
-      <span className="block text-lg leading-tight font-extrabold tabular-nums" data-hand-time>
-        {text}
-      </span>
-    </button>
+  const usual = KIND_ORDER.find(
+    (kind) => KINDS[kind].startMin === draft.startMin && KINDS[kind].endMin === draft.endMin,
   );
-
   return (
     <Modal
       title={editing ? "Change shift" : "Add shift"}
-      subtitle="UAE time, in 24 hours. Choose Starts or Ends, then tap the clock."
+      subtitle="It repeats every week. All times are UAE time."
       onClose={onClose}
     >
       <form
         data-shift-form
-        className="space-y-3.5 p-4"
+        className="space-y-3.5 p-4 text-sm"
         onSubmit={(event) => {
           event.preventDefault();
           if (!working) save();
         }}
       >
         <label className="block">
-          <span className="mb-1 block text-xs font-semibold text-stone-800">Who</span>
+          <span className="label">Who</span>
           <select
             aria-label="Who"
+            data-shift-who
             value={draft.userId}
             onChange={(event) => set({ userId: event.target.value })}
             className="input"
@@ -497,142 +210,183 @@ function ShiftForm({
             {people.map((person) => (
               <option key={person.id} value={person.id}>
                 {person.name}
+                {person.onLeave ? " (on leave)" : ""}
               </option>
             ))}
           </select>
         </label>
 
         <div>
-          <span className="mb-1 block text-xs font-semibold text-stone-800">{editing ? "Day" : "Days"}</span>
+          <span className="label">{editing ? "Day" : "Days"}</span>
           {editing ? (
             <select
               aria-label="Day"
+              data-shift-day
               value={draft.weekdays[0]}
               onChange={(event) => set({ weekdays: [Number(event.target.value)] })}
               className="input"
             >
-              {DAYS.map((day, index) => (
-                <option key={day} value={index}>
-                  {day}
+              {WEEK_ORDER.map((day) => (
+                <option key={day} value={day}>
+                  {DAYS[day]}
                 </option>
               ))}
             </select>
           ) : (
-            <>
-              <div className="flex flex-wrap gap-1.5" data-shift-days>
-                {DAYS_SHORT.map((day, index) => {
-                  const on = draft.weekdays.includes(index);
-                  return (
-                    <button
-                      key={day}
-                      type="button"
-                      aria-pressed={on}
-                      aria-label={DAYS[index]}
-                      onClick={() => toggleDay(index)}
-                      className={
-                        "cursor-pointer rounded-lg border px-2.5 py-1.5 text-xs font-semibold " +
-                        (on
-                          ? "border-brand bg-brand text-white"
-                          : "border-stone-300 bg-white text-stone-700 hover:border-brand hover:text-brand")
-                      }
-                    >
-                      {day}
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="mt-1.5 flex gap-3 text-xs font-semibold text-brand">
-                <button type="button" className="cursor-pointer hover:underline" onClick={() => set({ weekdays: [0, 1, 2, 3, 4] })}>
-                  Monday to Friday
-                </button>
-                <button type="button" className="cursor-pointer hover:underline" onClick={() => set({ weekdays: [0, 1, 2, 3, 4, 5, 6] })}>
-                  Every day
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-
-        {/* The hours: picked on the clock. */}
-        <div>
-          <div className="flex gap-2">
-            {chip("start", clock(draft.startMin))}
-            {chip("end", clockEnd(draft.endMin))}
-            {draft.breakLength > 0 && chip("break", clock(draft.breakStartMin))}
-          </div>
-          <div className="mt-2">
-            <Dial draft={draft} hand={hand} color={colorOf(draft.userId)} onHand={setHand} onPick={pick} />
-          </div>
-          <p className="mt-1 text-center text-xs text-stone-600" data-shift-length>
-            {hoursSaid(length)}
-            {overnight(draft) && draft.endMin !== 0 ? ", over midnight into the next day" : ""}.
-            {draft.breakLength > 0 && (
-              <span data-shift-work> {hoursSaid(length - draft.breakLength)} of work.</span>
-            )}
-          </p>
-        </div>
-
-        {/* The break: how long, then when. */}
-        <div className="rounded-xl border border-stone-200 p-3" data-shift-break>
-          <span className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-stone-800">
-            <Coffee className="size-4 text-stone-500" /> Break: how long?
-          </span>
-          <div className="flex flex-wrap gap-1.5">
-            {[0, ...new Set([...BREAKS, draft.breakLength].filter((minutes) => minutes > 0))]
-              .sort((a, b) => a - b)
-              .map((minutes) => {
-                const on = draft.breakLength === minutes;
-                // (A break has to leave some of the shift on each side of it.)
-                const fits = minutes === 0 || length - minutes - STEP >= STEP;
+            <div className="flex flex-wrap gap-1.5" data-shift-days>
+              {WEEK_ORDER.map((day) => {
+                const on = draft.weekdays.includes(day);
                 return (
                   <button
-                    key={minutes}
+                    key={day}
                     type="button"
-                    data-break-length={minutes}
                     aria-pressed={on}
-                    disabled={!fits}
-                    onClick={() => setBreak(minutes)}
+                    aria-label={DAYS[day]}
+                    onClick={() => toggleDay(day)}
                     className={
-                      "cursor-pointer rounded-lg border px-2.5 py-1.5 text-xs font-semibold disabled:cursor-not-allowed disabled:opacity-40 " +
+                      "min-w-11 cursor-pointer rounded-lg border px-2.5 py-1.5 text-xs font-semibold " +
                       (on
                         ? "border-brand bg-brand text-white"
-                        : "border-stone-300 bg-white text-stone-700 hover:border-brand hover:text-brand")
+                        : "border-stone-300 bg-white text-stone-700 hover:bg-stone-100")
                     }
                   >
-                    {minutes === 0 ? "No break" : breakSaid(minutes)}
+                    {DAYS_SHORT[day]}
                   </button>
                 );
               })}
+            </div>
+          )}
+        </div>
+
+        <div>
+          <span className="label">Hours</span>
+          <div className="mb-2 grid grid-cols-2 gap-1.5" data-shift-usual>
+            {KIND_ORDER.map((kind) => (
+              <button
+                key={kind}
+                type="button"
+                data-shift-preset={kind}
+                aria-pressed={usual === kind}
+                onClick={() => set({ startMin: KINDS[kind].startMin, endMin: KINDS[kind].endMin })}
+                className={
+                  "flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs " +
+                  (usual === kind ? "border-brand bg-brand-50" : "border-stone-300 bg-white hover:bg-stone-50")
+                }
+              >
+                <span className={"h-7 w-1.5 shrink-0 rounded-full " + KIND_LOOK[kind].bar} />
+                <span className="min-w-0">
+                  <b className="block">{KINDS[kind].label}</b>
+                  <span className="text-stone-600">{hoursOf(KINDS[kind])}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <label className="block">
+              <span className="mb-1 block text-xs text-stone-600">Starts</span>
+              <select
+                aria-label="Starts"
+                data-shift-start
+                value={draft.startMin}
+                onChange={(event) => setStart(Number(event.target.value))}
+                className="input"
+              >
+                {TIMES.map((minute) => (
+                  <option key={minute} value={minute}>
+                    {time12(minute)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs text-stone-600">Ends</span>
+              <select
+                aria-label="Ends"
+                data-shift-end
+                value={draft.endMin}
+                onChange={(event) => set({ endMin: Number(event.target.value) })}
+                className="input"
+              >
+                {TIMES.filter((minute) => minute !== draft.startMin).map((minute) => (
+                  <option key={minute} value={minute}>
+                    {time12(minute)}
+                    {minute <= draft.startMin ? " (next day)" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <p className="mt-1.5 text-xs text-stone-600" data-shift-length>
+            {hoursSaid(length - draft.breakLength)}
+            {draft.breakLength > 0 ? ` of work (${hoursSaid(length)} with the break)` : ""}
+            {overnight(draft) ? ", over midnight into the next day." : "."}
+          </p>
+        </div>
+
+        <div>
+          <span className="label">Break</span>
+          <div className="grid grid-cols-2 gap-2">
+            <select
+              aria-label="Break"
+              data-break-length
+              value={draft.breakLength}
+              onChange={(event) => setBreak(Number(event.target.value))}
+              className="input"
+            >
+              <option value={0}>No break</option>
+              {BREAKS.filter((minutes) => minutes <= length - 2 * STEP).map((minutes) => (
+                <option key={minutes} value={minutes}>
+                  {hoursSaid(minutes)}
+                </option>
+              ))}
+            </select>
+            {draft.breakLength > 0 && (
+              <select
+                aria-label="Break starts"
+                data-break-when
+                value={draft.breakStartMin}
+                onChange={(event) => set({ breakStartMin: Number(event.target.value) })}
+                className="input"
+              >
+                {breakStarts.map((minute) => (
+                  <option key={minute} value={minute}>
+                    from {time12(minute)}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
           {draft.breakLength > 0 && (
-            <p className="mt-2 text-xs text-stone-600" data-break-when>
-              Break from <b className="tabular-nums">{clock(draft.breakStartMin)}</b> to{" "}
-              <b className="tabular-nums">{clockEnd(breakEnd)}</b>. To move it, choose{" "}
-              <button type="button" className="cursor-pointer font-semibold text-brand hover:underline" onClick={() => setHand("break")}>
-                Break at
-              </button>{" "}
-              and tap the clock.
+            <p className="mt-1.5 text-xs text-stone-600" data-shift-break>
+              Break {time12(draft.breakStartMin)} – {time12(breakEnd)}.
             </p>
           )}
         </div>
 
         {error && (
-          <p role="alert" className="text-sm font-semibold text-rose-700" data-shift-error>
+          <p role="alert" className="font-semibold text-rose-700" data-shift-error>
             {error}
           </p>
         )}
         <div className="flex items-center gap-2 pt-1">
           {editing && (
-            <button type="button" onClick={remove} disabled={working} className="btn-secondary text-rose-700" data-shift-remove>
-              <Trash2 className="size-4" /> Remove
+            <button
+              type="button"
+              onClick={remove}
+              disabled={working}
+              data-shift-remove
+              className="inline-flex cursor-pointer items-center gap-1 text-xs font-semibold text-stone-500 hover:text-rose-700"
+            >
+              <Trash2 className="size-3.5" /> Remove
             </button>
           )}
           <span className="flex-1" />
           <button type="button" onClick={onClose} className="btn-secondary">
             Cancel
           </button>
-          <button type="submit" disabled={working || people.length === 0} className="btn px-5">
-            {working ? "Saving…" : "Save"}
+          <button type="submit" disabled={working} className="btn px-5" data-shift-save>
+            {working && <LoaderCircle className="size-4 animate-spin" />}
+            {editing ? "Save" : "Add Shift"}
           </button>
         </div>
       </form>
@@ -658,36 +412,13 @@ export function Timetable({
   useEffect(() => {
     const read = () => setNow(uaeNow());
     read();
-    const timer = setInterval(read, 15_000);
+    const timer = setInterval(read, 30_000);
     return () => clearInterval(timer);
   }, []);
+  // The week shown, counted from this one, and whose shifts.
+  const [weeksOn, setWeeksOn] = useState(0);
+  const [only, setOnly] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
-
-  const colorOf = (userId: string) =>
-    SHIFT_COLORS[Math.max(0, people.findIndex((person) => person.id === userId)) % SHIFT_COLORS.length];
-  const nameOf = (userId: string) => people.find((person) => person.id === userId)?.name ?? "—";
-  const shiftsOf = (userId: string) => shifts.filter((shift) => shift.userId === userId);
-
-  const add = (weekday: number) =>
-    setDraft({
-      id: null,
-      userId: people[0]?.id ?? "",
-      weekdays: [weekday],
-      startMin: 9 * 60,
-      endMin: 17 * 60,
-      breakLength: 0,
-      breakStartMin: 13 * 60,
-    });
-  const change = (shift: Shift) =>
-    setDraft({
-      id: shift.id,
-      userId: shift.userId,
-      weekdays: [shift.weekday],
-      startMin: shift.startMin,
-      endMin: shift.endMin,
-      breakLength: breakOf(shift)?.length ?? 0,
-      breakStartMin: shift.breakStartMin ?? 13 * 60,
-    });
 
   if (people.length === 0) {
     return (
@@ -699,200 +430,340 @@ export function Timetable({
     );
   }
 
-  // Today on the clock: a ring for each person with hours today.
-  const today = now ? piecesOn(now.weekday, shifts) : [];
-  const rings = people
-    .map((person) => ({
-      person,
-      color: colorOf(person.id),
-      pieces: today.filter((piece) => piece.shift.userId === person.id),
-    }))
-    .filter((ring) => ring.pieces.length > 0);
-  // What each person is doing now, the ones who are on first.
-  const states = people
-    .map((person) => {
-      const mine = shiftsOf(person.id);
-      const state = now ? stateAt(now.weekday, now.minute, mine) : null;
-      const next = now && !state ? nextStart(now.weekday, now.minute, mine) : null;
-      return { person, state, next };
-    })
-    .sort(
-      (a, b) =>
-        (a.state ? (a.state.kind === "work" ? 0 : 1) : 2) - (b.state ? (b.state.kind === "work" ? 0 : 1) : 2),
-    );
-  const onNow = states.filter((one) => one.state?.kind === "work").length;
+  const person = (userId: string) => people.find((one) => one.id === userId);
+  const away = new Set(people.filter((one) => one.onLeave).map((one) => one.id));
+  // Someone on leave is not there: their hours count as open.
+  const open = uncovered(shifts.filter((shift) => !away.has(shift.userId)));
+  const scheduled = people.filter((one) => shifts.some((shift) => shift.userId === one.id)).length;
+  const shown = only ? shifts.filter((shift) => shift.userId === only) : shifts;
 
-  return (
-    <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,23rem)_minmax(0,1fr)]">
-      {/* 1. The main clock, and who is on now. */}
-      <section className="card p-4 lg:sticky lg:top-20" data-timetable-now>
-        <Clock now={now} rings={rings} />
-        <h2 className="mt-3 flex items-center justify-between text-sm font-bold">
-          Now
-          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-bold text-emerald-800" data-on-now>
-            {now ? `${onNow} on` : "…"}
+  // The Sunday the week shown starts on.
+  const sunday = now ? dateAfter(now.date, -((now.weekday + 1) % 7) + weeksOn * 7) : null;
+  const weekSaid = sunday ? `${dateSaid(sunday)} – ${dateSaid(dateAfter(sunday, 6), true)}` : "this week";
+
+  const add = (weekday?: number, from?: number, to?: number) => {
+    const whole = from === undefined || to === undefined || to - from >= DAY;
+    setDraft({
+      id: null,
+      userId: only || (people.find((one) => !one.onLeave) ?? people[0]).id,
+      weekdays: weekday !== undefined ? [weekday] : now ? [now.weekday] : [],
+      startMin: whole ? KINDS.day.startMin : from,
+      endMin: whole ? KINDS.day.endMin : to % DAY,
+      breakLength: 0,
+      breakStartMin: 13 * 60,
+    });
+  };
+  const change = (shift: Shift) =>
+    setDraft({
+      id: shift.id,
+      userId: shift.userId,
+      weekdays: [shift.weekday],
+      startMin: shift.startMin,
+      endMin: shift.endMin,
+      breakLength: breakOf(shift)?.length ?? 0,
+      breakStartMin: shift.breakStartMin ?? 13 * 60,
+    });
+
+  const block = (one: Block) => {
+    const who = person(one.shift.userId);
+    const kind = kindOf(one.shift.startMin);
+    const leave = who?.onLeave ?? false;
+    const height = px(one.to - one.from) - 2;
+    const pause = breakOf(one.shift);
+    const said =
+      `${who?.name ?? "—"}: ${DAYS[one.shift.weekday]} ${hoursOf(one.shift)} (${KINDS[kind].label})` +
+      (pause && one.shift.breakStartMin !== null && one.shift.breakEndMin !== null
+        ? `, break ${time12(one.shift.breakStartMin)} – ${time12(one.shift.breakEndMin)}`
+        : "") +
+      (leave ? ". On leave." : "");
+    const inside = (
+      <>
+        <span
+          className={"absolute inset-y-0 left-0 w-1 " + (leave ? "bg-stone-400" : KIND_LOOK[kind].bar)}
+          aria-hidden
+        />
+        {one.rest && (
+          <span
+            data-shift-break
+            aria-hidden
+            className="absolute inset-x-0 flex items-center justify-end border-y border-dashed border-stone-400/70 bg-white/60 pr-1 text-stone-500"
+            style={{ top: px(one.rest.from - one.from), height: px(one.rest.to - one.rest.from) }}
+          >
+            {px(one.rest.to - one.rest.from) >= 12 && <Coffee className="size-3" />}
           </span>
-        </h2>
-        <ul className="mt-2 space-y-1.5" data-now-list>
-          {states.map(({ person, state, next }) => (
-            <li
-              key={person.id}
-              data-now-person={person.name}
-              data-now-state={state ? state.kind : "off"}
-              className="flex items-center gap-2 rounded-lg bg-stone-50 px-2.5 py-1.5 text-sm"
-            >
-              <span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: colorOf(person.id) }} />
-              <span className="min-w-0 flex-1 truncate font-semibold">
-                {person.name}
-                {person.id === me && <span className="ml-1 text-xs font-normal text-stone-500">(you)</span>}
-              </span>
-              <span
-                className={
-                  "shrink-0 text-xs font-semibold tabular-nums " +
-                  (state ? (state.kind === "work" ? "text-emerald-700" : "text-amber-700") : "text-stone-500")
-                }
-              >
-                {!now
-                  ? ""
-                  : state
-                    ? state.kind === "work"
-                      ? `On · until ${clockEnd(state.until % DAY)}`
-                      : `Break · back ${clockEnd(state.until % DAY)}`
-                    : next
-                      ? `Off · next ${DAYS_SHORT[next.shift.weekday]} ${clock(next.shift.startMin)}`
-                      : "No shifts yet"}
-              </span>
-            </li>
-          ))}
-        </ul>
-      </section>
+        )}
+        <span className="relative block truncate text-xs leading-tight font-bold">
+          {who?.name ?? "—"}
+          {one.shift.userId === me && <span className="font-semibold text-brand"> (you)</span>}
+        </span>
+        {height >= 30 && (
+          <span className="relative block truncate text-[11px] leading-tight">
+            {one.carried ? `until ${time12(one.shift.endMin)}` : hoursOf(one.shift)}
+          </span>
+        )}
+        {height >= 46 && (
+          <span className="relative block truncate text-[11px] leading-tight text-stone-600">
+            {leave ? "(On leave)" : `(${KINDS[kind].label})`}
+          </span>
+        )}
+      </>
+    );
+    const shared = {
+      "data-shift-block": who?.name ?? "",
+      "data-kind": kind,
+      "data-carried": one.carried || undefined,
+      "data-leave": leave || undefined,
+      "data-own": one.shift.userId === me || undefined,
+      title: said,
+      style: {
+        top: px(one.from) + 1,
+        height,
+        left: `calc(${(one.lane / one.lanes) * 100}% + 2px)`,
+        width: `calc(${100 / one.lanes}% - 4px)`,
+      },
+      className:
+        "absolute z-10 flex flex-col items-stretch justify-start overflow-hidden rounded-md py-1 pr-1 pl-2.5 text-left text-stone-900 shadow-sm ring-1 ring-black/5 " +
+        (leave ? "bg-stone-100 text-stone-500 " : KIND_LOOK[kind].box + " ") +
+        (canEdit ? "cursor-pointer hover:brightness-95" : ""),
+    };
+    return canEdit ? (
+      <button key={one.shift.id + one.from} type="button" aria-label={`Change: ${said}`} onClick={() => change(one.shift)} {...shared}>
+        {inside}
+      </button>
+    ) : (
+      <div key={one.shift.id + one.from} {...shared}>
+        {inside}
+      </div>
+    );
+  };
 
-      {/* 2. The week, day by day. */}
-      <div className="space-y-2.5" data-timetable-week>
-        {DAYS.map((day, weekday) => {
-          const pieces = piecesOn(weekday, shifts);
-          // One line for each shift that has hours on this day.
-          const lines = [...new Map(pieces.map((piece) => [piece.shift.id, piece.shift])).values()];
-          const isToday = now?.weekday === weekday;
-          return (
-            <section
-              key={day}
-              data-day={day}
-              className={"card overflow-hidden " + (isToday ? "ring-2 ring-brand/40" : "")}
-            >
-              <header className="flex items-center gap-2 bg-stone-50 px-3.5 py-2">
-                <h2 className="text-sm font-bold">{day}</h2>
-                {isToday && (
-                  <span className="rounded-full bg-brand px-2 py-0.5 text-[11px] font-bold text-white" data-today>
-                    Today
-                  </span>
-                )}
-                <span className="flex-1" />
-                {canEdit && (
-                  <button
-                    type="button"
-                    data-add-shift
-                    aria-label={`Add a shift on ${day}`}
-                    onClick={() => add(weekday)}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold text-brand hover:bg-brand-50"
-                  >
-                    <Plus className="size-3.5" strokeWidth={2.4} /> Add shift
-                  </button>
-                )}
-              </header>
-              {lines.length === 0 ? (
-                <p className="px-3.5 py-2.5 text-sm text-stone-500" data-day-empty>
-                  Nobody is on.
-                </p>
-              ) : (
-                <ul className="divide-y divide-stone-100">
-                  {lines.map((shift) => {
-                    const own = shift.weekday === weekday;
-                    const rest = breakOf(shift);
-                    const color = colorOf(shift.userId);
-                    const body = (
-                      <>
-                        <span className="flex min-w-0 items-center gap-2 sm:w-40 sm:shrink-0">
-                          <span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />
-                          <span className="truncate font-semibold">{nameOf(shift.userId)}</span>
-                        </span>
-                        {/* The day from 00 to 24, with this shift's hours in it. */}
-                        <span
-                          className="relative hidden h-3 min-w-24 flex-1 overflow-hidden rounded-full bg-stone-100 sm:block"
-                          aria-hidden
-                        >
-                          {[6, 12, 18].map((hour) => (
-                            <span
-                              key={hour}
-                              className="absolute inset-y-0 w-px bg-stone-300"
-                              style={{ left: `${(hour / 24) * 100}%` }}
-                            />
-                          ))}
-                          {pieces
-                            .filter((piece) => piece.shift.id === shift.id)
-                            .map((piece) => (
-                              <span
-                                key={piece.from}
-                                className="absolute inset-y-0"
-                                style={{
-                                  left: `${(piece.from / DAY) * 100}%`,
-                                  width: `${((piece.to - piece.from) / DAY) * 100}%`,
-                                  backgroundColor: color,
-                                  opacity: piece.kind === "break" ? 0.3 : 1,
-                                }}
-                              />
-                            ))}
-                        </span>
-                        <span className="shrink-0 text-right text-sm tabular-nums sm:w-56">
-                          {own ? (
-                            <>
-                              <b>
-                                {clock(shift.startMin)} – {clockEnd(shift.endMin)}
-                              </b>
-                              {overnight(shift) && shift.endMin !== 0 && (
-                                <span className="text-xs text-stone-500"> next day</span>
-                              )}
-                              <span className="block text-xs text-stone-500">
-                                {rest
-                                  ? `Break ${clock(shift.breakStartMin!)} – ${clockEnd(shift.breakEndMin!)} · `
-                                  : ""}
-                                {hoursSaid(workedOf(shift))}
-                              </span>
-                            </>
-                          ) : (
-                            <span className="text-xs text-stone-600">
-                              from {DAYS[shift.weekday]} night · until <b>{clockEnd(shift.endMin)}</b>
-                            </span>
-                          )}
-                        </span>
-                      </>
-                    );
-                    const row = "flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-3.5 py-2 text-left max-sm:justify-between";
-                    return (
-                      <li key={shift.id} data-shift-row={nameOf(shift.userId)} data-shift-own={own || undefined}>
-                        {canEdit ? (
-                          <button
-                            type="button"
-                            title="Change or remove this shift"
-                            onClick={() => change(shift)}
-                            className={row + " cursor-pointer hover:bg-brand-50/60"}
-                          >
-                            {body}
-                          </button>
-                        ) : (
-                          <div className={row}>{body}</div>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </section>
-          );
-        })}
+  const leaveNames = people.filter((one) => one.onLeave).map((one) => one.name);
+  return (
+    <div className="space-y-3">
+      {/* The week in three figures. */}
+      <div className="grid grid-cols-3 gap-3 max-sm:gap-1.5" data-timetable-tiles>
+        <div className="card flex items-center gap-3 bg-brand-50/60 px-4 py-3 max-sm:px-2.5 max-sm:py-2" data-tile="staff">
+          <span className="flex size-10 shrink-0 items-center justify-center rounded-lg max-sm:hidden bg-brand-100 text-brand">
+            <Users className="size-5" />
+          </span>
+          <div className="min-w-0">
+            <p className="text-xs font-semibold text-stone-700 max-sm:text-[11px]">Scheduled Staff</p>
+            <p className="text-2xl leading-tight font-extrabold text-brand tabular-nums" data-tile-figure>
+              {scheduled}
+            </p>
+            <p className="truncate text-xs text-stone-600 max-sm:hidden">of {people.length} on Customer Support</p>
+          </div>
+        </div>
+        <div
+          className={"card flex items-center gap-3 px-4 py-3 max-sm:px-2.5 max-sm:py-2 " + (open.stretches > 0 ? "bg-rose-50" : "bg-emerald-50")}
+          data-tile="open"
+        >
+          <span
+            className={
+              "flex size-10 shrink-0 items-center justify-center rounded-lg max-sm:hidden " +
+              (open.stretches > 0 ? "bg-rose-100 text-rose-600" : "bg-emerald-100 text-emerald-700")
+            }
+          >
+            <CalendarX2 className="size-5" />
+          </span>
+          <div className="min-w-0">
+            <p className="text-xs font-semibold text-stone-700 max-sm:text-[11px]">Open Shifts</p>
+            <p className="text-2xl leading-tight font-extrabold text-brand tabular-nums" data-tile-figure>
+              {open.stretches}
+            </p>
+            <p className="truncate text-xs text-stone-600 max-sm:hidden">
+              {open.stretches > 0 ? `${hoursSaid(open.minutes)} a week with nobody on` : "Someone is on at every hour"}
+            </p>
+          </div>
+        </div>
+        <div className="card flex items-center gap-3 bg-amber-50 px-4 py-3 max-sm:px-2.5 max-sm:py-2" data-tile="leave">
+          <span className="flex size-10 shrink-0 items-center justify-center rounded-lg max-sm:hidden bg-amber-100 text-amber-600">
+            <Plane className="size-5" />
+          </span>
+          <div className="min-w-0">
+            <p className="text-xs font-semibold text-stone-700 max-sm:text-[11px]">Staff On Leave</p>
+            <p className="text-2xl leading-tight font-extrabold text-brand tabular-nums" data-tile-figure>
+              {leaveNames.length}
+            </p>
+            <p className="truncate text-xs text-stone-600 max-sm:hidden" title={leaveNames.join(", ")}>
+              {leaveNames.length > 0 ? leaveNames.join(", ") : "Everyone is in"}
+            </p>
+          </div>
+        </div>
       </div>
 
-      {draft && <ShiftForm people={people} draft={draft} colorOf={colorOf} onClose={() => setDraft(null)} />}
+      {/* The week shown, whose shifts, and "Add Shift". */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            aria-label="The week before"
+            data-week-prev
+            onClick={() => setWeeksOn((week) => week - 1)}
+            className="btn-secondary px-2"
+          >
+            <ChevronLeft className="size-4" />
+          </button>
+          <button
+            type="button"
+            data-week-label
+            data-this-week={weeksOn === 0}
+            onClick={() => setWeeksOn(0)}
+            title={weeksOn === 0 ? "This week" : "Back to this week"}
+            className="btn-secondary gap-2 font-bold"
+          >
+            Week: {weekSaid} <CalendarDays className="size-4 text-stone-500" />
+          </button>
+          <button
+            type="button"
+            aria-label="The week after"
+            data-week-next
+            onClick={() => setWeeksOn((week) => week + 1)}
+            className="btn-secondary px-2"
+          >
+            <ChevronRight className="size-4" />
+          </button>
+        </div>
+        <span className="flex-1" />
+        <label className="flex items-center gap-2 text-sm max-sm:w-full">
+          <span className="font-semibold text-stone-700">Staff</span>
+          <select
+            aria-label="Whose shifts"
+            data-staff-filter
+            value={only}
+            onChange={(event) => setOnly(event.target.value)}
+            className="input w-auto min-w-52 max-sm:flex-1"
+          >
+            <option value="">Customer Support (everyone)</option>
+            {people.map((one) => (
+              <option key={one.id} value={one.id}>
+                {one.name}
+                {one.onLeave ? " (on leave)" : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+        {canEdit && (
+          <button type="button" onClick={() => add()} data-add-shift className="btn px-4 max-sm:w-full">
+            <Plus className="size-4" /> Add Shift
+          </button>
+        )}
+      </div>
+
+      {/* The week. */}
+      <div className="card overflow-x-auto" data-timetable-week>
+        <div className="grid min-w-[880px] grid-cols-[4.75rem_repeat(7,minmax(0,1fr))]">
+          <div className="sticky left-0 z-30 border-b border-stone-200 bg-stone-50" />
+          {WEEK_ORDER.map((day, column) => {
+            const today = weeksOn === 0 && now?.weekday === day;
+            return (
+              <div
+                key={day}
+                data-day={DAYS[day]}
+                data-today={today || undefined}
+                className={
+                  "border-b border-l border-stone-200 px-2 py-2 text-center " + (today ? "bg-brand-50" : "bg-stone-50")
+                }
+              >
+                <p className={"text-sm font-extrabold " + (today ? "text-brand" : "")}>{DAYS_SHORT[day]}</p>
+                <p className="h-4 text-xs text-stone-600" data-day-date>
+                  {sunday ? dateSaid(dateAfter(sunday, column), true) : ""}
+                </p>
+              </div>
+            );
+          })}
+
+          <div className="sticky left-0 z-30 bg-white" style={{ height: px(DAY) }} data-hours aria-hidden>
+            {Array.from({ length: 24 }, (_, hour) => (
+              <span
+                key={hour}
+                className="absolute right-2 text-[11px] font-semibold text-stone-700 tabular-nums"
+                style={{ top: px(hour * 60) + 2 }}
+              >
+                {time12(hour * 60)}
+              </span>
+            ))}
+          </div>
+          {WEEK_ORDER.map((day) => {
+            const today = weeksOn === 0 && now?.weekday === day;
+            return (
+              <div
+                key={day}
+                data-day-column={DAYS[day]}
+                className={"relative border-l border-stone-200 " + (today ? "bg-brand-50/40" : "")}
+                style={{
+                  height: px(DAY),
+                  backgroundImage: `repeating-linear-gradient(to bottom, transparent 0, transparent ${HOUR - 1}px, #ecebea ${HOUR - 1}px, #ecebea ${HOUR}px)`,
+                }}
+              >
+                {canEdit &&
+                  open.byDay[day].map((gap) => {
+                    // (To the quarter hour, as shifts are.)
+                    const from = Math.ceil(gap.from / STEP) * STEP;
+                    const to = Math.floor(gap.to / STEP) * STEP;
+                    if (to - from < 2 * STEP) return null;
+                    return (
+                      <button
+                        key={from}
+                        type="button"
+                        data-gap
+                        aria-label={`Nobody is on, ${DAYS[day]} ${time12(from)} – ${time12(to % DAY)}. Add a shift.`}
+                        onClick={() => add(day, from, to)}
+                        className="group absolute inset-x-0 flex cursor-pointer items-center justify-center text-xs font-semibold text-transparent hover:bg-brand-50 hover:text-brand focus-visible:bg-brand-50 focus-visible:text-brand"
+                        style={{ top: px(from), height: px(to - from) }}
+                      >
+                        <Plus className="mr-1 size-3.5" /> Add shift
+                      </button>
+                    );
+                  })}
+                {blocksOn(day, shown).map(block)}
+                {today && now && (
+                  <span
+                    data-now-line
+                    aria-hidden
+                    className="pointer-events-none absolute inset-x-0 z-20 border-t-2 border-rose-500"
+                    style={{ top: px(now.minute) }}
+                  >
+                    <span className="absolute -top-[5px] -left-1 size-2 rounded-full bg-rose-500" />
+                  </span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* What the colors mean. */}
+      <div className="card flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-2.5 text-xs" data-legend>
+        <b className="text-sm">Coverage Legend</b>
+        {KIND_ORDER.map((kind) => (
+          <span key={kind} className="flex items-center gap-1.5 text-stone-700">
+            <span className={"h-3.5 w-8 rounded " + KIND_LOOK[kind].swatch} />
+            {KINDS[kind].label} ({hoursOf(KINDS[kind])})
+          </span>
+        ))}
+        <span className="flex items-center gap-1.5 text-stone-700">
+          <span className="h-3.5 w-8 rounded border border-stone-300 bg-white" />
+          Uncovered (No Support)
+        </span>
+        <span className="flex-1" />
+        <span
+          data-goal
+          className={
+            "flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-bold " +
+            (open.stretches > 0 ? "bg-brand-50 text-brand" : "bg-emerald-50 text-emerald-800")
+          }
+        >
+          <MessageCircleMore className="size-4" />
+          {open.stretches > 0 ? "Goal: cover customer chats 24/7" : "Customer chats are covered 24/7"}
+        </span>
+      </div>
+      <p className="text-xs text-stone-500">
+        Shifts repeat every week. All times are UAE time.
+        {canEdit ? ` ${few(shifts.length, "shift")} in the week. Click a shift to change it, or an empty stretch to add one.` : ""}
+      </p>
+
+      {draft && <ShiftForm key={draft.id ?? "new"} people={people} draft={draft} onClose={() => setDraft(null)} />}
     </div>
   );
 }
