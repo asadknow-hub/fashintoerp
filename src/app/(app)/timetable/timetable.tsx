@@ -613,25 +613,17 @@ function TimeOffBox({
 type Drag = {
   shift: Shift;
   mode: "move" | "resize";
-  // The day whose column the block is in, and where the block starts there.
+  // The day whose column the block is in.
   weekday: number;
-  from: number;
   // (Move) how far under the top of the block it was taken.
   grab: number;
   x: number;
   y: number;
   active: boolean;
 };
-// Where a dragged shift would land: drawn while dragging.
-type Ghost = {
-  shiftId: string;
-  mode: Drag["mode"];
-  weekday: number;
-  from: number;
-  to: number;
-  startMin: number;
-  endMin: number;
-};
+// Where a dragged shift would land (drawn while dragging): the day it
+// starts on, when, and how long it is. It may run into the next day.
+type Ghost = { shiftId: string; mode: Drag["mode"]; weekday: number; startMin: number; length: number };
 
 export function Timetable({
   people,
@@ -680,6 +672,13 @@ export function Timetable({
     document.addEventListener("keydown", escape);
     return () => document.removeEventListener("keydown", escape);
   }, []);
+
+  useEffect(() => {
+    // What is said about a shift that went back goes away by itself.
+    if (!error) return;
+    const timer = setTimeout(() => setError(null), 12_000);
+    return () => clearTimeout(timer);
+  }, [error]);
 
   if (people.length === 0) {
     return (
@@ -759,22 +758,24 @@ export function Timetable({
      With a mouse or a pen; a finger scrolls the page. */
   const snap = (minutes: number) => Math.round(minutes / STEP) * STEP;
   const landing = (held: Drag, x: number, y: number): Ghost | null => {
+    const boxOf = (weekday: number) => columns.current.get(weekday)?.getBoundingClientRect();
+    const minutesIn = (box: DOMRect) => snap(((y - box.top) / HOUR) * 60);
     if (held.mode === "resize") {
-      const box = columns.current.get(held.weekday)?.getBoundingClientRect();
+      // The end is pulled in the column of the day the shift starts on (under
+      // its last hour is the next day), or in the column of the next day.
+      const first = held.shift.weekday;
+      const next = (first + 1) % 7;
+      const nextBox = boxOf(next);
+      const firstBox = boxOf(first);
+      const inside = (box: DOMRect | undefined) => box !== undefined && x >= box.left && x <= box.right;
+      const day = inside(nextBox) ? next : inside(firstBox) ? first : held.weekday;
+      const box = day === first ? firstBox : nextBox;
       if (!box) return null;
-      const carried = held.shift.weekday !== held.weekday;
-      // (At most a day long, and never back to where it starts.)
-      const last = carried ? held.shift.startMin - STEP : DAY;
-      const to = Math.max(held.from + STEP, Math.min(last, snap(((y - box.top) / HOUR) * 60)));
-      return {
-        shiftId: held.shift.id,
-        mode: "resize",
-        weekday: held.weekday,
-        from: held.from,
-        to,
-        startMin: held.shift.startMin,
-        endMin: to % DAY,
-      };
+      const end = day === first ? minutesIn(box) : DAY + Math.max(0, Math.min(DAY, minutesIn(box)));
+      // (At least a quarter of an hour, and less than a whole day.)
+      const start = held.shift.startMin;
+      const length = Math.max(STEP, Math.min(DAY - STEP, end - start));
+      return { shiftId: held.shift.id, mode: "resize", weekday: first, startMin: start, length };
     }
     // The column under the pointer, or the nearest one.
     let best: { weekday: number; box: DOMRect; apart: number } | null = null;
@@ -784,22 +785,15 @@ export function Timetable({
       if (!best || apart < best.apart) best = { weekday, box, apart };
     }
     if (!best) return null;
-    const length = lengthOf(held.shift);
-    const startMin = Math.max(0, Math.min(DAY - STEP, snap(((y - best.box.top) / HOUR) * 60 - held.grab)));
-    return {
-      shiftId: held.shift.id,
-      mode: "move",
-      weekday: best.weekday,
-      from: startMin,
-      to: Math.min(DAY, startMin + length),
-      startMin,
-      endMin: (startMin + length) % DAY,
-    };
+    // (A shift put low in the day runs on into the next one.)
+    const startMin = Math.max(0, Math.min(DAY - STEP, minutesIn(best.box) - snap(held.grab)));
+    return { shiftId: held.shift.id, mode: "move", weekday: best.weekday, startMin, length: lengthOf(held.shift) };
   };
   const drop = (held: Drag, place: Ghost) => {
     const shift = held.shift;
-    const weekday = held.mode === "move" ? place.weekday : shift.weekday;
-    if (weekday === shift.weekday && place.startMin === shift.startMin && place.endMin === shift.endMin) return;
+    const weekday = place.weekday;
+    const endMin = (place.startMin + place.length) % DAY;
+    if (weekday === shift.weekday && place.startMin === shift.startMin && endMin === shift.endMin) return;
     // The break keeps its place inside a shift that is moved.
     const by = held.mode === "move" ? place.startMin - shift.startMin : 0;
     const along = (minute: number | null) => (minute === null ? null : (minute + by + DAY) % DAY);
@@ -807,7 +801,7 @@ export function Timetable({
       ...shift,
       weekday,
       startMin: place.startMin,
-      endMin: place.endMin,
+      endMin,
       breakStartMin: along(shift.breakStartMin),
       breakEndMin: along(shift.breakEndMin),
     };
@@ -837,7 +831,6 @@ export function Timetable({
         shift: one.shift,
         mode: resize ? "resize" : "move",
         weekday,
-        from: one.from,
         grab: ((event.clientY - box.top) / HOUR) * 60,
         x: event.clientX,
         y: event.clientY,
@@ -876,8 +869,6 @@ export function Timetable({
     const color = colorOf(one.shift.userId);
     const height = px(one.to - one.from) - 2;
     const pause = breakOf(one.shift);
-    // The end of the shift is in this block: its lower edge can be pulled.
-    const endsHere = one.carried || !overnight(one.shift);
     const said =
       `${who?.name ?? "—"}: ${DAYS[one.shift.weekday]} ${hoursOf(one.shift)} (${KINDS[kind].label})` +
       (pause && one.shift.breakStartMin !== null && one.shift.breakEndMin !== null
@@ -921,7 +912,7 @@ export function Timetable({
             {off.note}
           </span>
         )}
-        {canEdit && endsHere && (
+        {canEdit && (
           <span
             data-shift-resize
             aria-hidden
@@ -974,7 +965,37 @@ export function Timetable({
 
   const hoursAWeek = (userId: string) =>
     shifts.filter((shift) => shift.userId === userId).reduce((sum, shift) => sum + lengthOf(shift) - (breakOf(shift)?.length ?? 0), 0);
-  const moving = ghost ? shifts.find((one) => one.id === ghost.shiftId) : undefined;
+  // The shift being dragged, as it would land: in the column of its day, and
+  // in the next one when it runs over midnight.
+  const ghostIn = (weekday: number) => {
+    const moving = ghost ? shifts.find((one) => one.id === ghost.shiftId) : undefined;
+    if (!ghost || !moving) return null;
+    const end = ghost.startMin + ghost.length;
+    const next = weekday !== ghost.weekday;
+    if (next && !((ghost.weekday + 1) % 7 === weekday && end > DAY)) return null;
+    const from = next ? 0 : ghost.startMin;
+    const to = next ? end - DAY : Math.min(DAY, end);
+    const color = colorOf(moving.userId);
+    return (
+      <div
+        data-shift-ghost={next ? "next" : "first"}
+        className="pointer-events-none absolute inset-x-0.5 z-30 overflow-hidden rounded-md border-2 border-dashed px-2 py-0.5 text-xs font-bold shadow-lg"
+        style={{
+          top: px(from) + 1,
+          height: Math.max(4, px(to - from) - 2),
+          borderColor: color.bar,
+          backgroundColor: color.box + "e6",
+        }}
+      >
+        <span className="block truncate">{person(moving.userId)?.name}</span>
+        <span className="block truncate text-[11px] font-semibold">
+          {next
+            ? `until ${time12(end % DAY)}`
+            : `${DAYS_SHORT[ghost.weekday]} ${hoursOf({ startMin: ghost.startMin, endMin: end % DAY })}`}
+        </span>
+      </div>
+    );
+  };
   return (
     <div className="space-y-3">
       {/* The week in two figures. */}
@@ -1075,13 +1096,14 @@ export function Timetable({
           </>
         )}
       </div>
+      {/* Why a dragged shift went back: said where the eyes are, low on the screen. */}
       {error && (
         <p
           role="alert"
-          className="flex items-center gap-2 rounded-lg bg-rose-50 px-3 py-2 text-sm font-semibold text-rose-700"
+          className="fixed inset-x-0 bottom-6 z-40 mx-auto flex w-fit max-w-[min(92vw,40rem)] items-center gap-3 rounded-xl bg-rose-700 px-4 py-3 text-sm font-semibold text-white shadow-2xl max-sm:bottom-24"
           data-timetable-error
         >
-          <span className="flex-1">{error}</span>
+          <span className="flex-1">{error} The shift is back where it was.</span>
           <button type="button" onClick={() => setError(null)} aria-label="Close" className="cursor-pointer">
             <X className="size-4" />
           </button>
@@ -1166,23 +1188,7 @@ export function Timetable({
                     );
                   })}
                 {day.blocks.map((one) => block(one, day.weekday, day.date))}
-                {ghost && ghost.weekday === day.weekday && moving && (
-                  <div
-                    data-shift-ghost
-                    className="pointer-events-none absolute inset-x-0.5 z-30 overflow-hidden rounded-md border-2 border-dashed px-2 py-0.5 text-xs font-bold shadow-lg"
-                    style={{
-                      top: px(ghost.from) + 1,
-                      height: px(ghost.to - ghost.from) - 2,
-                      borderColor: colorOf(moving.userId).bar,
-                      backgroundColor: colorOf(moving.userId).box + "e6",
-                    }}
-                  >
-                    <span className="block truncate">{person(moving.userId)?.name}</span>
-                    <span className="block truncate text-[11px] font-semibold">
-                      {DAYS_SHORT[ghost.mode === "move" ? ghost.weekday : moving.weekday]} {hoursOf(ghost)}
-                    </span>
-                  </div>
-                )}
+                {ghostIn(day.weekday)}
                 {today && now && (
                   <span
                     data-now-line
@@ -1249,7 +1255,7 @@ export function Timetable({
       <p className="text-xs text-stone-500">
         Shifts repeat every week; time off is for its own days. All times are UAE time.
         {canEdit
-          ? ` ${few(shifts.length, "shift")} in the week. Drag a shift to move it, pull its lower edge to make it longer or shorter, click it to change it, or click an empty stretch to add one.`
+          ? ` ${few(shifts.length, "shift")} in the week. Drag a shift to move it, pull its lower edge to make it longer or shorter (below the last hour, or into the next day, it runs over midnight), click it to change it, or click an empty stretch to add one.`
           : ""}
       </p>
 

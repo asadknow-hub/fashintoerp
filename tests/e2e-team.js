@@ -326,9 +326,55 @@ const flat = async (locator) => ((await locator.evaluate((el) => (el instanceof 
   await boss.mouse.up();
   const pulled = await until("120-600");
   check("drag: a shift is dragged to another time or day and keeps its length; where the person is on already it is refused and goes back; its lower edge is pulled to end it earlier",
-    ghost === "Sana Support Tue 2:00 AM – 2:00 PM|true" && draggedDown === "120-840|0" && sentBack === "Sana Support already has a shift then: Wednesday 12:00 AM – 12:00 PM. Change that one, or choose other hours.|120-840|1" && pulled === "120-600" && sql("select summary from audit_log where action = 'timetable.changed' order by at desc limit 1") === "Changed a shift on the timetable: Sana Support, Tuesday, 2:00 AM – 10:00 AM",
+    ghost === "Sana Support Tue 2:00 AM – 2:00 PM|true" && draggedDown === "120-840|0" && sentBack === "Sana Support already has a shift then: Wednesday 12:00 AM – 12:00 PM. Change that one, or choose other hours. The shift is back where it was.|120-840|1" && pulled === "120-600" && sql("select summary from audit_log where action = 'timetable.changed' order by at desc limit 1") === "Changed a shift on the timetable: Sana Support, Tuesday, 2:00 AM – 10:00 AM",
     ghost + " | " + draggedDown + " | " + sentBack + " | " + pulled);
   sql(`update support_shifts set start_min = 0, end_min = 720 where user_id = '${sana}' and weekday = 1`);
+  // Over midnight: the lower edge of a shift that ends at midnight is pulled below the last hour, or into the next day's column; and a shift dragged low in the day runs on into the next.
+  await boss.setViewportSize({ width: 1280, height: 1500 });
+  await boss.goto(BASE + "/timetable");
+  await week.locator("[data-now-line]").waitFor();
+  const grips = `${await week.locator("[data-shift-resize]").count()}/${await week.locator("[data-shift-block]").count()}`;
+  const omarOn = (name, carried = false) => column(name).locator(`[data-shift-block="Omar Support"]${carried ? "[data-carried]" : ":not([data-carried])"}`);
+  const omarHas = async (weekday, wanted) => {
+    const now = () => sql(`select start_min || '-' || end_min from support_shifts where user_id = '${omar}' and weekday = ${weekday}`);
+    for (let i = 0; i < 40 && now() !== wanted; i++) await boss.waitForTimeout(150);
+    await boss.waitForTimeout(400);
+    return now();
+  };
+  // Takes the lower edge of a block and pulls it to a point of the screen.
+  const pull = async (block, x, y) => {
+    const box = await block.boundingBox();
+    await boss.mouse.move(box.x + box.width / 2, box.y + box.height - 2);
+    await boss.mouse.down();
+    await boss.mouse.move(box.x + box.width / 2, box.y + box.height - 14, { steps: 3 });
+    await boss.mouse.move(x, y, { steps: 6 });
+  };
+  const thu = await column("Thursday").boundingBox();
+  await pull(omarOn("Thursday"), thu.x + thu.width / 2, thu.y + 24 * 26 + 52);
+  const underGhost = `${await flat(week.locator('[data-shift-ghost="first"]'))} / ${await flat(column("Friday").locator('[data-shift-ghost="next"]'))}`;
+  await boss.mouse.up();
+  const pulledUnder = await omarHas(3, "720-120");
+  await pull(omarOn("Wednesday"), thu.x + thu.width / 2, thu.y + 26);
+  await boss.mouse.up();
+  const intoNext = await omarHas(2, "720-60");
+  // The part that ran over is pulled back into its own day.
+  await pull(omarOn("Friday", true), thu.x + thu.width / 2, thu.y + 23 * 26);
+  await boss.mouse.up();
+  const pulledBack = await omarHas(3, "720-1380");
+  // A shift dragged three hours down runs on into Sunday.
+  const sat = await omarOn("Saturday").boundingBox();
+  await boss.mouse.move(sat.x + sat.width / 2, sat.y + 20);
+  await boss.mouse.down();
+  await boss.mouse.move(sat.x + sat.width / 2, sat.y + 40, { steps: 3 });
+  await boss.mouse.move(sat.x + sat.width / 2, sat.y + 20 + 78, { steps: 6 });
+  const overGhost = `${await flat(column("Saturday").locator('[data-shift-ghost="first"]'))} / ${await flat(column("Sunday").locator('[data-shift-ghost="next"]'))}`;
+  await boss.mouse.up();
+  const movedOver = `${await omarHas(5, "900-180")}|${await flat(omarOn("Sunday", true))}|${await shown.locator("[data-timetable-error]").count()}`;
+  check("drag: every shift has a lower edge to pull; pulled below the last hour or into the next day it runs over midnight, and can be pulled back; a shift dragged low in the day runs on into the next",
+    grips === "14/14" && underGhost === "Omar Support Thu 12:00 PM – 2:00 AM / Omar Support until 2:00 AM" && pulledUnder === "720-120" && intoNext === "720-60" && pulledBack === "720-1380" && overGhost === "Omar Support Sat 3:00 PM – 3:00 AM / Omar Support until 3:00 AM" && movedOver === "900-180|Omar Support until 3:00 AM (Evening Support)|0",
+    [grips, underGhost, pulledUnder, intoNext, pulledBack, overGhost, movedOver].join(" | "));
+  sql(`update support_shifts set start_min = 720, end_min = 0 where user_id = '${omar}'`);
+  await boss.setViewportSize({ width: 1280, height: 900 });
 
   // Two people on at once stand side by side; the list narrows to one person.
   sql(`update support_shifts set start_min = 600 where user_id = '${omar}' and weekday = 0`);
