@@ -93,14 +93,19 @@ function MoneyTable({ lines, currency }: { lines: MoneyLine[]; currency: string 
               </td>
               <td className="px-3 py-1.5">{line.from}</td>
               <td className="px-3 py-1.5 whitespace-nowrap">{dayLabel(line.day)}</td>
-              <td className="px-3 py-1.5 text-right font-bold tabular-nums">{formatMoney(line.amount, currency)}</td>
+              <td
+                className={"px-3 py-1.5 text-right font-bold tabular-nums " + (line.amount < 0 ? "text-rose-700" : "")}
+              >
+                {line.amount < 0 ? "− " : ""}
+                {formatMoney(Math.abs(line.amount), currency)}
+              </td>
             </tr>
           ))}
         </tbody>
         <tfoot>
           <tr className="bg-brand-100 font-bold">
             <td className="px-3 py-1.5" colSpan={3}>
-              {few(lines.length, "payment")}
+              {few(lines.filter((line) => line.amount >= 0).length, "payment")}
             </td>
             <td className="px-3 py-1.5 text-right tabular-nums" data-report-total="money">
               {formatMoney(total, currency)}
@@ -619,8 +624,10 @@ export function Payouts({ bank, made, currency }: { bank: Bank; made: MadePayout
                       <div className="min-w-0 flex-1">
                         <dt className="text-xs font-semibold text-stone-700">
                           Money Received{" "}
-                          <span className="font-normal text-stone-500">
+                          <span className="font-normal text-stone-500" data-side-payments>
                             · {few(one.sums.payments, rider ? "handover" : "statement")}
+                            {one.sums.pay > 0 &&
+                              `, after ${money(one.sums.pay)} riders' pay (cash ${money(cents(one.sums.received + one.sums.pay))})`}
                           </span>
                         </dt>
                         <dd className="text-xl leading-tight font-extrabold tabular-nums">{money(one.sums.received)}</dd>

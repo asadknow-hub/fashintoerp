@@ -20,8 +20,12 @@ export const SIDE_NAME: Record<Side, string> = {
 
 export type SideSums = {
   // Money that came in, and in how many payments (statements or handovers).
+  // For the riders it is the cash they handed over less their pay, which is
+  // paid out of that cash when it is received (`pay`: the part of it that
+  // was not taken off already at a settled handover).
   received: number;
   payments: number;
+  pay: number;
   // Sent back to customers.
   refunds: number;
   refundOrders: number;
