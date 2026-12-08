@@ -1,39 +1,53 @@
 "use client";
 
-import { Barcode, Check, ExternalLink, LoaderCircle, Pencil } from "lucide-react";
+import { Barcode, Bike, Check, ExternalLink, Inbox, LoaderCircle, Pencil, Search } from "lucide-react";
 import { useState, useTransition } from "react";
 import { Modal } from "@/components/modal";
 import { createOwnAwb, type OwnAwbState, ownAwbState, saveShipper } from "./own-awb-actions";
 
 type Row = OwnAwbState["orders"][number];
 
-// One order of the list, with its tick.
+// The number in an order's name ("FO046" is 46): the lists have the highest
+// first, as the Order Board does.
+const numberOf = (order: Row) => Number(/\d+/.exec(order.name)?.[0] ?? 0);
+const highestFirst = (a: Row, b: Row) => numberOf(b) - numberOf(a);
+
+// One order of a list, with its tick: two short lines, so many fit.
 function Line({ order, ticked, onTick }: { order: Row; ticked: boolean; onTick: (on: boolean) => void }) {
   return (
     <li data-own-awb-order={order.name}>
-      <label className="flex cursor-pointer items-start gap-3 px-3 py-2 hover:bg-brand-50/50">
+      <label
+        className={
+          "flex cursor-pointer items-center gap-3 px-3 py-2 " + (ticked ? "bg-brand-50" : "hover:bg-stone-50")
+        }
+      >
         <input
           type="checkbox"
           aria-label={`Order ${order.name}`}
           checked={ticked}
           onChange={(event) => onTick(event.target.checked)}
-          className="mt-0.5 size-4 shrink-0 cursor-pointer accent-[#5b4fd9]"
+          className="size-[18px] shrink-0 cursor-pointer accent-[#5b4fd9]"
         />
         <span className="min-w-0 flex-1">
-          <span className="flex flex-wrap items-baseline gap-x-2">
-            <b className="text-brand tabular-nums">{order.name}</b>
-            <span className="font-semibold">{order.customer}</span>
-            <span className="text-xs text-stone-600">{order.place || "no area"}</span>
-            <b className="ml-auto whitespace-nowrap tabular-nums">{order.cod}</b>
+          <span className="flex items-baseline gap-2">
+            <b className="shrink-0 text-brand tabular-nums">{order.name}</b>
+            <span className="min-w-0 flex-1 truncate font-semibold">{order.customer}</span>
+            <b className="shrink-0 whitespace-nowrap tabular-nums">{order.cod}</b>
           </span>
-          <span className="block truncate text-xs text-stone-600">{order.items || "—"}</span>
-          <span className="mt-0.5 flex flex-wrap items-center gap-x-3 text-xs">
-            <span className="font-mono text-[11px] text-stone-500">{order.awb}</span>
-            {order.made && (
-              <span data-own-awb-made className="flex items-center gap-1 font-semibold text-emerald-700">
-                <Check className="size-3.5 shrink-0" /> Label made {order.made}
-                {order.madeBy ? ` by ${order.madeBy}` : ""}
+          <span className="flex items-baseline gap-2 text-xs text-stone-600">
+            <span className="min-w-0 flex-1 truncate">
+              {[order.place || "no area", order.items].filter(Boolean).join(" · ")}
+            </span>
+            {order.made ? (
+              <span
+                data-own-awb-made
+                title={`Label ${order.awb} was printed ${order.made}${order.madeBy ? ` by ${order.madeBy}` : ""}`}
+                className="flex shrink-0 items-center gap-1 font-semibold text-emerald-700"
+              >
+                <Check className="size-3.5 shrink-0" /> Printed {order.made}
               </span>
+            ) : (
+              <span className="shrink-0 font-mono text-[11px] text-stone-400">{order.awb}</span>
             )}
           </span>
         </span>
@@ -56,6 +70,11 @@ export function CreateAwb() {
   const [editing, setEditing] = useState(false);
   const [phone, setPhone] = useState("");
   const [address, setAddress] = useState("");
+  // What is typed to find an order, and whether the printed ones are hidden.
+  const [find, setFind] = useState("");
+  const [fresh, setFresh] = useState(false);
+  // On a phone one list is shown at a time.
+  const [tab, setTab] = useState<string | null>(null);
   const [working, work] = useTransition();
 
   // `fresh` starts the ticks over: every order with a rider that has no
@@ -80,14 +99,39 @@ export function CreateAwb() {
     setState(null);
     setError(null);
     setMade(null);
+    setFind("");
+    setFresh(false);
+    setTab(null);
     load(true);
   };
 
-  const list = state?.orders ?? [];
+  // The two lists, as on the Order Board: New, and the orders with our
+  // riders (each rider's parcels together). The highest FO number is first.
+  const all = state?.orders ?? [];
+  const list = [
+    ...all
+      .filter((order) => order.rider)
+      .sort((a, b) => (a.rider ?? "").localeCompare(b.rider ?? "") || highestFirst(a, b)),
+    ...all.filter((order) => !order.rider).sort(highestFirst),
+  ];
+  const words = find.trim().toLowerCase();
+  const shown = (order: Row) =>
+    (!fresh || !order.made) &&
+    (!words ||
+      [order.name, order.customer, order.place, order.rider ?? "", order.awb].join(" ").toLowerCase().includes(words));
   const groups = [
-    { key: "riders", title: "With our riders", orders: list.filter((order) => order.rider) },
-    { key: "new", title: "New orders", orders: list.filter((order) => !order.rider) },
+    { key: "new", title: "New", icon: Inbox, head: "bg-amber-50 text-amber-900", orders: list.filter((order) => !order.rider) },
+    {
+      key: "riders",
+      title: "With our riders",
+      icon: Bike,
+      head: "bg-violet-50 text-violet-800",
+      orders: list.filter((order) => order.rider),
+    },
   ].filter((group) => group.orders.length > 0);
+  const printed = list.filter((order) => order.made).length;
+  // The list a phone shows: the one with ticks in it first.
+  const showing = tab ?? (groups.some((group) => group.key === "riders") ? "riders" : "new");
   const ticked = list.filter((order) => on.has(order.id));
   const tick = (ids: string[], add: boolean) =>
     setOn((now) => {
@@ -131,11 +175,11 @@ export function CreateAwb() {
       {open && (
         <Modal
           title="Create AWB"
-          subtitle="Our own airway bills: the label on each parcel our riders deliver"
+          subtitle="Our own airway bills: tick the orders, and their labels open ready to print"
           onClose={() => setOpen(false)}
-          wide
+          wide={state && groups.length < 2 ? true : "xl"}
         >
-          <div className="max-h-[68dvh] space-y-3 overflow-y-auto p-4 text-sm" data-own-awb>
+          <div className="space-y-3 p-4 text-sm" data-own-awb>
             {!state && !error && (
               <p className="flex items-center gap-2 py-6 text-stone-600">
                 <LoaderCircle className="size-4 animate-spin" /> Loading the orders…
@@ -249,58 +293,153 @@ export function CreateAwb() {
                 There are no orders to make a label for: none is New and none is with a rider.
               </p>
             )}
-            {state &&
-              groups.map((group) => {
-                const ids = group.orders.map((order) => order.id);
-                const count = ids.filter((id) => on.has(id)).length;
-                return (
+            {state && list.length > 0 && (
+              <>
+                <div className="flex flex-wrap items-center gap-2" data-own-awb-tools>
+                  <label className="relative min-w-0 flex-1 basis-56">
+                    <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-stone-400" />
+                    <input
+                      type="search"
+                      aria-label="Find an order"
+                      data-own-awb-find
+                      value={find}
+                      onChange={(event) => setFind(event.target.value)}
+                      placeholder="Find by FO number, name, area or rider"
+                      className="input pl-8"
+                    />
+                  </label>
+                  {printed > 0 && (
+                    <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-stone-700">
+                      <input
+                        type="checkbox"
+                        data-own-awb-fresh
+                        checked={fresh}
+                        onChange={(event) => setFresh(event.target.checked)}
+                        className="size-4 cursor-pointer accent-[#5b4fd9]"
+                      />
+                      Hide the {printed} already printed
+                    </label>
+                  )}
+                </div>
+                {/* On a phone: one list at a time. */}
+                {groups.length > 1 && (
                   <div
-                    key={group.key}
-                    data-own-awb-group={group.key}
-                    className="overflow-hidden rounded-xl border border-stone-200"
+                    data-own-awb-tabs
+                    className="flex overflow-hidden rounded-lg border border-stone-200 text-xs font-semibold md:hidden"
                   >
-                    <div className="flex items-center gap-2 border-b border-stone-200 bg-stone-50 px-3 py-2 text-xs">
-                      <b>
-                        {group.title}: {count} of {ids.length} ticked
-                      </b>
+                    {groups.map((group) => (
                       <button
+                        key={group.key}
                         type="button"
-                        onClick={() => tick(ids, count === 0)}
-                        className="ml-auto cursor-pointer font-semibold text-brand hover:underline"
+                        aria-pressed={showing === group.key}
+                        onClick={() => setTab(group.key)}
+                        className={
+                          "flex-1 cursor-pointer px-3 py-2 " +
+                          (showing === group.key ? "bg-brand text-white" : "bg-white text-stone-700")
+                        }
                       >
-                        {count ? "Untick all" : "Tick all"}
+                        {group.title} ({group.orders.filter((order) => on.has(order.id)).length} of{" "}
+                        {group.orders.length})
                       </button>
-                    </div>
-                    <ul className="divide-y divide-stone-100">
-                      {(group.key === "riders"
-                        ? // Each rider's parcels together, under the rider's name.
-                          [...new Set(group.orders.map((order) => order.rider))]
-                        : [null]
-                      ).map((rider) => (
-                        <li key={rider ?? ""}>
-                          {rider && (
-                            <p className="bg-brand-50/60 px-3 py-1 text-[11px] font-bold tracking-wide text-stone-700 uppercase">
-                              {rider}
-                            </p>
-                          )}
-                          <ul className="divide-y divide-stone-100">
-                            {group.orders
-                              .filter((order) => order.rider === rider)
-                              .map((order) => (
-                                <Line
-                                  key={order.id}
-                                  order={order}
-                                  ticked={on.has(order.id)}
-                                  onTick={(add) => tick([order.id], add)}
-                                />
-                              ))}
-                          </ul>
-                        </li>
-                      ))}
-                    </ul>
+                    ))}
                   </div>
-                );
-              })}
+                )}
+                <div className={"grid items-start gap-3 " + (groups.length > 1 ? "md:grid-cols-2" : "")}>
+                  {groups.map((group) => {
+                    const rows = group.orders.filter(shown);
+                    const ids = rows.map((order) => order.id);
+                    const count = group.orders.filter((order) => on.has(order.id)).length;
+                    const here = ids.filter((id) => on.has(id)).length;
+                    return (
+                      <div
+                        key={group.key}
+                        data-own-awb-group={group.key}
+                        className={
+                          "min-w-0 overflow-hidden rounded-xl border border-stone-200 " +
+                          (groups.length > 1 && showing !== group.key ? "max-md:hidden" : "")
+                        }
+                      >
+                        <div className={"flex items-center gap-2 px-3 py-2 " + group.head}>
+                          <group.icon className="size-[18px] shrink-0" strokeWidth={2} />
+                          <b className="text-sm">{group.title}</b>
+                          <span className="text-xs">
+                            {count} of {group.orders.length} ticked
+                          </span>
+                          <span className="ml-auto flex shrink-0 items-center gap-3 text-xs">
+                            {here < ids.length && (
+                              <button
+                                type="button"
+                                onClick={() => tick(ids, true)}
+                                className="cursor-pointer font-semibold text-brand hover:underline"
+                              >
+                                Tick all
+                              </button>
+                            )}
+                            {here > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => tick(ids, false)}
+                                className="cursor-pointer font-semibold text-brand hover:underline"
+                              >
+                                Untick all
+                              </button>
+                            )}
+                          </span>
+                        </div>
+                        {rows.length === 0 ? (
+                          <p className="px-3 py-8 text-center text-xs text-stone-500" data-own-awb-empty>
+                            {words ? `No order here matches "${find.trim()}".` : "All of these are printed already."}
+                          </p>
+                        ) : (
+                          // Each list scrolls by itself, so the search and the
+                          // button stay where they are.
+                          <ul className="max-h-[calc(100dvh-24rem)] min-h-32 divide-y divide-stone-100 overflow-y-auto max-md:max-h-[40dvh]">
+                            {(group.key === "riders"
+                              ? // Each rider's parcels together, under the rider's name.
+                                [...new Set(rows.map((order) => order.rider))]
+                              : [null]
+                            ).map((rider) => {
+                              const theirs = rows.filter((order) => order.rider === rider);
+                              const theirIds = theirs.map((order) => order.id);
+                              const some = theirIds.some((id) => on.has(id));
+                              return (
+                                <li key={rider ?? ""}>
+                                  {rider && (
+                                    <p className="flex items-center gap-2 bg-stone-50 px-3 py-1 text-[11px] text-stone-700">
+                                      <b className="tracking-wide uppercase">{rider}</b>
+                                      <span className="text-stone-500">
+                                        {theirs.length} {theirs.length === 1 ? "order" : "orders"}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => tick(theirIds, !some)}
+                                        className="ml-auto cursor-pointer font-semibold text-brand hover:underline"
+                                      >
+                                        {some ? "Untick these" : "Tick these"}
+                                      </button>
+                                    </p>
+                                  )}
+                                  <ul className="divide-y divide-stone-100">
+                                    {theirs.map((order) => (
+                                      <Line
+                                        key={order.id}
+                                        order={order}
+                                        ticked={on.has(order.id)}
+                                        onTick={(add) => tick([order.id], add)}
+                                      />
+                                    ))}
+                                  </ul>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
             {error && (
               <p role="alert" className="font-semibold text-rose-700">
                 {error}
@@ -311,12 +450,22 @@ export function CreateAwb() {
             <button type="button" onClick={() => setOpen(false)} className="btn-secondary">
               Close
             </button>
+            {groups.length > 1 && ticked.length > 0 && (
+              <span className="ml-auto text-xs text-stone-600 max-md:hidden" data-own-awb-count>
+                {groups
+                  .map(
+                    (group) =>
+                      `${group.orders.filter((order) => on.has(order.id)).length} ${group.key === "new" ? "new" : "with our riders"}`,
+                  )
+                  .join(" · ")}
+              </span>
+            )}
             <button
               type="button"
               data-own-awb-create
               disabled={working || ticked.length === 0 || editing}
               onClick={create}
-              className="btn ml-auto px-5"
+              className={"btn px-5 " + (groups.length > 1 && ticked.length > 0 ? "max-md:ml-auto" : "ml-auto")}
             >
               <Barcode className="size-4" />{" "}
               {working

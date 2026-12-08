@@ -3,6 +3,7 @@
 import {
   ArrowDown10,
   ArrowUp01,
+  Barcode,
   Bike,
   CircleCheck,
   Gift,
@@ -13,8 +14,9 @@ import {
   SquarePlus,
   Truck,
 } from "lucide-react";
-import { useState } from "react";
+import { useState, useTransition } from "react";
 import { type Company, type OrderCard, type Stage, StepsModal, type Way } from "./order-actions";
+import { printOwnAwbs } from "./own-awb-actions";
 import { StockListButton } from "./stock-list";
 
 // One list of the board: a step, or one of the two halves of the step
@@ -139,6 +141,42 @@ export function OrderBoard({
   // Each list has the highest FO number first, until its sort button is
   // pressed: then the lowest comes first.
   const [lowestFirst, setLowestFirst] = useState<Record<string, boolean>>({});
+  // The New orders ticked to print their airway bills (our own labels).
+  const [ticked, setTicked] = useState<Set<string>>(new Set());
+  const [printError, setPrintError] = useState<string | null>(null);
+  const [printing, print] = useTransition();
+  const tick = (ids: string[], add: boolean) => {
+    setPrintError(null);
+    setTicked((now) => {
+      const next = new Set(now);
+      for (const id of ids) {
+        if (add) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+  };
+  // Their labels open in a new tab, ready to print. The tab is opened at
+  // once, while the click still counts as the person's own.
+  const printTicked = (ids: string[]) => {
+    const tab = window.open("", "_blank");
+    print(async () => {
+      setPrintError(null);
+      try {
+        const result = await printOwnAwbs(ids);
+        if ("error" in result) {
+          tab?.close();
+          return setPrintError(result.error);
+        }
+        if (tab) tab.location.href = result.url;
+        else window.location.href = result.url;
+        setTicked(new Set());
+      } catch {
+        tab?.close();
+        setPrintError("That did not go through. Check the connection and try again.");
+      }
+    });
+  };
   const open = opened ? cards.find((card) => card.id === opened.id) : undefined;
 
   const inLane = (lane: Lane) =>
@@ -203,6 +241,10 @@ export function OrderBoard({
     const mine = inLane(lane).sort(
       (a, b) => (numberOf(a) - numberOf(b) || a.number - b.number) * (up ? 1 : -1),
     );
+    // The New list: each row has a tick, to print the airway bills of the
+    // ticked ones.
+    const picks = lane.key === "new";
+    const picked = picks ? mine.filter((card) => ticked.has(card.id)) : [];
     return (
       <>
         <header title={lane.hint} className={"flex min-h-[3.25rem] items-center gap-2 px-3 py-2 " + lane.head}>
@@ -236,6 +278,48 @@ export function OrderBoard({
             {mine.length}
           </span>
         </header>
+        {/* The New orders ticked for their airway bills: print them from here. */}
+        {picks && picked.length > 0 && (
+          <div data-board-print className="border-b border-brand-100 bg-brand-50 px-3 py-1.5 text-xs">
+            <div className="flex items-center gap-2">
+              <b className="tabular-nums" data-board-print-count>
+                {picked.length} ticked
+              </b>
+              {picked.length < mine.length && (
+                <button
+                  type="button"
+                  data-board-print-all
+                  onClick={() => tick(mine.map((card) => card.id), true)}
+                  className="cursor-pointer font-semibold text-brand hover:underline"
+                >
+                  All
+                </button>
+              )}
+              <button
+                type="button"
+                data-board-print-none
+                onClick={() => tick(mine.map((card) => card.id), false)}
+                className="cursor-pointer font-semibold text-brand hover:underline"
+              >
+                None
+              </button>
+              <button
+                type="button"
+                data-board-print-go
+                disabled={printing}
+                onClick={() => printTicked(picked.map((card) => card.id))}
+                className="btn btn-sm ml-auto"
+              >
+                <Barcode className="size-3.5" /> {printing ? "Working…" : "Print AWB"}
+              </button>
+            </div>
+            {printError && (
+              <p role="alert" className="mt-1 font-semibold text-rose-700">
+                {printError}
+              </p>
+            )}
+          </div>
+        )}
         {mine.length === 0 ? (
           <p className="px-3 py-8 text-center text-xs text-stone-500">Nothing here</p>
         ) : (
@@ -261,8 +345,27 @@ export function OrderBoard({
                   setDragging(null);
                   setOver(null);
                 }}
-                className={"relative flex items-center" + (dragging === card.id ? " opacity-50" : "")}
+                className={
+                  "relative flex items-center" +
+                  (dragging === card.id ? " opacity-50" : "") +
+                  (picks && ticked.has(card.id) ? " bg-brand-50" : "")
+                }
               >
+                {picks && (
+                  <label
+                    title="Tick to print its airway bill"
+                    className="flex shrink-0 cursor-pointer items-center self-stretch py-2 pr-1 pl-3"
+                  >
+                    <input
+                      type="checkbox"
+                      data-card-tick
+                      aria-label={`Tick order ${card.name} to print its airway bill`}
+                      checked={ticked.has(card.id)}
+                      onChange={(event) => tick([card.id], event.target.checked)}
+                      className="size-[18px] cursor-pointer accent-[#5b4fd9]"
+                    />
+                  </label>
+                )}
                 {ribbon && (
                   <span
                     data-ribbon={ribbon.key}
@@ -277,11 +380,17 @@ export function OrderBoard({
                   onClick={() => setOpened({ id: card.id })}
                   aria-label={`Open order ${card.name}`}
                   title={ribbon ? undefined : "See its details and update it"}
-                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 px-3 py-2 text-left hover:bg-black/5"
+                  className={
+                    "flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 py-2 pr-3 text-left hover:bg-black/5 " +
+                    (picks ? "pl-1.5" : "pl-3")
+                  }
                 >
-                  <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand">
-                    <Package className="size-4" />
-                  </span>
+                  {/* (In the New list the tick box takes the icon's place.) */}
+                  {!picks && (
+                    <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand">
+                      <Package className="size-4" />
+                    </span>
+                  )}
                   <span className="min-w-0 flex-1">
                     <span className="flex items-baseline gap-1.5">
                       <b className="text-sm leading-tight tabular-nums">{card.name}</b>

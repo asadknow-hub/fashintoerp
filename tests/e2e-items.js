@@ -2417,7 +2417,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await box.locator("[data-own-awb-said]").waitFor();
     const said = await flat(box.locator("[data-own-awb-said]"));
     await lineOf(x).locator("[data-own-awb-made]").waitFor();
-    check("create awb: the ticked orders' labels open in a new tab, and each order remembers its label was made", asks === "Create AWB for 2 orders" && tab.url() === `${BASE}/awb?ids=${x},${y}` && said.includes("2 labels are ready and opened in a new tab.") && made(x) === `true|${bossName}` && made(y) === `true|${bossName}` && (await flat(lineOf(x))).includes(`Label made`) && !(await lineOf(x).locator("input").isChecked()) && sql("select summary from audit_log where action = 'orders.own_awb' order by at desc limit 1") === `Made our own airway bills for 2 orders: ${[ref(x), ref(y)].sort().join(", ")}`, said + " | " + made(x) + " | " + sql("select summary from audit_log where action = 'orders.own_awb' order by at desc limit 1"));
+    check("create awb: the ticked orders' labels open in a new tab, and each order remembers its label was made", asks === "Create AWB for 2 orders" && tab.url() === `${BASE}/awb?ids=${x},${y}` && said.includes("2 labels are ready and opened in a new tab.") && made(x) === `true|${bossName}` && made(y) === `true|${bossName}` && (await flat(lineOf(x))).includes(`Printed`) && !(await lineOf(x).locator("input").isChecked()) && sql("select summary from audit_log where action = 'orders.own_awb' order by at desc limit 1") === `Made our own airway bills for 2 orders: ${[ref(x), ref(y)].sort().join(", ")}`, said + " | " + made(x) + " | " + sql("select summary from audit_log where action = 'orders.own_awb' order by at desc limit 1"));
 
     // The labels themselves.
     const sheet = (id) => tab.locator(`[data-awb-sheet="${ref(id)}"]`);
@@ -2657,6 +2657,84 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
         await boss.goto(`${BASE}/orders?view=board&q=${awb(y)}`);
         await cardOf(y).waitFor();
       }
+    }
+
+    // The pop-up is two lists side by side, as on the board (New, then the ones with our riders), with a search.
+    {
+      const p = await newOrder(staff, "Awb Pick One", "+971501110031", [["White", "M", 1]], null);
+      const q = await newOrder(staff, "Awb Pick Two", "+971501110032", [["White", "M", 1]], null);
+      const no = (id) => sql(`select number from orders where id = '${id}'`);
+      await staff.goto(BASE + "/orders?view=board");
+      await staff.locator("main:visible [data-create-awb]").click();
+      const pop = staff.locator("[data-own-awb]");
+      await pop.locator("[data-own-awb-shipper]").waitFor();
+      const go = staff.locator("[data-own-awb-create]");
+      const fresh = pop.locator('[data-own-awb-group="new"]');
+      const lists = await pop.locator("[data-own-awb-group]").evaluateAll((all) => all.map((one) => one.getAttribute("data-own-awb-group")).join(","));
+      const top = await fresh.locator("[data-own-awb-order]").first().getAttribute("data-own-awb-order");
+      const before = await flat(go);
+      const asked = Number(/\d+/.exec(before)?.[0] ?? -1);
+      await pop.locator("[data-own-awb-find]").fill("awb pick one");
+      await fresh.locator("[data-own-awb-order]").first().waitFor();
+      const found = await fresh.locator("[data-own-awb-order]").evaluateAll((all) => all.map((one) => one.getAttribute("data-own-awb-order")).join(","));
+      const none = await flat(pop.locator('[data-own-awb-group="riders"] [data-own-awb-empty]'));
+      await fresh.locator("button:has-text('Tick all')").click();
+      const after = await flat(go);
+      await pop.locator("[data-own-awb-find]").fill("");
+      const tickedNow = await fresh.locator("[data-own-awb-order] input:checked").count();
+      check("create awb: the pop-up has the New list first (highest FO first) beside the riders' one, and a search that narrows both; 'Tick all' ticks only what is shown",
+        lists === "new,riders" && top === ref(q) && found === ref(p) && none === 'No order here matches "awb pick one".' && after === `Create AWB for ${asked + 1} ${asked === 0 ? "order" : "orders"}` && tickedNow === 1 && (await fresh.locator(`[data-own-awb-order="${ref(p)}"] input`).isChecked()),
+        [lists, top, found, none, before, after, tickedNow].join(" | "));
+      const all = await pop.locator("[data-own-awb-order]").count();
+      const printedOnes = await pop.locator("[data-own-awb-made]").count();
+      await pop.locator("[data-own-awb-fresh]").check();
+      const left = await pop.locator("[data-own-awb-order]").count();
+      const hidden = await pop.locator(`[data-own-awb-order="${ref(x)}"]`).count();
+      await pop.locator("[data-own-awb-fresh]").uncheck();
+      check("create awb: 'Hide the already printed' leaves only the orders with no label yet", printedOnes > 0 && left === all - printedOnes && hidden === 0 && (await pop.locator("[data-own-awb-order]").count()) === all, `${all} ${printedOnes} ${left} ${hidden}`);
+      await staff.keyboard.press("Escape");
+
+      // On the board itself: the New list has a tick on each row, to print from there.
+      const card = (id) => staff.locator(`main:visible [data-column="new"] [data-card="${no(id)}"]`);
+      const strip = staff.locator("main:visible [data-board-print]");
+      await card(p).waitFor();
+      const elsewhere = await staff.locator('main:visible [data-board] [data-card-tick]').count() - await staff.locator('main:visible [data-column="new"] [data-card-tick]').count();
+      const quiet = await strip.count();
+      await card(p).locator("[data-card-tick]").check();
+      await card(q).locator("[data-card-tick]").check();
+      const two = await flat(strip.locator("[data-board-print-count]"));
+      await strip.locator("[data-board-print-none]").click();
+      const cleared = (await strip.count()) === 0 && !(await card(p).locator("[data-card-tick]").isChecked());
+      // A row still opens its order when the rest of it is clicked.
+      await card(p).locator('button[aria-label^="Open order"]').click();
+      await staff.locator("[data-order-facts]").waitFor();
+      await staff.keyboard.press("Escape");
+      check("board: each row of the New list has a tick (the other lists have none); ticking shows how many are ticked with 'Print AWB', and 'None' unticks them", elsewhere === 0 && quiet === 0 && two === "2 ticked" && cleared, `${elsewhere} ${quiet} ${two} ${cleared}`);
+      await card(p).locator("[data-card-tick]").check();
+      await card(q).locator("[data-card-tick]").check();
+      const [labels] = await Promise.all([staff.context().waitForEvent("page"), strip.locator("[data-board-print-go]").click()]);
+      labels.on("pageerror", (err) => errors.push(String(err)));
+      await labels.waitForURL(/\/awb\?ids=/);
+      await labels.locator("[data-awb-sheet]").first().waitFor();
+      await staff.locator(`main:visible [data-card="${no(p)}"][data-tone="awb"]`).waitFor();
+      check("board: 'Print AWB' opens the labels of the ticked New orders (as the list has them), marks them printed and unticks them",
+        labels.url() === `${BASE}/awb?ids=${q},${p}` && (await labels.locator("[data-awb-sheet]").count()) === 2 && made(p).startsWith("true|") && made(q).startsWith("true|") && (await strip.count()) === 0 && (await card(q).getAttribute("data-tone")) === "awb",
+        labels.url() + " | " + made(p) + " | " + made(q));
+      await labels.close();
+      // One that is gone meanwhile is left out.
+      const r = await newOrder(staff, "Awb Pick Three", "+971501110033", [["White", "M", 1]], null);
+      await staff.goto(BASE + "/orders?view=board");
+      await card(r).waitFor();
+      await card(r).locator("[data-card-tick]").check();
+      await card(p).locator("[data-card-tick]").check();
+      sql(`update orders set status = 'cancelled', cancelled_at = now() where id = '${r}'`);
+      const [rest] = await Promise.all([staff.context().waitForEvent("page"), strip.locator("[data-board-print-go]").click()]);
+      await rest.waitForURL(/\/awb\?ids=/);
+      await rest.locator("[data-awb-sheet]").first().waitFor();
+      check("board: an order cancelled meanwhile gets no label; the rest are printed", rest.url() === `${BASE}/awb?ids=${p}` && made(r) === "false|nobody" && Number(sql(`select count(*) from own_awb_prints where order_id = '${p}'`)) === 2, rest.url() + " | " + made(r));
+      await rest.close();
+      // (Out of the way of the checks that follow.)
+      sql(`update orders set status = 'cancelled', cancelled_at = now() where id in ('${p}', '${q}')`);
     }
 
     // Staff make labels too, but the shipper's details are not theirs to change.

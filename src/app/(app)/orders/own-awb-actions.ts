@@ -96,30 +96,44 @@ export async function createOwnAwb(orderIds: string[]): Promise<{ error: string 
   return { url: `/awb?ids=${kept.join(",")}`, count: kept.length };
 }
 
-// "Print" beside the AWB in an order's pop-up: the label of that one order,
-// for the orders Create AWB lists (with one of our riders and not delivered
-// yet, or still New).
+// The orders one of our labels can be printed for: with one of our riders
+// and not delivered yet, or still New (the ones Create AWB lists).
+const printable = or(
+  and(isNotNull(orders.riderId), inArray(orders.status, ["new", "confirmed", "packed", "shipped"])),
+  eq(orders.status, "new"),
+);
+const NO_PHONE =
+  "The shipper's phone is not set yet. Press Create AWB on the Order Board and save it there first.";
+
+// "Print" beside the AWB in an order's pop-up: the label of that one order.
 export async function printOwnAwb(orderId: string): Promise<{ error: string } | { url: string; count: number }> {
   await requireDesk();
   if (!isUuid(orderId)) return { error: "Order not found." };
   const [from, [order]] = await Promise.all([
     shipper(),
-    db
-      .select({ id: orders.id })
-      .from(orders)
-      .where(
-        and(
-          eq(orders.id, orderId),
-          or(
-            and(isNotNull(orders.riderId), inArray(orders.status, ["new", "confirmed", "packed", "shipped"])),
-            eq(orders.status, "new"),
-          ),
-        ),
-      ),
+    db.select({ id: orders.id }).from(orders).where(and(eq(orders.id, orderId), printable)),
   ]);
   if (!order) return { error: "Our airway bill can no longer be printed for this order." };
-  if (!from.phone) {
-    return { error: "The shipper's phone is not set yet. Press Create AWB on the Order Board and save it there first." };
-  }
+  if (!from.phone) return { error: NO_PHONE };
   return createOwnAwb([orderId]);
+}
+
+// "Print AWB" on the Order Board's New list: the labels of the orders ticked
+// there, in the order they were ticked in the list.
+export async function printOwnAwbs(orderIds: string[]): Promise<{ error: string } | { url: string; count: number }> {
+  await requireDesk();
+  const ids = Array.isArray(orderIds) ? [...new Set(orderIds.map(String).filter(isUuid))] : [];
+  if (ids.length === 0) return { error: "Tick at least one order." };
+  if (ids.length > OWN_AWB_MOST) {
+    return { error: `That is more than ${OWN_AWB_MOST} labels at once. Untick some and print the rest after.` };
+  }
+  const [from, found] = await Promise.all([
+    shipper(),
+    db.select({ id: orders.id }).from(orders).where(and(inArray(orders.id, ids), printable)),
+  ]);
+  if (!from.phone) return { error: NO_PHONE };
+  const still = new Set(found.map((order) => order.id));
+  const kept = ids.filter((id) => still.has(id));
+  if (kept.length === 0) return { error: "These orders have moved on. Look at the list again." };
+  return createOwnAwb(kept);
 }
