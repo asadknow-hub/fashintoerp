@@ -20,9 +20,8 @@ export const SIDE_NAME: Record<Side, string> = {
 
 export type SideSums = {
   // Money that came in, and in how many payments (statements or handovers).
-  // For the riders it is the cash they handed over less their pay, which is
-  // paid out of that cash when it is received (`pay`: the part of it that
-  // was not taken off already at a settled handover).
+  // For the riders it is the cash of their trips less their pay, which is
+  // paid out of that cash when it is received (`pay`: all of that pay).
   received: number;
   payments: number;
   pay: number;
@@ -67,6 +66,28 @@ export type OrderLine = {
   unknownPieces: number;
   // What its pieces cost.
   stock: number;
+  // Delivered by one of our riders: who, and on which trip.
+  rider: string | null;
+  tripId: string | null;
+};
+
+// A rider's trip: the cash they gave back, once.
+export type TripLine = {
+  id: string;
+  // Whose it is (the same for all the trips of one rider), and their name.
+  rider: string;
+  riderName: string;
+  // Who took the cash, and the day.
+  to: string;
+  day: string | null;
+  // The delivered orders it was for, and the cancelled ones the rider was
+  // paid for.
+  orders: number;
+  cancelled: number;
+  // The cash before the rider's pay, that pay, and what came to the company.
+  cash: number;
+  pay: number;
+  amount: number;
 };
 
 export type RefundLine = { orderId: string; order: string; customer: string | null; amount: number };
@@ -74,6 +95,8 @@ export type RefundLine = { orderId: string; order: string; customer: string | nu
 // What is behind one side's figures.
 export type Breakdown = {
   money: MoneyLine[];
+  // The riders' side: their trips, in place of the lines of money.
+  trips: TripLine[];
   orders: OrderLine[];
   // How many orders there are in all (the list holds the newest ones).
   orderCount: number;

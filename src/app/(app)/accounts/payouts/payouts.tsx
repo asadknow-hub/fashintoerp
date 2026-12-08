@@ -16,6 +16,7 @@ import {
   TrendingUp,
   Truck,
   Undo2,
+  X,
 } from "lucide-react";
 import { useEffect, useState, useTransition } from "react";
 import { confirmBox } from "@/components/ask";
@@ -33,6 +34,7 @@ import {
   SIDE_NAME,
   SIDES,
   type Side,
+  type TripLine,
   worked,
 } from "@/lib/payout-math";
 import { createPayout, payoutBreakdown, removePayout, saveMarketing } from "./actions";
@@ -119,7 +121,21 @@ function MoneyTable({ lines, currency }: { lines: MoneyLine[]; currency: string 
 
 // The delivered orders the money was for: what was collected, the delivery
 // charge and the stock cost of each.
-function OrderTable({ lines, currency }: { lines: OrderLine[]; currency: string }) {
+function OrderTable({
+  lines,
+  currency,
+  trips,
+}: {
+  lines: OrderLine[];
+  currency: string;
+  // The riders' side: their trips, to say which one each order was on.
+  trips?: Map<string, TripLine>;
+}) {
+  const through = (line: OrderLine) => {
+    if (!trips) return line.via ?? "—";
+    const trip = line.tripId ? trips.get(line.tripId) : undefined;
+    return trip ? `${trip.riderName} · trip of ${dayLabel(trip.day)}` : `${line.via ?? "Rider"} · no trip yet`;
+  };
   const sum = (pick: (line: OrderLine) => number) => cents(lines.reduce((total, line) => total + pick(line), 0));
   const money = (value: number) => formatMoney(value, currency);
   return (
@@ -129,9 +145,9 @@ function OrderTable({ lines, currency }: { lines: OrderLine[]; currency: string 
           <tr className="bg-stone-50 text-left text-xs text-stone-600">
             <th className="px-3 py-1.5 font-semibold">Order</th>
             <th className="px-3 py-1.5 font-semibold">Customer</th>
-            <th className="px-3 py-1.5 font-semibold">Paid through</th>
+            <th className="px-3 py-1.5 font-semibold">{trips ? "Rider and trip" : "Paid through"}</th>
             <th className="px-3 py-1.5 text-right font-semibold">Collected</th>
-            <th className="px-3 py-1.5 text-right font-semibold">Delivery charge</th>
+            <th className="px-3 py-1.5 text-right font-semibold">{trips ? "Rider's pay" : "Delivery charge"}</th>
             <th className="px-3 py-1.5 text-right font-semibold">Stock cost</th>
           </tr>
         </thead>
@@ -149,7 +165,7 @@ function OrderTable({ lines, currency }: { lines: OrderLine[]; currency: string 
                 </a>
               </td>
               <td className="max-w-40 truncate px-3 py-1.5">{line.customer ?? "—"}</td>
-              <td className="max-w-44 truncate px-3 py-1.5">{line.via ?? "—"}</td>
+              <td className="max-w-56 truncate px-3 py-1.5">{through(line)}</td>
               <td className="px-3 py-1.5 text-right tabular-nums">{money(line.cod)}</td>
               <td className="px-3 py-1.5 text-right tabular-nums text-rose-700">− {money(line.charge)}</td>
               <td className="px-3 py-1.5 text-right font-bold tabular-nums">
@@ -182,6 +198,179 @@ function OrderTable({ lines, currency }: { lines: OrderLine[]; currency: string 
         </tfoot>
       </table>
     </div>
+  );
+}
+
+// The riders' side: pick a rider, see their trips (each time they gave back
+// cash: the cash before their pay, the pay, what came to the company), pick
+// a trip, see its orders.
+function RiderTrips({
+  trips,
+  orders,
+  orderCount,
+  currency,
+}: {
+  trips: TripLine[];
+  orders: OrderLine[];
+  orderCount: number;
+  currency: string;
+}) {
+  const [rider, setRider] = useState<string | null>(null);
+  const [trip, setTrip] = useState<string | null>(null);
+  const money = (value: number) => formatMoney(value, currency);
+  const sum = <T,>(list: T[], pick: (one: T) => number) => cents(list.reduce((total, one) => total + pick(one), 0));
+  // The riders, by name, each with what came from them.
+  const riders = [...new Map(trips.map((one) => [one.rider, one.riderName])).entries()]
+    .map(([key, name]) => ({ key, name, mine: trips.filter((one) => one.rider === key) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const shown = rider ? trips.filter((one) => one.rider === rider) : trips;
+  const picked = trip ? shown.find((one) => one.id === trip) : undefined;
+  const byId = new Map(trips.map((one) => [one.id, one]));
+  const listed = orders.filter((line) =>
+    picked ? line.tripId === picked.id : rider ? line.rider === rider : true,
+  );
+  const pill = (on: boolean) =>
+    "cursor-pointer rounded-full border px-3 py-1.5 text-left text-xs font-semibold " +
+    (on ? "border-brand bg-brand text-white" : "border-stone-300 bg-white text-stone-700 hover:bg-stone-100");
+  return (
+    <>
+      <section data-report-section="money">
+        <h3 className="font-bold">Trips</h3>
+        <p className="mb-2 text-xs text-stone-600">
+          One line each time a rider gave back cash. His pay comes out of that cash; the rest came to the
+          company. Pick a rider to see only his trips, and a trip to see its orders.
+        </p>
+        {riders.length > 1 && (
+          <div className="mb-2 flex flex-wrap gap-1.5" data-report-riders>
+            <button
+              type="button"
+              data-report-rider="all"
+              aria-pressed={rider === null}
+              onClick={() => {
+                setRider(null);
+                setTrip(null);
+              }}
+              className={pill(rider === null)}
+            >
+              All riders · {money(sum(trips, (one) => one.amount))}
+            </button>
+            {riders.map((one) => (
+              <button
+                key={one.key}
+                type="button"
+                data-report-rider={one.name}
+                aria-pressed={rider === one.key}
+                onClick={() => {
+                  setRider(one.key);
+                  setTrip(null);
+                }}
+                className={pill(rider === one.key)}
+              >
+                {one.name} · {money(sum(one.mine, (mine) => mine.amount))}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="overflow-x-auto rounded-xl border border-stone-200">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="bg-stone-50 text-left text-xs text-stone-600">
+                <th className="px-3 py-1.5 font-semibold">Rider</th>
+                <th className="px-3 py-1.5 font-semibold">Cash received</th>
+                <th className="px-3 py-1.5 text-right font-semibold">Orders</th>
+                <th className="px-3 py-1.5 text-right font-semibold">Cash before his pay</th>
+                <th className="px-3 py-1.5 text-right font-semibold">His pay</th>
+                <th className="px-3 py-1.5 text-right font-semibold">Came to the company</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-stone-100">
+              {shown.map((one) => {
+                const on = picked?.id === one.id;
+                return (
+                  <tr
+                    key={one.id}
+                    data-report-line="trip"
+                    data-trip-picked={on}
+                    onClick={() => setTrip(on ? null : one.id)}
+                    title={on ? "Show the orders of all trips again" : "See the orders of this trip"}
+                    className={"cursor-pointer " + (on ? "bg-brand-50" : "hover:bg-stone-50")}
+                  >
+                    <td className="px-3 py-2 font-bold whitespace-nowrap">
+                      <button type="button" aria-pressed={on} className="cursor-pointer text-left text-brand hover:underline">
+                        {one.riderName}
+                      </button>
+                    </td>
+                    <td className="px-3 py-2 whitespace-nowrap">
+                      {dayLabel(one.day)} <span className="text-xs text-stone-500">· given to {one.to}</span>
+                    </td>
+                    <td className="px-3 py-2 text-right tabular-nums">
+                      {one.orders}
+                      {one.cancelled > 0 && (
+                        <span className="block text-xs text-stone-500">+ {one.cancelled} cancelled, paid</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2 text-right tabular-nums">{money(one.cash)}</td>
+                    <td className="px-3 py-2 text-right text-rose-700 tabular-nums">− {money(one.pay)}</td>
+                    <td className="px-3 py-2 text-right font-bold tabular-nums">{money(one.amount)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+            <tfoot>
+              <tr className="bg-brand-100 font-bold">
+                <td className="px-3 py-1.5" colSpan={2}>
+                  {few(shown.length, "trip")}
+                </td>
+                <td className="px-3 py-1.5 text-right tabular-nums">{sum(shown, (one) => one.orders)}</td>
+                <td className="px-3 py-1.5 text-right tabular-nums" data-report-total="cash">
+                  {money(sum(shown, (one) => one.cash))}
+                </td>
+                <td className="px-3 py-1.5 text-right tabular-nums" data-report-total="pay">
+                  − {money(sum(shown, (one) => one.pay))}
+                </td>
+                <td className="px-3 py-1.5 text-right tabular-nums" data-report-total="money">
+                  {money(sum(shown, (one) => one.amount))}
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </section>
+      <section data-report-section="orders">
+        <h3 className="flex flex-wrap items-center gap-2 font-bold">
+          <span data-report-orders-of>
+            {picked
+              ? `Orders of ${picked.riderName}'s trip of ${dayLabel(picked.day)}`
+              : rider
+                ? `Orders of ${riders.find((one) => one.key === rider)?.name ?? "the rider"}, all trips`
+                : "Orders of all riders"}
+          </span>
+          {(picked || rider) && (
+            <button
+              type="button"
+              data-report-clear
+              onClick={() => {
+                setRider(null);
+                setTrip(null);
+              }}
+              className="flex cursor-pointer items-center gap-1 rounded-full border border-stone-300 px-2 py-0.5 text-xs font-semibold text-stone-700 hover:bg-stone-100"
+            >
+              <X className="size-3" /> Show all
+            </button>
+          )}
+        </h3>
+        <p className="mb-1.5 text-xs text-stone-600">
+          The delivered orders the cash was for: what was collected from the customer, the rider&apos;s pay for
+          it, and what its pieces cost.
+          {orderCount > orders.length && ` The newest ${orders.length} of ${orderCount} orders are listed.`}
+        </p>
+        {listed.length === 0 ? (
+          <p className="text-stone-600">No delivered orders{picked ? " on this trip" : ""}.</p>
+        ) : (
+          <OrderTable lines={listed} currency={currency} trips={byId} />
+        )}
+      </section>
+    </>
   );
 }
 
@@ -245,7 +434,7 @@ function BreakdownBox({
   }, [side]);
 
   return (
-    <Modal wide="xl" title={`${SIDE_NAME[side]}: breakdown`} subtitle="What came in, and the orders it was for" onClose={onClose}>
+    <Modal wide="xl" title={`${SIDE_NAME[side]}: breakdown`} subtitle={side === "riders" ? "Rider by rider, trip by trip: the cash, his pay, and the orders" : "What came in, and the orders it was for"} onClose={onClose}>
       <div className="max-h-[76dvh] space-y-5 overflow-y-auto p-4 text-sm" data-payout-report={side}>
         <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3" data-report-figures>
           {figures.map(([name, value]) => (
@@ -265,7 +454,10 @@ function BreakdownBox({
             <LoaderCircle className="size-4 animate-spin" /> Finding the lists…
           </p>
         )}
-        {found && (
+        {found && side === "riders" && found.trips.length > 0 && (
+          <RiderTrips trips={found.trips} orders={found.orders} orderCount={found.orderCount} currency={currency} />
+        )}
+        {found && (side !== "riders" || found.trips.length === 0) && (
           <section data-report-section="money">
             <h3 className="mb-1.5 font-bold">What came in</h3>
             {found.money.length === 0 ? (
@@ -275,7 +467,7 @@ function BreakdownBox({
             )}
           </section>
         )}
-        {found && (
+        {found && (side !== "riders" || found.trips.length === 0) && (
           <section data-report-section="orders">
             <h3 className="font-bold">Orders</h3>
             <p className="mb-1.5 text-xs text-stone-600">

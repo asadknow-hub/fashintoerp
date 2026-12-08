@@ -13,6 +13,7 @@ import {
   type RefundLine,
   type Side,
   type SideSums,
+  type TripLine,
 } from "@/lib/payout-math";
 
 // Payouts: the company's bank (see src/lib/payout-math.ts for the sums).
@@ -23,7 +24,8 @@ import {
 //                    less the riders' pay: it is paid out of that cash when
 //                    it is received (a handover settled on the Riders page
 //                    has it taken off already; for any other, the fee of
-//                    each delivery it covers is taken off here)
+//                    each delivery it covers is taken off here). Each
+//                    handover is one trip of its rider: see `trips` below.
 //   stock used       what the pieces of the delivered orders that money was
 //                    for cost, less the pieces that came back into stock
 //   refunds          money sent back to customers
@@ -97,6 +99,19 @@ const countedOrders = sql`
       (n.side = 'riders' and not exists (
         select 1 from rider_handovers g where g.id = o.rider_handover_id and g.commission is not null
       )) as pay_due,
+      -- The trip (confirmed handover) a rider's order belongs to: the one
+      -- it was handed over with; for an order from before trips were kept,
+      -- the rider's first handover after the delivery, else their latest.
+      case when n.side = 'riders' then o.rider_id end as rider_id,
+      case when n.side = 'riders' then coalesce(
+        (select g.id from rider_handovers g where g.id = o.rider_handover_id and g.confirmed_at is not null),
+        (select g.id from rider_handovers g
+          where g.rider_id = o.rider_id and g.confirmed_at is not null and g.created_at >= o.delivered_at
+          order by g.created_at, g.id limit 1),
+        (select g.id from rider_handovers g
+          where g.rider_id = o.rider_id and g.confirmed_at is not null
+          order by g.created_at desc, g.id limit 1)
+      ) end as trip_id,
       coalesce(sum(i.quantity) filter (where coalesce(i.back_state, '') <> 'stock'), 0)::int as pieces,
       coalesce(sum(i.quantity) filter (
         where i.unit_cost is null and coalesce(i.back_state, '') <> 'stock'
@@ -108,12 +123,29 @@ const countedOrders = sql`
     left join order_items i on i.order_id = o.id
     where o.delivered_at is not null and o.status in ('delivered', 'returned')
     group by n.side, o.id, o.number, o.tracking_number, c.name, n.via, o.delivered_at, n.cod, n.charge,
-      o.rider_handover_id
+      o.rider_handover_id, o.rider_id
+  ),
+  -- The riders' trips: each confirmed handover, with
+  --   kept – the rider's pay taken out of the cash when it was settled;
+  --   due  – the pay that is still inside the cash handed over: the fee of
+  --          each delivery of the trip that was not settled so (never more
+  --          than the cash of that delivery, nor than the cash handed over).
+  -- The cash before the rider's pay is amount + kept; what came to the
+  -- company is amount − due.
+  trips as (
+    select g.id, g.rider_id, g.rider_name, g.to_name, g.day, g.confirmed_at, g.amount,
+      coalesce(g.commission, 0) as kept,
+      least(coalesce(d.due, 0), g.amount) as due,
+      coalesce(d.orders, 0)::int as orders,
+      (select count(*) from orders x where x.rider_cancel_handover_id = g.id and x.rider_cancel_pay > 0)::int as cancelled
+    from rider_handovers g
+    left join (
+      select trip_id, count(*) as orders, sum(least(charge, cod)) filter (where pay_due) as due
+      from lines where side = 'riders' and trip_id is not null
+      group by trip_id
+    ) d on d.trip_id = g.id
+    where g.confirmed_at is not null
   )`;
-
-// The riders' pay that is still inside the cash they handed over: their fee
-// for each delivery (never more than the cash of that delivery).
-const payDue = sql`coalesce(sum(least(charge, cod)) filter (where pay_due), 0)`;
 
 // Money sent back to a customer counts on the side the order went out by.
 const refundSide = sql<Side>`case when ${orders.riderId} is not null then 'riders' else 'company' end`;
@@ -136,20 +168,34 @@ const nothing = (): SideSums => ({
 // The bank as it stands: both sides, and the marketing total.
 export async function bankNow(tx: Tx | typeof db = db): Promise<Bank> {
   const [moneyRows, stockRows, refundRows, drawRows, [business]] = await Promise.all([
-    tx.execute<{ side: Side; payments: number; amount: string }>(sql`
-      select 'company' as side, count(*)::int as payments,
-        coalesce(sum(coalesce(r.received_amount, r.stated_total)), 0) as amount
+    tx.execute<{ payments: number; amount: string }>(sql`
+      select count(*)::int as payments, coalesce(sum(coalesce(r.received_amount, r.stated_total)), 0) as amount
       from delivery_receipts r
-      where r.accepted_at is not null and r.received_at is not null
-      union all
-      select 'riders' as side, count(*)::int as payments, coalesce(sum(h.amount), 0) as amount
-      from rider_handovers h
-      where h.confirmed_at is not null`),
-    tx.execute<{ side: Side; orders: number; pieces: number; unknown: number; stock: string; pay: string }>(sql`
+      where r.accepted_at is not null and r.received_at is not null`),
+    // The orders of each side; for the riders also their trips: the cash
+    // that came after their pay, and that pay.
+    tx.execute<{
+      side: Side;
+      orders: number | null;
+      pieces: number | null;
+      unknown: number | null;
+      stock: string | null;
+      payments: number | null;
+      received: string | null;
+      pay: string | null;
+    }>(sql`
       ${countedOrders}
-      select side, count(*)::int as orders, coalesce(sum(pieces), 0)::int as pieces,
-        coalesce(sum(unknown), 0)::int as unknown, coalesce(sum(stock), 0) as stock, ${payDue} as pay
-      from lines group by side`),
+      select coalesce(s.side, t.side) as side, s.orders, s.pieces, s.unknown, s.stock, t.payments, t.received, t.pay
+      from (
+        select side, count(*)::int as orders, coalesce(sum(pieces), 0)::int as pieces,
+          coalesce(sum(unknown), 0)::int as unknown, coalesce(sum(stock), 0) as stock
+        from lines group by side
+      ) s
+      full join (
+        select 'riders' as side, count(*)::int as payments, coalesce(sum(amount - due), 0) as received,
+          coalesce(sum(kept + due), 0) as pay
+        from trips
+      ) t on t.side = s.side`),
     tx
       .select({
         side: refundSide,
@@ -170,18 +216,20 @@ export async function bankNow(tx: Tx | typeof db = db): Promise<Bank> {
     riders: nothing(),
   };
   for (const row of moneyRows) {
-    bank[row.side].received = cents(Number(row.amount));
-    bank[row.side].payments = row.payments;
+    bank.company.received = cents(Number(row.amount));
+    bank.company.payments = row.payments;
   }
   for (const row of stockRows) {
-    bank[row.side].stock = cents(Number(row.stock));
-    bank[row.side].orders = row.orders;
-    bank[row.side].pieces = row.pieces;
-    bank[row.side].unknownPieces = row.unknown;
-    // The riders' pay comes out of the cash at the moment it is received.
-    const pay = Math.min(cents(Number(row.pay)), bank[row.side].received);
-    bank[row.side].pay = pay;
-    bank[row.side].received = cents(bank[row.side].received - pay);
+    bank[row.side].stock = cents(Number(row.stock ?? 0));
+    bank[row.side].orders = row.orders ?? 0;
+    bank[row.side].pieces = row.pieces ?? 0;
+    bank[row.side].unknownPieces = row.unknown ?? 0;
+    if (row.side === "riders") {
+      // The riders' pay comes out of the cash at the moment it is received.
+      bank.riders.received = cents(Number(row.received ?? 0));
+      bank.riders.payments = row.payments ?? 0;
+      bank.riders.pay = cents(Number(row.pay ?? 0));
+    }
   }
   for (const row of refundRows) {
     bank[row.side].refunds = cents(Number(row.amount));
@@ -201,7 +249,7 @@ const MOST = 500;
 // was for (with the delivery charge and the stock cost of each), and the
 // refunds.
 export async function sideBreakdown(side: Side): Promise<Breakdown> {
-  const [moneyRows, orderRows, [{ orders: orderCount, pay }], refundRows] = await Promise.all([
+  const [moneyRows, tripRows, orderRows, [{ orders: orderCount }], refundRows] = await Promise.all([
     side === "company"
       ? db.execute<{ id: string; name: string; from: string; day: string | null; amount: string }>(sql`
           select r.id, 'Statement ' || r.invoice_no as name, c.name as "from", r.received_on::text as day,
@@ -211,13 +259,26 @@ export async function sideBreakdown(side: Side): Promise<Breakdown> {
           where r.accepted_at is not null and r.received_at is not null
           order by r.received_on desc, r.received_at desc, r.id
           limit ${MOST}`)
-      : db.execute<{ id: string; name: string; from: string; day: string | null; amount: string }>(sql`
-          select h.id, 'Cash from ' || h.rider_name as name, 'given to ' || h.to_name as "from",
-            h.day::text as day, h.amount
-          from rider_handovers h
-          where h.confirmed_at is not null
-          order by h.day desc, h.confirmed_at desc, h.id
-          limit ${MOST}`),
+      : Promise.resolve([]),
+    side === "riders"
+      ? db.execute<{
+          id: string;
+          rider_id: string | null;
+          rider_name: string;
+          to_name: string;
+          day: string | null;
+          amount: string;
+          kept: string;
+          due: string;
+          orders: number;
+          cancelled: number;
+        }>(sql`
+          ${countedOrders}
+          select id, rider_id, rider_name, to_name, day::text as day, amount, kept, due, orders, cancelled
+          from trips
+          order by day desc, confirmed_at desc, id
+          limit ${MOST}`)
+      : Promise.resolve([]),
     db.execute<{
       id: string;
       number: number;
@@ -229,15 +290,17 @@ export async function sideBreakdown(side: Side): Promise<Breakdown> {
       pieces: number;
       unknown: number;
       stock: string;
+      rider_id: string | null;
+      trip_id: string | null;
     }>(sql`
       ${countedOrders}
-      select id, number, ref, customer, via, cod, charge, pieces, unknown, stock
+      select id, number, ref, customer, via, cod, charge, pieces, unknown, stock, rider_id, trip_id
       from lines where side = ${side}
       order by delivered_at desc, number desc
       limit ${MOST}`),
-    db.execute<{ orders: number; pay: string }>(sql`
+    db.execute<{ orders: number }>(sql`
       ${countedOrders}
-      select count(*)::int as orders, ${payDue} as pay from lines where side = ${side}`),
+      select count(*)::int as orders from lines where side = ${side}`),
     db
       .select({
         id: orders.id,
@@ -258,21 +321,21 @@ export async function sideBreakdown(side: Side): Promise<Breakdown> {
     from: row.from,
     day: row.day,
     amount: Number(row.amount),
-    href: side === "company" ? `/accounts/receipts/${row.id}` : null,
+    href: `/accounts/receipts/${row.id}`,
   }));
-  // The riders' pay, taken out of the cash as it was received.
-  const cash = money.reduce((sum, line) => sum + line.amount, 0);
-  const paid = Math.min(cents(Number(pay)), cents(cash));
-  if (paid > 0) {
-    money.push({
-      id: "riders-pay",
-      name: "Riders' pay",
-      from: "paid out of the cash when it was received",
-      day: null,
-      amount: -paid,
-      href: null,
-    });
-  }
+  // A rider's trip: the cash before their pay, the pay, and what came.
+  const trips: TripLine[] = tripRows.map((row) => ({
+    id: row.id,
+    rider: row.rider_id ?? `name:${row.rider_name}`,
+    riderName: row.rider_name,
+    to: row.to_name,
+    day: row.day,
+    orders: row.orders,
+    cancelled: row.cancelled,
+    cash: cents(Number(row.amount) + Number(row.kept)),
+    pay: cents(Number(row.kept) + Number(row.due)),
+    amount: cents(Number(row.amount) - Number(row.due)),
+  }));
   const lines: OrderLine[] = orderRows.map((row) => ({
     orderId: row.id,
     order: orderName(row.ref, row.number),
@@ -283,6 +346,8 @@ export async function sideBreakdown(side: Side): Promise<Breakdown> {
     pieces: row.pieces,
     unknownPieces: row.unknown,
     stock: cents(Number(row.stock)),
+    rider: row.rider_id,
+    tripId: row.trip_id,
   }));
   const refunds: RefundLine[] = refundRows.map((row) => ({
     orderId: row.id,
@@ -290,5 +355,5 @@ export async function sideBreakdown(side: Side): Promise<Breakdown> {
     customer: row.customer,
     amount: cents(Number(row.amount)),
   }));
-  return { money, orders: lines, orderCount, refunds };
+  return { money, trips, orders: lines, orderCount, refunds };
 }

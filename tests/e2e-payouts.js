@@ -41,10 +41,10 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
   const wipe = `
     delete from payout_draws;
     delete from delivery_receipts where invoice_no like 'PAYTEST%';
-    delete from rider_handovers where rider_name = 'Paytest Rider';
+    delete from rider_handovers where rider_name in ('Paytest Rider', 'Paytest Second');
     delete from orders where tracking_number like 'FOPAY%';
     delete from customers where name = 'Payout Tester';
-    delete from users where email = 'paytest.rider@example.com';
+    delete from users where email in ('paytest.rider@example.com', 'paytest.second@example.com');
     delete from delivery_companies where name = 'Paytest Express';
   `;
   const marketingWas = sql("select marketing_total from settings limit 1");
@@ -186,7 +186,10 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
   await report.locator('[data-report-section="orders"]').waitFor();
   const riderMoney = await flat(report.locator('[data-report-section="money"]'));
   const riderOrders = await flat(report.locator('[data-report-section="orders"]'));
-  check("breakdown: the riders' side lists the cash handed over and the orders it covers", riderMoney.includes("Cash from Paytest Rider given to Test Owner") && riderMoney.includes("AED 180.00") && riderMoney.includes("Riders' pay paid out of the cash when it was received") && near(num(await flat(report.locator('[data-report-total="money"]'))), two.riders.received) && !riderMoney.includes("Statement PAYTEST1") && riderOrders.includes("FOPAY4 Payout Tester Rider Paytest Rider AED 200.00 − AED 20.00 AED 50.00 1 piece") && !riderOrders.includes("FOPAY5") && !riderOrders.includes("FOPAY1 "), riderOrders.slice(0, 400));
+  const riderTrip = await flat(report.locator('[data-report-line="trip"]:has-text("Paytest Rider")'));
+  check("breakdown: the riders' side lists each trip (the cash before the rider's pay, his pay, what came to the company) and the orders it covers",
+    /^Paytest Rider \d+ \w+ \d{4} · given to Test Owner 1 AED 180\.00 − AED 20\.00 AED 160\.00$/.test(riderTrip) && !riderMoney.includes("Riders' pay paid out of the cash") && near(num(await flat(report.locator('[data-report-total="money"]'))), two.riders.received) && !riderMoney.includes("Statement PAYTEST1") && /FOPAY4 Payout Tester Paytest Rider · trip of \d+ \w+ \d{4} AED 200\.00 − AED 20\.00 AED 50\.00 1 piece/.test(riderOrders) && !riderOrders.includes("FOPAY5") && !riderOrders.includes("FOPAY1 "),
+    riderTrip + " | " + riderOrders.slice(0, 400));
   await boss.keyboard.press("Escape");
   await report.waitFor({ state: "detached" });
 
@@ -277,6 +280,57 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
   await boss.keyboard.press("Escape");
   await report.waitFor({ state: "detached" });
   check("later: the breakdown lists the refund, and the order whose pieces came back with no stock cost", refundList.includes("FOPAY2 Payout Tester AED 120.00") && laterOrders.includes("FOPAY1 Payout Tester Statement PAYTEST1 AED 300.00 − AED 40.00 AED 0.00 0 pieces") && laterOrders.includes("FOPAY6 Payout Tester Statement PAYTEST2 AED 320.00 − AED 20.00 AED 70.00 2 pieces") && (await report.count()) === 0, refundList + " | " + laterOrders.slice(0, 500));
+
+  // A second rider, whose trip was settled on the Riders page: he kept his pay (2 × 15) out of the
+  // 250 he collected, and 220 came. The breakdown says so trip by trip, and narrows to a rider and a trip.
+  {
+    const payOf = async () => num(/after (AED [\d,.]+) riders' pay/.exec(await flat(bank.locator('[data-side="riders"] [data-side-payments]')))?.[1] ?? "0");
+    const payWas = await payOf();
+    sql(`
+      insert into users (name, email, password_hash, role, rider_fee) values ('Paytest Second', 'paytest.second@example.com', 'x', 'rider', 15);
+      with h as (
+        insert into rider_handovers (rider_id, rider_name, amount, commission, to_name, day, created_by_name, confirmed_at, confirmed_by_name)
+        select id, 'Paytest Second', 220, 30, 'Test Owner', current_date, 'Test Owner', now(), 'Test Owner' from users where email = 'paytest.second@example.com'
+        returning id, rider_id
+      ), o as (
+        insert into orders (customer_id, status, payment, cod_amount, total, tracking_number, rider_id, rider_name, rider_cash, delivery_charge, portal_at, dispatched_at, delivered_at, rider_handover_id)
+        select '${customer}', 'delivered', 'cod', v.cod, v.cod, v.ref, h.rider_id, 'Paytest Second', v.cod, 15, now() - interval '2 days', now() - interval '1 day', now() - interval '30 minutes', h.id
+        from h, (values ('FOPAY7', 100), ('FOPAY8', 150)) as v(ref, cod)
+        returning id
+      )
+      insert into order_items (order_id, variant_id, quantity, unit_price, unit_cost) select o.id, '${variant}', 1, 100, 10 from o;
+    `);
+    await look();
+    const eight = await both();
+    const payNow = await payOf();
+    check("trips: a trip settled with the rider adds what came after his pay, and the tile counts all of the riders' pay, whichever way it was taken",
+      near(eight.riders.received - six.riders.received, 220) && near(payNow - payWas, 30) && near(eight.riders.stock - six.riders.stock, -20), `${eight.riders.received} from ${six.riders.received}, pay ${payNow} from ${payWas}`);
+    await bank.locator('[data-side-breakdown="riders"]').click();
+    await report.locator('[data-report-section="orders"]').waitFor();
+    const trips = report.locator('[data-report-line="trip"]');
+    const ordersShown = async () => (await report.locator('[data-report-line="order"]').evaluateAll((rows) => rows.map((row) => row.querySelector("a").textContent.trim()).filter((ref) => ref.startsWith("FOPAY")))).sort().join(",");
+    const totals = async () => `${await flat(report.locator('[data-report-total="cash"]'))}|${await flat(report.locator('[data-report-total="pay"]'))}|${await flat(report.locator('[data-report-total="money"]'))}`;
+    const allTotal = num(await flat(report.locator('[data-report-total="money"]')));
+    const allOrders = await ordersShown();
+    await report.locator('[data-report-rider="Paytest Second"]').click();
+    const hisTrips = `${await trips.count()}|${await flat(trips.first())}|${await totals()}|${await ordersShown()}|${await flat(report.locator("[data-report-orders-of]"))}`;
+    check("trips: picking a rider shows only his trips and his orders; a settled trip says the cash before his pay, his pay and what came",
+      near(allTotal, eight.riders.received) && allOrders === "FOPAY4,FOPAY5,FOPAY7,FOPAY8" && /^1\|Paytest Second \d+ \w+ \d{4} · given to Test Owner 2 AED 250\.00 − AED 30\.00 AED 220\.00\|AED 250\.00\|− AED 30\.00\|AED 220\.00\|FOPAY7,FOPAY8\|Orders of Paytest Second, all trips$/.test(hisTrips),
+      allTotal + " | " + allOrders + " | " + hisTrips);
+    await report.locator('[data-report-rider="Paytest Rider"]').click();
+    const firstTrips = `${await trips.count()}|${await totals()}`;
+    await trips.filter({ hasText: "AED 180.00" }).click();
+    const oneTrip = `${await trips.filter({ hasText: "AED 180.00" }).getAttribute("data-trip-picked")}|${await ordersShown()}|${await flat(report.locator("[data-report-orders-of]"))}`;
+    await trips.filter({ hasText: "AED 130.00" }).click();
+    const emptyTrip = `${await ordersShown()}|${await flat(report.locator('[data-report-section="orders"]'))}`;
+    await report.locator("[data-report-clear]").click();
+    const cleared = `${await report.locator('[data-report-rider="all"]').getAttribute("aria-pressed")}|${await ordersShown()}`;
+    check("trips: picking a trip shows the orders of that trip alone; 'Show all' brings everything back",
+      firstTrips === "2|AED 310.00|− AED 40.00|AED 270.00" && /^true\|FOPAY4,FOPAY5\|Orders of Paytest Rider's trip of \d+ \w+ \d{4}$/.test(oneTrip) && emptyTrip.startsWith("|") && emptyTrip.includes("No delivered orders on this trip.") && cleared === "true|FOPAY4,FOPAY5,FOPAY7,FOPAY8",
+      firstTrips + " | " + oneTrip + " | " + emptyTrip.slice(0, 120) + " | " + cleared);
+    await boss.keyboard.press("Escape");
+    await report.waitFor({ state: "detached" });
+  }
 
   // Nothing is locked: money that turns out not to have arrived is taken
   // back, and the side's balance follows (below zero if more was drawn).
