@@ -24,7 +24,16 @@ import { excelDay, readXlsx } from "@/lib/xlsx";
 export type TheirKind = "waiting" | "out" | "delivered" | "back" | "cancelled";
 
 export function theirKind(status: string): TheirKind {
-  if (/to be picked|pick ?up pending|awaiting pick/i.test(status)) return "waiting";
+  // Booked, and still with us: however they word a pick-up that is yet to
+  // happen. ("Picked Up" alone is a parcel they hold.)
+  if (
+    /to be picked|not (yet )?picked|awaiting pick|pick ?-?up (pending|scheduled|requested|assigned)|(pending|waiting|scheduled|assigned|out) for pick ?-?up/i.test(
+      status,
+    ) ||
+    /^(new|booked|created|(shipment|order|label) created)$/i.test(status.trim())
+  ) {
+    return "waiting";
+  }
   // Opened at the door and refused: it was with the driver, so it had left.
   if (/open/i.test(status) && /cancel/i.test(status)) return "back";
   if (/cancel/i.test(status)) return "cancelled";
@@ -48,7 +57,26 @@ export type Shipment = {
   // What they charge for the shipment, and how many times a driver went.
   charge: number | null;
   attempts: number | null;
+  // A return pick-up: a parcel they collect from the customer and bring
+  // back to us. It carries the order's FO number, but says nothing about
+  // the order's own way out. (Its tracking number starts with "R", where
+  // their deliveries start with their own letters: "TD…".)
+  back: boolean;
+  // An exchange they booked by hand has no FO number: its "shipper ref"
+  // names the tracking number of the shipment it exchanges.
+  exchangeOf: string | null;
 };
+
+// The FO number in what they printed, if it is one: "FO041" → "41". A zero
+// typed for the letter ("F0041") is the same number.
+export function foNumber(ref: string) {
+  const digits = /^F[O0](\d{1,12})$/.exec(ref)?.[1];
+  return digits === undefined ? null : String(BigInt(digits));
+}
+
+// How many lines a file may have. (Their export holds every shipment they
+// ever had for us, so it only grows.)
+const MAX_SHIPMENTS = 20_000;
 
 // The columns of their export, whatever the capitals and underscores.
 const wanted = {
@@ -105,8 +133,10 @@ export function readSnapshot(bytes: Uint8Array): Shipment[] | { error: string } 
     // (An exchange made by hand has neither: its shipper ref reads
     // "TD… ( F0006)", and nothing is guessed from that.)
     const fromRef = cell(row, at.shipperRef).toUpperCase().replace(/\s+/g, "");
-    if (!ref && /^FO\d{1,12}$/.test(fromRef)) ref = fromRef;
-    const digits = /^FO(\d{1,12})$/.exec(ref)?.[1];
+    if (!ref && foNumber(fromRef) !== null) ref = fromRef;
+    const number = foNumber(ref);
+    // "TD00094775(F0006)": the shipment this one exchanges.
+    const exchanged = number === null ? /^[A-Z]{1,5}\d{5,}/.exec(fromRef)?.[0] : undefined;
     const amount = Number(cell(row, at.cod).replace(/,/g, ""));
     const figure = (text: string) => {
       const value = Number(text.replace(/,/g, ""));
@@ -114,7 +144,7 @@ export function readSnapshot(bytes: Uint8Array): Shipment[] | { error: string } 
     };
     shipments.push({
       ref,
-      number: digits === undefined ? null : String(BigInt(digits)),
+      number,
       tracking: tracking.toUpperCase(),
       status: status || "—",
       kind: theirKind(status),
@@ -123,12 +153,28 @@ export function readSnapshot(bytes: Uint8Array): Shipment[] | { error: string } 
       name: cell(row, at.name),
       charge: figure(cell(row, at.charge)),
       attempts: figure(cell(row, at.attempts)),
+      back: false,
+      exchangeOf: exchanged && exchanged !== tracking.toUpperCase() ? exchanged : null,
     });
-    if (shipments.length > 5000) return { error: "That file has too many rows to be a snapshot." };
+    if (shipments.length > MAX_SHIPMENTS) {
+      return { error: "That file has too many rows to be the delivery company's export." };
+    }
   }
   if (shipments.length === 0) return unreadable;
+  // Their return pick-ups: "R…", in a file whose deliveries start otherwise.
+  const letters = (one: Shipment) => /^[A-Z]+(?=\d)/.exec(one.tracking)?.[0] ?? "";
+  if (shipments.some((one) => letters(one) !== "R" && letters(one) !== "")) {
+    for (const one of shipments) one.back = letters(one) === "R";
+  }
   return shipments;
 }
+
+// Of the lines their file has for one order, the ones that could each end
+// at the customer's door: booked, on their way, or delivered. More than one
+// is an order that may be delivered, and charged, twice. (A parcel that came
+// back and was sent again is one that came back, and one on its way.)
+export const liveLines = (rows: Shipment[], kindOf: (one: Shipment) => string = (one) => one.kind) =>
+  rows.filter((one) => !one.back && ["waiting", "out", "delivered"].includes(kindOf(one)));
 
 /* ---------- Setting it against the orders ---------- */
 
@@ -205,8 +251,9 @@ export async function compareSnapshot(shipments: Shipment[]): Promise<SnapshotRe
 
   const byNumber = new Map<string, Shipment[]>();
   for (const one of shipments) {
-    // A line that says nothing about where the parcel is tells us nothing.
-    if (one.number === null || one.status === "—") continue;
+    // A line that says nothing about where the parcel is tells us nothing;
+    // nor does a return pick-up, about the order's own way out.
+    if (one.number === null || one.status === "—" || one.back) continue;
     byNumber.set(one.number, [...(byNumber.get(one.number) ?? []), one]);
   }
   const groups: Record<GroupKey, SnapshotRow[]> = {
@@ -229,6 +276,7 @@ export async function compareSnapshot(shipments: Shipment[]): Promise<SnapshotRe
   });
   let agree = 0;
   const matched = new Set<string>();
+  const known = new Set(found.flatMap((order) => order.n ?? []));
 
   for (const order of found) {
     const rows = order.n ? (byNumber.get(order.n) ?? []) : [];
@@ -268,11 +316,12 @@ export async function compareSnapshot(shipments: Shipment[]): Promise<SnapshotRe
     }
     matched.add(order.n!);
     const row: SnapshotRow = { key: order.id, ours, theirs: rows.map(theirSide), notes: [] };
-    if (rows.length > 1) {
+    const live = liveLines(rows);
+    if (live.length > 1) {
       groups.twice.push({
         ...row,
         key: order.id + ":twice",
-        notes: [`${name} is in their file ${rows.length} times. Ask them to remove the extra one, so it is not delivered or charged twice.`],
+        notes: [`${name} is in their file ${live.length} times. Ask them to remove the extra one, so it is not delivered or charged twice.`],
       });
     }
     // The furthest any of their lines has got is what counts.
@@ -332,6 +381,8 @@ export async function compareSnapshot(shipments: Shipment[]): Promise<SnapshotRe
   // Shipments of theirs that no order answers to.
   for (const one of shipments) {
     if (one.number !== null && matched.has(one.number)) continue;
+    // (A return pick-up of an order that is here is no shipment to look for.)
+    if (one.back && one.number !== null && known.has(one.number)) continue;
     groups.notOurs.push({
       key: `theirs:${one.tracking || one.ref}:${groups.notOurs.length}`,
       ours: null,

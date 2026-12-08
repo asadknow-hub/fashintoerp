@@ -1070,7 +1070,9 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     const stockBefore = Number(stockNow());
     const state = (ref) => sql(`select status || '|' || coalesce(courier_status, '-') || '|' || coalesce(courier_kind, '-') || '|' || coalesce(courier_day::text, '-') from orders where tracking_number = '${ref}'`);
     const head = ["JobCode", "Barcode", "Tracking_No", "ShipperName", "Shipper_Ref", "Recipient_Name", "RecipientMobile1", "CostOfGoods", "ServiceCharges", "Shipment_Date", "TrackingStatus", "DeliveryAttempts"];
-    const line = (ref, status, attempts = 1, day = 46037, charge = 18) => ["1", ref, "TD" + ref.slice(2).padStart(8, "0"), "Fashinto", null, "Status Buyer", "0559996001", 100, charge, day, status, attempts];
+    // (each line carries the COD its order has)
+    const codOf = { FO962: 120, FO964: 80, FO965: 70, FO966: 60, FO967: 50, FO970: 90 };
+    const line = (ref, status, attempts = 1, day = 46037, charge = 18, more = {}) => ["1", more.barcode ?? ref, more.tracking ?? "TD" + ref.slice(2).padStart(8, "0"), "Fashinto", more.shipperRef ?? null, "Status Buyer", "0559996001", more.cod ?? codOf[ref] ?? 100, charge, day, status, attempts];
     const file = makeXlsx([
       head,
       line("FO961", "To be Picked Up", 0),
@@ -1084,6 +1086,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       line("FO969", "To be Picked Up", 0),
       line("FO970", "Delivered", 1, 46038),
       line("FO971", "Return to Origin"),
+      line("FO971", "Assigned to Driver"),
       line("FO971", "Assigned to Driver"),
       line("FO9999", "Collected"),
     ]);
@@ -1122,7 +1125,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await box.locator("[data-upload-summary]").waitFor();
     const group = (key) => box.locator(`[data-upload-group="${key}"]`);
     const planned = await flat(box.locator("[data-upload-summary]"));
-    check("delivery status: the pop-up says whose file it is and what it would do, and changes nothing yet", planned === "11 orders of yours in this file. 7 orders will be brought up to date; 1 is already right. 5 lines need a look." && (await flat(box.locator("[data-upload-company]"))) === companyName && (await flat(box.locator("[data-upload-file]"))).includes("Export_Excel_Status.xlsx · 13 shipments") && state("FO963") === "shipped|-|-|-" && state("FO966") === "new|-|-|-" && sql("select count(*) from delivery_status_uploads") === "0" && Number(stockNow()) === stockBefore, planned);
+    check("delivery status: the pop-up says whose file it is and what it would do, and changes nothing yet", planned === "11 orders of yours in this file. 7 orders will be brought up to date; 1 is already right. 5 lines need a look." && (await flat(box.locator("[data-upload-company]"))) === companyName && (await flat(box.locator("[data-upload-file]"))).includes("Export_Excel_Status.xlsx · 14 shipments") && state("FO963") === "shipped|-|-|-" && state("FO966") === "new|-|-|-" && sql("select count(*) from delivery_status_uploads") === "0" && Number(stockNow()) === stockBefore, planned);
     const groups = await box.locator("[data-upload-group]").evaluateAll((els) => els.map((el) => el.dataset.uploadGroup + "=" + [...el.querySelectorAll("[data-upload-line]")].map((li) => li.dataset.uploadLine).join("+")).join(" | "));
     check("delivery status: every order is under what it will become; what can't be decided is set apart", groups === "portal=FO961 | dispatched=FO962 | delivered=FO963 | cancelled=FO966+FO967 | opened=FO965 | returned=FO964 | conflict=FO968+FO971 | notPicked=FO969 | twice=FO971 | notOurs=FO9999" && (await flat(group("conflict"))).includes("FO971 is in their file with different statuses (“Return to Origin”, “Assigned to Driver”). Not changed") && (await flat(group("conflict"))).includes("You have it as Delivered, they say “Return to Origin”. Not changed") && (await flat(group("delivered"))).includes("Dispatched → “Delivered” · Jan 15"), groups);
 
@@ -1139,14 +1142,14 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     check("delivery status: the pieces of an order that never left go straight back into stock", Number(stockNow()) === stockBefore + 2 && sql(`select back_state from order_items where order_id = '${neverLeft}'`) === "stock" && sql(`select change || '|' || reason from stock_movements where order_id = '${neverLeft}' and change > 0`) === "2|cancelled", stockNow() + " / " + stockBefore);
     const history = sql("select summary from audit_log where order_id = (select id from orders where tracking_number = 'FO963') and action = 'order.delivered'");
     const upload = sql("select company_name || '|' || file_name || '|' || shipments || '|' || matched || '|' || changed from delivery_status_uploads");
-    check("delivery status: each order's history says where the change came from, and the upload is on record", history === `Marked as delivered, delivery charge AED 21.00, from ${companyName}'s Excel: they say “Delivered” on 2026-01-15` && upload === `${companyName}|Export_Excel_Status.xlsx|13|11|7` && sql("select summary from audit_log where action = 'orders.delivery_status_upload'").includes("13 shipments, 11 matched to orders, 7 orders brought up to date"), history + " / " + upload);
+    check("delivery status: each order's history says where the change came from, and the upload is on record", history === `Marked as delivered, delivery charge AED 21.00, from ${companyName}'s Excel: they say “Delivered” on 2026-01-15` && upload === `${companyName}|Export_Excel_Status.xlsx|14|11|7` && sql("select summary from audit_log where action = 'orders.delivery_status_upload'").includes("14 shipments, 11 matched to orders, 7 orders brought up to date"), history + " / " + upload);
     await boss.locator('[role=dialog]:visible button:has-text("Close")').last().click();
     await boss.locator("[data-status-upload]").waitFor({ state: "detached" });
 
     // the board behind is up to date, and says whose file it was
     await boss.locator(`main:visible [data-last-upload] [data-upload-of="${companyName}"]`).waitFor();
     const last = await flat(boss.locator("main:visible [data-last-upload]"));
-    check("delivery status: the page says whose Excel it was last brought up to date with", (await flat(boss.locator(`main:visible [data-last-upload] [data-upload-of="${companyName}"] b`))) === companyName && last.includes("Export_Excel_Status.xlsx") && last.includes("13 shipments, 7 orders updated"), last);
+    check("delivery status: the page says whose Excel it was last brought up to date with", (await flat(boss.locator(`main:visible [data-last-upload] [data-upload-of="${companyName}"] b`))) === companyName && last.includes("Export_Excel_Status.xlsx") && last.includes("14 shipments, 7 orders updated"), last);
     await boss.goto(theirDays);
     await board.waitFor();
     check("delivery status: every order is in its list", (await cardOf("dispatched", "FO962").count()) === 1 && (await cardOf("dispatched", "FO969").count()) === 1 && (await cardOf("returned", "FO964").count()) === 1 && (await cardOf("opened", "FO965").count()) === 1 && (await cardOf("cancelled", "FO966").count()) === 1 && (await cardOf("cancelled", "FO967").count()) === 1 && (await cardOf("delivered", "FO968").count()) === 1 && (await board.locator('[data-status-order="FO961"]').count()) === 0);
@@ -1237,7 +1240,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     const paid = sql(`insert into delivery_receipts (company_id, invoice_no, stated_total, uploaded_by_name, accepted_at) values ('${company}', 'STATUS-TEST-1', 82, 'Test', now()) returning id`).split("\n")[0];
     sql(`insert into delivery_receipt_lines (receipt_id, sr, ref, status, cod, charges, to_settle, order_id) select '${paid}', 1, 'FO963', 'Delivered', 100, 18, 82, id from orders where tracking_number = 'FO963'`);
     const ask = async (rows, more = {}) => (await boss.request.post(BASE + "/api/delivery-status", { multipart: { file: { ...asFile, buffer: makeXlsx([head, ...rows]) }, ...more } })).json();
-    const later = [line("FO972", "Future Delivery"), line("FO970", "Out for Delivery"), line("FO963", "In OPS"), line("FO966", "Delivered", 1, 46039, 21), line("FO971", "Return to Origin"), line("FO971", "Return to Origin"), line("FO971", "Return to Origin")];
+    const later = [line("FO972", "Future Delivery"), line("FO970", "Out for Delivery"), line("FO963", "In OPS"), line("FO966", "Delivered", 1, 46039, 21), line("FO971", "Return to Origin"), line("FO971", "Assigned to Driver"), line("FO971", "Assigned to Driver"), line("FO971", "Assigned to Driver")];
     const second = await ask(later);
     const noteOf = (plan, key, ref) => (plan.notes.find((one) => one.key === key)?.lines ?? []).find((one) => one.order === ref);
     check("delivery status: 'Future Delivery' and 'Out for Delivery' are parcels on their way, not delivered", second.changed === 0 && second.same === 2 && state("FO972").startsWith("shipped|") && noteOf(second, "conflict", "FO970")?.fix === "dispatched", JSON.stringify([second.changed, second.same, second.notes.map((one) => one.key + ":" + one.lines.map((l) => l.order + ">" + (l.fix ?? "-")).join(","))]));
@@ -1265,6 +1268,71 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     const reopened = await ask(later, { fix: neverLeft, to: noteOf(second, "conflict", "FO966")?.fix ?? "" });
     const openAgain = sql("select status || '|' || delivery_charge || '|' || (cancelled_at is null) || '|' || (delivered_at::date between '2026-01-16' and '2026-01-18') || '|' || courier_status from orders where tracking_number = 'FO966'");
     check("delivery status: an order cancelled here that they delivered can be marked as Delivered: its pieces come out of stock again", noteOf(second, "conflict", "FO966")?.fix === "delivered" && wrongAsk.error === "That order has changed since the file was read. Have a look at it again." && asStaffAgain.status() === 403 && stockCancelled === stockBefore + 2 && Number(stockNow()) === stockBefore && openAgain === "delivered|21.00|true|true|Delivered" && sql(`select coalesce(back_state, '-') from order_items where order_id = '${neverLeft}'`) === "-" && noteOf(reopened, "conflict", "FO966") === undefined && reopened.applied === false && sql(`select summary from audit_log where order_id = '${neverLeft}' and action = 'order.corrected'`) === `Corrected the journey: Cancelled → Delivered: delivery charge AED 21.00; 2 pieces taken out of stock again, as ${companyName}'s Excel says “Delivered” on 2026-01-17`, [wrongAsk.error, asStaffAgain.status(), stockCancelled, stockNow(), openAgain].join(" / "));
+
+
+    // ---- what their real files hold beyond the plain cases ----
+    const idOf = (ref) => sql(`select id from orders where tracking_number = '${ref}'`);
+    const groupOf = (plan, key) => (plan.notes.find((one) => one.key === key)?.lines ?? []).map((one) => one.order).join("+");
+    const moveOf = (plan, key) => (plan.moves.find((one) => one.key === key)?.lines ?? []).map((one) => one.order).join("+");
+    // an order that went out with our own rider, and is in their file too
+    const ownRider = sql(`insert into users (name, email, password_hash, role) select 'Status Rider', 'status.rider@example.com', password_hash, 'rider' from users where id = '${staffId}' returning id`).split("\n")[0];
+    put("FO973", "new");
+    put("FO974", "new");
+    sql(`update orders set status = 'shipped', portal_at = created_at, dispatched_at = created_at, rider_id = '${ownRider}', rider_name = 'Status Rider' where tracking_number in ('FO973', 'FO974')`);
+    const withRider = await ask([line("FO973", "To be Picked Up", 0), line("FO974", "Cancelled", 0)]);
+    const riderLine = noteOf(withRider, "ownRider", "FO973");
+    const riderApplied = await ask([line("FO973", "Delivered"), line("FO974", "Cancelled", 0)], { apply: "1" });
+    check("delivery status: an order with our own rider is not 'not in your system': it is listed as theirs too, and never changed", groupOf(withRider, "ownRider") === "FO973" && groupOf(withRider, "notOurs") === "" && withRider.matched === 2 && withRider.same === 1 && withRider.changed === 0 && riderLine.note === "FO973 is with your own rider (Status Rider), but it is still booked with them. Ask them to cancel it, so it is not picked up and charged. Not changed." && riderLine.was === "Dispatched, with your rider" && riderLine.fix === undefined && riderApplied.applied === true && riderApplied.changed === 0 && noteOf(riderApplied, "ownRider", "FO973").note.includes("they say they delivered it") && state("FO973") === "shipped|-|-|-" && state("FO974") === "shipped|-|-|-", JSON.stringify([withRider.notes, withRider.matched, withRider.same, riderApplied.changed, state("FO973")]));
+    sql("delete from delivery_status_uploads where shipments = 2");
+
+    // a return pick-up ("R…") is not the order twice, and never moves it
+    const pickedUp = await ask([line("FO970", "Delivered", 1, 46038), line("FO970", "In OPS", 0, 46040, 1, { tracking: "R00000970", cod: 0 }), line("FO972", "In OPS", 0, 46040, 1, { tracking: "R00000972", cod: 0 }), line("FO9998", "In OPS", 0, 46040, 1, { tracking: "R00009998", cod: 0 })]);
+    const pickupLine = noteOf(pickedUp, "pickup", "FO970");
+    check("delivery status: a return pick-up is told apart: not a second parcel, not a step of the order; a delivered order that has one is pointed out", pickedUp.changed === 0 && groupOf(pickedUp, "twice") === "" && groupOf(pickedUp, "conflict") === "" && groupOf(pickedUp, "pickup") === "FO970" && pickupLine.note === "They are collecting FO970 back from the customer (R00000970). If the customer is sending it back, create a return on the order." && pickupLine.fix === undefined && pickedUp.matched === 2 && pickedUp.same === 2 && groupOf(pickedUp, "notOurs") === "FO9998", JSON.stringify(pickedUp.notes));
+
+    // a parcel that came back and was sent again is on its way again; two live parcels are a double
+    put("FO975", "confirmed");
+    const sentAgain = await ask([line("FO975", "Return to Origin", 2, 46037, 18, { tracking: "TD00000100" }), line("FO975", "Assigned to Driver", 1, 46039, 18, { tracking: "TD00000200" }), line("FO972", "Cancelled", 0, 46040, 18, { tracking: "TD00000300" }), line("FO972", "Collected", 1, 46036, 18, { tracking: "TD00000250" })]);
+    const doubled = await ask([line("FO975", "Collected", 0, 46039, 18, { tracking: "TD00000200" }), line("FO975", "Assigned to Driver", 1, 46039, 18, { tracking: "TD00000100" })]);
+    check("delivery status: the latest parcel is the order's last word; a booking they cancelled says nothing next to a live one", moveOf(sentAgain, "dispatched") === "FO975" && sentAgain.same === 1 && sentAgain.notes.length === 0 && sentAgain.moves[0].lines[0].their === "Assigned to Driver", JSON.stringify([sentAgain.moves, sentAgain.notes]));
+    check("delivery status: two parcels on their way for one order are a double, named by their tracking numbers", groupOf(doubled, "twice") === "FO975" && noteOf(doubled, "twice", "FO975").note === "FO975 is in their file 2 times (TD00000200, TD00000100). Ask them to remove the extra one, so it is not delivered or charged twice." && moveOf(doubled, "dispatched") === "FO975", JSON.stringify(doubled.notes));
+
+    // an exchange they booked by hand has no FO number: it is found through the shipment it exchanges
+    put("FO976", "delivered");
+    const swap = put("FO977", "confirmed", 0);
+    sql(`update orders set exchange_of_id = '${idOf("FO976")}' where id = '${swap}'`);
+    const byHand = [line("FO976", "Collected", 1, 46037, 18, { tracking: "TD00000976" }), line("", "Exchange & Delivered", 1, 46040, 18, { barcode: null, tracking: "TD00000999", shipperRef: "TD00000976 ( F0976)", cod: 0 })];
+    const swapPlan = await ask(byHand);
+    const lost = await ask([line("", "Exchange & Delivered", 1, 46040, 18, { barcode: null, tracking: "TD00000999", shipperRef: "TD00000976 ( F0976)", cod: 0 })]);
+    const swapBack = await ask([byHand[0], line("", "Return to Origin", 1, 46040, 18, { barcode: null, tracking: "TD00000999", shipperRef: "TD00000976 ( F0976)", cod: 0 })]);
+    check("delivery status: the exchange is the order made for it here; the order it exchanged is not called a disagreement", moveOf(swapPlan, "delivered") === "FO977" && swapPlan.matched === 2 && swapPlan.same === 1 && swapPlan.notes.length === 0 && groupOf(lost, "notOurs") === "TD00000999" && lost.notes[0].lines[0].note.includes("An exchange they booked by hand (for TD00000976), with no FO number.") && moveOf(swapBack, "returned") === "" && noteOf(swapBack, "conflict", "FO977")?.fix === "returned" && noteOf(swapBack, "conflict", "FO977").note.includes("of the exchange they booked by hand for FO977"), JSON.stringify([swapPlan.moves, swapPlan.notes, lost.notes, swapBack.notes]));
+
+    // another COD than the order's, while it can still be corrected
+    const otherCod = await ask([line("FO975", "Assigned to Driver", 1, 46039, 18, { cod: 80 }), line("FO970", "Delivered", 1, 46038, 18, { cod: 10 })]);
+    check("delivery status: a parcel on its way with another COD than the order's is pointed out", groupOf(otherCod, "cod") === "FO975" && noteOf(otherCod, "cod", "FO975").note === "COD: you have AED 100.00, they have AED 80.00. Ask them to correct it before it is delivered." && moveOf(otherCod, "dispatched") === "FO975", JSON.stringify(otherCod.notes));
+
+    // their spelling: a zero for the letter O, other words for "not picked up yet", a barcode that is no FO number
+    put("FO978", "new");
+    const spelled = await ask([line("FO978", "Pickup Scheduled", 0, 46039, 18, { barcode: "F0978" }), line("FO979", "Collected", 0, 46039, 18, { barcode: "FO979-2" })]);
+    check("delivery status: 'F0978' is FO978, a pick-up still to come is not a parcel they hold, and a barcode that is no FO number is said to be one", moveOf(spelled, "portal") === "FO978" && moveOf(spelled, "dispatched") === "" && spelled.notes[0].key === "notOurs" && spelled.notes[0].lines[0].note === "“FO979-2” is not an FO number, so this shipment can't be matched to an order.", JSON.stringify([spelled.moves, spelled.notes]));
+
+    // "Update" only does what the pop-up showed
+    const shown = await ask([line("FO975", "Assigned to Driver"), line("FO978", "To be Picked Up", 0)]);
+    sql("update orders set status = 'shipped', dispatched_at = now() where tracking_number = 'FO975'");
+    const behind = await ask([line("FO975", "Assigned to Driver"), line("FO978", "To be Picked Up", 0)], { apply: "1", stamp: shown.stamp });
+    const inStep = await ask([line("FO975", "Assigned to Driver"), line("FO978", "To be Picked Up", 0)], { apply: "1", stamp: behind.stamp });
+    check("delivery status: when orders changed since the file was read, nothing is updated until it was looked at again", shown.changed === 2 && behind.behind === true && behind.applied === false && behind.changed === 1 && inStep.applied === true && inStep.changed === 1 && state("FO978").startsWith("confirmed|To be Picked Up|"), JSON.stringify([shown.changed, behind.behind, behind.applied, behind.changed, inStep.applied, state("FO978")]));
+
+    // in the pop-up: the rider's order has its own list
+    await boss.locator("main:visible [data-upload-status]").click();
+    await box.locator("input[type=file]").setInputFiles({ ...asFile, buffer: makeXlsx([head, line("FO973", "To be Picked Up", 0), line("FO970", "Delivered", 1, 46038), line("FO970", "In OPS", 0, 46040, 1, { tracking: "R00000970", cod: 0 })]) });
+    await box.locator("[data-upload-summary]").waitFor();
+    const riderGroup = await flat(group("ownRider"));
+    const pickupGroup = await flat(group("pickup"));
+    check("delivery status: the pop-up lists a rider's order under 'With your own rider', and a return pick-up under 'Coming back from the customer'", riderGroup.startsWith("With your own rider (1)") && riderGroup.includes("FO973 Status Buyer Dispatched, with your rider → “To be Picked Up”") && (await buttonsOf("ownRider", "FO973")) === "Ignore" && pickupGroup.startsWith("Coming back from the customer (1)") && (await box.locator('[data-upload-group="notOurs"]').count()) === 0 && (await flat(box.locator("[data-upload-summary]"))) === "2 orders of yours in this file. None needs changing; 1 is already right. 2 lines need a look.", riderGroup + " / " + pickupGroup + " / " + (await flat(box.locator("[data-upload-summary]"))));
+    await boss.locator('[role=dialog]:visible button:has-text("Cancel")').last().click();
+    await boss.locator("[data-status-upload]").waitFor({ state: "detached" });
+    sql(`delete from users where id = '${ownRider}'`);
 
     sql(`delete from delivery_receipts where id = '${paid}'`);
     sql("delete from delivery_status_ignored");

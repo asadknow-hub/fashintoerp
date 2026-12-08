@@ -43,11 +43,8 @@ export async function POST(request: Request) {
     .where(eq(deliveryCompanies.active, true))
     .orderBy(asc(deliveryCompanies.name));
   const asked = String(form.get("companyId") ?? "");
-  const company = isUuid(asked)
-    ? { id: asked }
-    : companies.length === 1
-      ? companies[0]
-      : guessCompany(shipments, companies);
+  const looksLike = guessCompany(shipments, companies);
+  const company = isUuid(asked) ? { id: asked } : companies.length === 1 ? companies[0] : looksLike;
   if (!company) {
     return refuse(
       companies.length === 0
@@ -73,8 +70,14 @@ export async function POST(request: Request) {
     timezone,
     user: { id: user.id, name: user.name, role: user.role },
     apply: !act && form.get("apply") === "1",
+    stamp: said("stamp") || undefined,
     act,
   });
   if ("error" in plan) return refuse(plan.error);
-  return Response.json({ ...plan, companyId: company.id }, { headers: { "Cache-Control": "no-store" } });
+  // A file whose tracking numbers are plainly another company's.
+  const warning =
+    looksLike && looksLike.id !== company.id
+      ? `The tracking numbers in this file look like ${looksLike.name}'s, but ${plan.company} is chosen. Check the delivery company before you update the orders.`
+      : undefined;
+  return Response.json({ ...plan, companyId: company.id, warning }, { headers: { "Cache-Control": "no-store" } });
 }

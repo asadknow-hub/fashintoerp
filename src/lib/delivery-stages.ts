@@ -46,7 +46,15 @@ export type PlanLine = {
   fix?: StatusMove;
 };
 
-export type NoteKey = "conflict" | "notPicked" | "twice" | "notOurs";
+// What is not changed, and needs a look:
+//   conflict  – the two sides disagree
+//   notPicked – dispatched here, still to be picked up there
+//   ownRider  – with one of our own riders, and in their file too
+//   twice     – more than one parcel of theirs for one order
+//   cod       – they would collect another amount than the order says
+//   pickup    – they are collecting it back from the customer
+//   notOurs   – no order answers to their shipment
+export type NoteKey = "conflict" | "notPicked" | "ownRider" | "twice" | "cod" | "pickup" | "notOurs";
 
 export type StatusPlan = {
   company: string;
@@ -66,4 +74,11 @@ export type StatusPlan = {
   ignored: PlanLine[];
   // True once the orders were changed (not just looked at).
   applied: boolean;
+  // What "Update the orders" would do, in one word: sent back with it, so
+  // that it only does what was shown.
+  stamp: string;
+  // The orders changed since the pop-up was put together: nothing was done.
+  behind?: boolean;
+  // Something about the file itself to check before going on.
+  warning?: string;
 };

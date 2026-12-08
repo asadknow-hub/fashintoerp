@@ -26,9 +26,21 @@ const noteLooks: Record<NoteKey, { title: string; hint: string }> = {
     title: "Not picked up yet",
     hint: "Dispatched in your system, but they say it is still to be picked up. Not changed.",
   },
+  ownRider: {
+    title: "With your own rider",
+    hint: "These went out with your own rider, and the delivery company has them too. Not changed.",
+  },
   twice: {
     title: "Twice in their file",
-    hint: "The same FO number more than once: it could be delivered, and charged, twice.",
+    hint: "More than one parcel for the same FO number: it could be delivered, and charged, twice.",
+  },
+  cod: {
+    title: "Different COD",
+    hint: "They would collect another amount from the customer than your order says.",
+  },
+  pickup: {
+    title: "Coming back from the customer",
+    hint: "They have a return pick-up for an order that is simply Delivered in your system.",
   },
   notOurs: {
     title: "Not in your system",
@@ -82,7 +94,10 @@ export function UploadStatus({ companies }: { companies: { id: string; name: str
         const body = new FormData();
         body.set("file", chosen);
         if (company) body.set("companyId", company);
-        if (ask.type === "apply") body.set("apply", "1");
+        if (ask.type === "apply") {
+          body.set("apply", "1");
+          if (plan?.stamp) body.set("stamp", plan.stamp);
+        }
         if (ask.type === "fix") {
           body.set("fix", ask.line.orderId ?? "");
           body.set("to", ask.line.fix ?? "");
@@ -100,6 +115,13 @@ export function UploadStatus({ companies }: { companies: { id: string; name: str
           return;
         }
         const now = answer as Answer;
+        if (now.behind) {
+          setPlan({ ...now, behind: false });
+          setError(
+            "Some orders were changed by someone else since this file was read. Nothing was updated: this is how it stands now. Check it, then update again.",
+          );
+          return;
+        }
         // After the orders were brought up to date, a button on a line only
         // changes the lines that need a look.
         setPlan((before) =>
@@ -270,6 +292,11 @@ export function UploadStatus({ companies }: { companies: { id: string; name: str
               </p>
             )}
 
+            {plan?.warning && !plan.applied && (
+              <p role="alert" data-upload-warning className="rounded-xl bg-amber-50 px-3 py-2.5 font-semibold text-amber-900">
+                {plan.warning}
+              </p>
+            )}
             {plan && (
               <p
                 data-upload-summary
