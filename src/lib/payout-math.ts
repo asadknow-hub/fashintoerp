@@ -1,8 +1,42 @@
-// What a payout is made of, and the sum behind it. Shared by the server
-// (src/lib/payouts.ts) and the Payouts page.
+// Payouts: the company's bank. Shared by the server (src/lib/payouts.ts)
+// and the Payouts page.
 //
-//   money received − refunds − marketing since the last payout − stock used
-//   = profit
+// Money comes in on one of two sides: from the delivery companies (their
+// statements whose money arrived) and from our own riders (the cash they
+// handed over). Each side has its own sums:
+//
+//   profit   = money received − refunds − stock used − its share of marketing
+//   balance  = money received − refunds − the payouts drawn from it
+//
+// Marketing is one total for the business. It is shared between the two
+// sides by the money each one received.
+
+export type Side = "company" | "riders";
+export const SIDES: Side[] = ["company", "riders"];
+export const SIDE_NAME: Record<Side, string> = {
+  company: "Delivery Companies",
+  riders: "Private Riders",
+};
+
+export type SideSums = {
+  // Money that came in, and in how many payments (statements or handovers).
+  received: number;
+  payments: number;
+  // Sent back to customers.
+  refunds: number;
+  refundOrders: number;
+  // What the pieces of the delivered orders that money was for cost (less
+  // the pieces that came back into stock).
+  stock: number;
+  orders: number;
+  pieces: number;
+  unknownPieces: number;
+  // Payouts drawn from this side.
+  drawn: number;
+  draws: number;
+};
+
+export type Bank = { marketingTotal: number } & Record<Side, SideSums>;
 
 export type MoneyLine = {
   id: string;
@@ -15,49 +49,48 @@ export type MoneyLine = {
   href: string | null;
 };
 
+// A delivered order whose money came in.
 export type OrderLine = {
-  orderId: string | null;
+  orderId: string;
   order: string;
   customer: string | null;
   // The statement or the rider the money came through.
   via: string | null;
+  // What was collected from the customer, and what the delivery cost.
+  cod: number;
+  charge: number;
   pieces: number;
   unknownPieces: number;
-  amount: number;
-  backSeen: number;
+  // What its pieces cost.
+  stock: number;
 };
 
-export type Totals = {
-  companyMoney: number;
-  riderMoney: number;
-  refunds: number;
-  stockUsed: number;
-  stockBack: number;
-  orders: number;
-  pieces: number;
-  unknownPieces: number;
-};
+export type RefundLine = { orderId: string; order: string; customer: string | null; amount: number };
 
-export type OpenPayout = {
-  number: number;
-  marketingBefore: number;
-  statements: MoneyLine[];
-  handovers: MoneyLine[];
-  used: OrderLine[];
-  back: OrderLine[];
-  refunds: OrderLine[];
-  totals: Totals;
-  // What the figures were when they were shown, to be sent back on closing:
-  // if anything changed in between, the payout is not closed on old figures.
-  seen: string;
+// What is behind one side's figures.
+export type Breakdown = {
+  money: MoneyLine[];
+  orders: OrderLine[];
+  // How many orders there are in all (the list holds the newest ones).
+  orderCount: number;
+  refunds: RefundLine[];
 };
 
 export const cents = (value: number) => Math.round(value * 100) / 100;
 
-// Marketing since the last payout, and what is left.
-export function worked(totals: Totals, marketingTotal: number, marketingBefore: number) {
-  const marketing = cents(marketingTotal - marketingBefore);
-  const received = cents(totals.companyMoney + totals.riderMoney);
-  const stock = cents(totals.stockUsed - totals.stockBack);
-  return { received, marketing, stock, profit: cents(received - totals.refunds - marketing - stock) };
+// The marketing total, shared by the money each side received (half each
+// while nothing has come in). The two shares add up to the total exactly.
+export function marketingShares(bank: Pick<Bank, Side | "marketingTotal">): Record<Side, number> {
+  const all = bank.company.received + bank.riders.received;
+  const company = cents(all > 0 ? (bank.marketingTotal * bank.company.received) / all : bank.marketingTotal / 2);
+  return { company, riders: cents(bank.marketingTotal - company) };
+}
+
+// One side's profit and what is left in its balance.
+export function worked(side: SideSums, marketing: number) {
+  return {
+    marketing,
+    profit: cents(side.received - side.refunds - side.stock - marketing),
+    balance: cents(side.received - side.refunds - side.drawn),
+  };
 }

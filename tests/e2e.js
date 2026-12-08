@@ -1607,7 +1607,7 @@ const waMessage = (id, text) => ({
     const salaryLines = (await books2.locator("[data-transactions]:visible tbody tr").evaluateAll((rows) => rows.map((row) => row.innerText.replace(/\s+/g, " ").trim()))).join(" || ");
     check("salary: Accounts lists the advance and what was paid on pay day, by who paid", salaryLines.includes("− AED 3,000.00 Salary: Temp Renamed · PAY-1002 (advance deducted) Test Owner") && salaryLines.includes("− AED 500.00 Salary advance: Temp Renamed · ADV-1001 Test Owner") && (await flatText(books2.locator("[data-account-totals]"))).includes("Money out − AED 3,500.00"), salaryLines);
     await books2.goto(BASE + "/accounts/payouts");
-    await books2.locator("[data-payout-open]:visible").waitFor();
+    await books2.locator("[data-bank]:visible").waitFor();
     check("salary: Payouts leaves salaries out", !(await flatText(books2.locator("main:visible"))).includes("Salar"));
     await books2.close();
     check("salary: paying is in the activity log", sqlNow("select string_agg(summary, ' / ' order by at) from audit_log where action like 'salary.%'").includes("Gave Temp Renamed an advance of AED 500.00 (ADV-1001, cash, ") && sqlNow("select summary from audit_log where action = 'salary.paid'").includes("Paid Temp Renamed a salary of AED 3,500.00 (PAY-1002, bank transfer, ") && sqlNow("select summary from audit_log where action = 'salary.paid'").endsWith("AED 500.00 of advances deducted"));
@@ -1901,8 +1901,8 @@ const waMessage = (id, text) => ({
   // Payouts took the place of the P&L (its own tests are in e2e-payouts.js)
   await page.click('[data-sidebar] nav a:text-is("Payouts")');
   await page.waitForURL(BASE + "/accounts/payouts");
-  await page.locator("[data-payout-open]:visible").waitFor();
-  check("Payouts: it opens from the menu, with the open payout and the list of closed ones", (await text1(page.locator("[data-payout-open]:visible h2"))).startsWith("Open Payout 1") && (await page.locator("[data-payouts-past]:visible").count()) === 1 && (await page.locator('[data-sidebar] nav a:text-is("P&L")').count()) === 0);
+  await page.locator("[data-bank]:visible").waitFor();
+  check("Payouts: it opens from the menu, with the company bank and the list of payouts made", (await text1(page.locator("[data-bank]:visible h2"))) === "Company Bank" && (await page.locator("[data-bank]:visible [data-create-payout]").count()) === 2 && (await page.locator("[data-payouts-past]:visible").count()) === 1 && (await page.locator('[data-sidebar] nav a:text-is("P&L")').count()) === 0);
   await page.goto(BASE + "/accounts/pnl?period=all");
   await page.waitForURL(BASE + "/accounts/payouts");
   check("Payouts: the old P&L address lands there", true);
@@ -2535,7 +2535,7 @@ const waMessage = (id, text) => ({
   const companiesNow = sqlOne("select string_agg(name, ' / ' order by name) || '|' || count(*) from delivery_companies where active").split("|");
   const bundleCard = boardBox.locator(`[data-card="${bundleNo}"]`);
   const boardCardText = (await bundleCard.innerText()).replace(/\s+/g, " ");
-  check("board: one column per step, with the open orders as cards", (await boardBox.locator("h2").allInnerTexts()).join("|") === `New|Assigned to Riders|${Number(companiesNow[1]) <= 2 ? `Created in ${companiesNow[0]}` : "Created in delivery system"}|Dispatched|Delivered` && (await lane("riders").locator("h2").count()) === 1 && (await lane("company").locator("h2").count()) === 1 && (await lane("company").evaluate((el) => parseFloat(getComputedStyle(el).borderLeftWidth) <= 1 && el.getBoundingClientRect().left >= el.previousElementSibling.getBoundingClientRect().right + 8)) && (await countIn("new")) === "2" && (await countIn("portal")) === "0" && /^FO\d+ Bundle Buyer • COD: AED 8,500\.00$/.test(boardCardText), boardCardText);
+  check("board: one column per step, with the open orders as cards", (await boardBox.locator("h2").allInnerTexts()).join("|") === `New|On hold for packing|Assigned to Riders|${Number(companiesNow[1]) <= 2 ? `Created in ${companiesNow[0]}` : "Created in delivery system"}|Dispatched|Delivered` && (await lane("riders").locator("h2").count()) === 1 && (await lane("company").locator("h2").count()) === 1 && (await lane("company").evaluate((el) => parseFloat(getComputedStyle(el).borderLeftWidth) <= 1 && el.getBoundingClientRect().left >= el.previousElementSibling.getBoundingClientRect().right + 8)) && (await countIn("new")) === "2" && (await countIn("portal")) === "0" && /^FO\d+ Bundle Buyer • COD: AED 8,500\.00$/.test(boardCardText), boardCardText);
   // each column has a sort button: highest FO number first, until it is pressed
   {
     const namesIn = async (stage) => (await column(stage).locator("[data-card] b").allInnerTexts()).map((name) => Number(name.replace(/\D/g, "")));
@@ -2546,7 +2546,7 @@ const waMessage = (id, text) => ({
     const turned = await namesIn("new");
     const others = await boardBox.locator('[data-column-sort="desc"]').count();
     await sortNew.click();
-    check("board: every column has a sort button, highest FO number first by default", (await boardBox.locator("[data-column-sort]").count()) === 5 && was === "desc" && first.length === 2 && first[0] > first[1] && turned[0] < turned[1] && turned.join() === [...first].reverse().join() && others === 4 && (await namesIn("new")).join() === first.join(), first.join() + " -> " + turned.join());
+    check("board: every column has a sort button, highest FO number first by default", (await boardBox.locator("[data-column-sort]").count()) === 6 && was === "desc" && first.length === 2 && first[0] > first[1] && turned[0] < turned[1] && turned.join() === [...first].reverse().join() && others === 5 && (await namesIn("new")).join() === first.join(), first.join() + " -> " + turned.join());
   }
   // the stock list: what a column's orders need, added up, with no order numbers
   {
@@ -3009,7 +3009,7 @@ const waMessage = (id, text) => ({
   await staffEdit.waitFor();
   const staffFields = (await staffEdit.locator("input").evaluateAll((els) => els.map((el) => el.name))).join(",");
   const staffView = { pencil: staffTitle, fields: staffFields, del: await staffEdit.locator('button:has-text("Delete Order")').count(), role: (await page.locator("[data-role]").innerText()).trim(), nav: await page.locator('[data-sidebar] nav a:text-is("Staff")').count() };
-  check("staff: can open every detail of an order to correct it, but can't delete it", staffView.pencil === 1 && staffView.fields === "ref,orderDate,cod,shippingFee,name,phone,phone2,country,city,area,street,instruction" && staffView.del === 0 && staffView.role === "Staff" && staffView.nav === 0, JSON.stringify(staffView));
+  check("staff: can open every detail of an order to correct it, but can't delete it", staffView.pencil === 1 && staffView.fields === "ref,orderDate,cod,shippingFee,name,phone,phone2,country,city,area,street,instruction,giftAsked,giftNote" && staffView.del === 0 && staffView.role === "Staff" && staffView.nav === 0, JSON.stringify(staffView));
   await staffEdit.locator('button:has-text("Close")').click();
 
   // a System Admin can edit every detail of an order, and delete it
@@ -3025,7 +3025,7 @@ const waMessage = (id, text) => ({
   const adminEdit = admin.locator("[data-edit-order]:visible");
   await adminEdit.waitFor();
   const adminFields = (await adminEdit.locator("input").evaluateAll((els) => els.map((el) => el.name))).join(",");
-  check("admin: the pencil opens every detail of the order", adminFields === "ref,orderDate,cod,shippingFee,name,phone,phone2,country,city,area,street,instruction" && (await adminEdit.locator("[name=name]").inputValue()) === "Sara Khan" && (await adminEdit.locator("[name=cod]").inputValue()) === "69.00", adminFields);
+  check("admin: the pencil opens every detail of the order", adminFields === "ref,orderDate,cod,shippingFee,name,phone,phone2,country,city,area,street,instruction,giftAsked,giftNote" && (await adminEdit.locator("[name=name]").inputValue()) === "Sara Khan" && (await adminEdit.locator("[name=cod]").inputValue()) === "69.00", adminFields);
   await adminEdit.locator("[name=name]").fill("");
   await adminEdit.locator('button:has-text("Save")').click();
   await adminEdit.locator('[role=alert]:has-text("Enter the receiver\'s name.")').waitFor();

@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, Ban, ChevronDown, ListChecks, Printer, Repeat, Undo2 } from "lucide-react";
+import { ArrowLeft, Ban, ChevronDown, Gift, ListChecks, Printer, Repeat, Undo2 } from "lucide-react";
 import { IntentLink as Link } from "@/components/intent-link";
 import { startTransition, useActionState, useEffect, useState, useTransition } from "react";
 import { CopyButton } from "@/components/copy-button";
@@ -97,6 +97,8 @@ export type OrderCard = {
   // the other, or neither), written out with who did it. Only where the
   // pop-up may change it.
   packing?: { packedAt: string | null; holdAt: string | null };
+  // A gift goes into the parcel: what it is, written out ("Scarf (size M)").
+  gift?: string | null;
   // The rest of what was typed on the order, shown in the pop-up beside
   // the steps with a copy button each (the board sends it; the list has
   // all of this in its own columns).
@@ -189,6 +191,7 @@ export function StepsModal({
   currency,
   preset,
   way,
+  hold,
   start = "steps",
   limited = false,
   onClose,
@@ -197,6 +200,9 @@ export function StepsModal({
   companies: Company[];
   currency: string;
   preset?: Stage;
+  // The card was dropped on the list "On hold for packing" (true), or
+  // taken out of it (false): the pop-up opens with that ticked or not.
+  hold?: boolean;
   // With `preset`: the way out to open on (the card was dropped on the
   // riders' list, or on the delivery company's).
   way?: Way;
@@ -247,9 +253,9 @@ export function StepsModal({
   );
   // Packing: packed, or on hold for packing (never both). A parcel that
   // goes out is no longer on hold.
-  const [packed, setPacked] = useState(!!order.packing?.packedAt);
+  const [packed, setPacked] = useState(!!order.packing?.packedAt && hold !== true);
   const [onHold, setOnHold] = useState(
-    !!order.packing?.holdAt && !(preset ? rank[preset] >= 2 : order.dispatchedAt !== null),
+    (hold ?? !!order.packing?.holdAt) && !(preset ? rank[preset] >= 2 : order.dispatchedAt !== null),
   );
   const [companyId, setCompanyId] = useState(
     order.companyId ?? (companies.length === 1 ? companies[0].id : ""),
@@ -1110,6 +1116,14 @@ function Facts({ order, facts }: { order: OrderCard; facts: OrderFacts }) {
             <EditInstruction orderId={order.id} name={order.name} instruction={facts.instruction} />
           </dd>
         </div>
+        {order.gift && (
+          <div className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-2 py-1.5" data-facts-gift>
+            <dt className="text-xs leading-5 text-stone-500">Gift</dt>
+            <dd className="flex min-w-0 items-start gap-1.5 font-semibold break-words text-pink-700">
+              <Gift className="mt-0.5 size-4 shrink-0" /> {order.gift}
+            </dd>
+          </div>
+        )}
         {line("Note", facts.note)}
         {line("Delivery by", order.company)}
         {facts.awb && <AwbLine orderId={order.id} awb={facts.awb} />}

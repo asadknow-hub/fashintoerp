@@ -7,6 +7,7 @@ import {
   CalendarDays,
   Check,
   ChevronDown,
+  Gift,
   Globe,
   Hash,
   MapPin,
@@ -38,6 +39,7 @@ import {
 } from "react";
 import type { ActionState } from "@/components/action-form";
 import { cameFromInside } from "@/lib/came-from";
+import { GIFT_SIZES } from "@/lib/gift";
 import { colorDot } from "@/lib/colors";
 import {
   cleanPhone,
@@ -667,6 +669,10 @@ type Draft = {
   // Empty while the COD simply follows the order total.
   cod: string;
   instruction: string;
+  // "Add a gift": ticked, what it is, and its size.
+  gift?: boolean;
+  giftNote?: string;
+  giftSize?: string;
   notes: string;
   // True while the description is the one written out from the items.
   notesAuto?: boolean;
@@ -864,6 +870,10 @@ function Editor({
   const [cod, setCod] = useState(draft?.cod ?? defaults.cod);
   // Empty to begin with: a saved line can be picked, or anything typed.
   const [instruction, setInstruction] = useState(draft?.instruction ?? "");
+  // "Add a gift": something that goes into the parcel for free.
+  const [gift, setGift] = useState(draft?.gift === true);
+  const [giftNote, setGiftNote] = useState(draft?.giftNote ?? "");
+  const [giftSize, setGiftSize] = useState(draft?.giftSize ?? "");
   // The description writes itself from the items until someone types their own.
   const [notes, setNotes] = useState(draft?.notes ?? "");
   const [notesAuto, setNotesAuto] = useState(draft ? draft.notesAuto !== false : true);
@@ -884,7 +894,8 @@ function Editor({
       customer.street ||
       (shipperRef && !refAuto) ||
       (notes && !notesAuto) ||
-      instruction
+      instruction ||
+      gift
     );
 
   // Keep a copy of everything typed, so a refresh doesn't lose it.
@@ -900,6 +911,9 @@ function Editor({
             shippingFee,
             cod,
             instruction,
+            gift,
+            giftNote,
+            giftSize,
             notes,
             notesAuto,
             orderDate,
@@ -917,6 +931,9 @@ function Editor({
     shippingFee,
     cod,
     instruction,
+    gift,
+    giftNote,
+    giftSize,
     notes,
     notesAuto,
     orderDate,
@@ -993,6 +1010,9 @@ function Editor({
     setShippingFee("");
     setCod(defaults.cod);
     setInstruction("");
+    setGift(false);
+    setGiftNote("");
+    setGiftSize("");
     setNotes("");
     setNotesAuto(true);
     setExisting(null);
@@ -2276,6 +2296,60 @@ function Editor({
               )}
             </span>
           </label>
+
+          {/* A gift in the parcel: what it is, and its size if it has one. */}
+          <div
+            data-gift
+            className={
+              "rounded-xl border px-3 py-2.5 " + (gift ? "border-pink-200 bg-pink-50" : "border-stone-200 bg-white")
+            }
+          >
+            <label className="flex cursor-pointer items-center gap-2.5 text-sm font-bold">
+              <input
+                type="checkbox"
+                name="gift"
+                value="1"
+                checked={gift}
+                onChange={(event) => setGift(event.target.checked)}
+                className="size-4 accent-pink-600"
+              />
+              <Gift className={"size-[18px] " + (gift ? "text-pink-600" : "text-stone-500")} />
+              Add a gift
+            </label>
+            {gift && (
+              <div className="mt-2.5 grid gap-2.5 sm:grid-cols-[1fr_9rem]">
+                <label className="block">
+                  <Label required>Gift</Label>
+                  <input
+                    name="giftNote"
+                    aria-label="Gift"
+                    value={giftNote}
+                    onChange={(event) => setGiftNote(event.target.value)}
+                    maxLength={120}
+                    placeholder="What goes in the parcel as a gift"
+                    className="input w-full"
+                  />
+                </label>
+                <label className="block">
+                  <Label>Size</Label>
+                  <select
+                    name="giftSize"
+                    aria-label="Gift size"
+                    value={giftSize}
+                    onChange={(event) => setGiftSize(event.target.value)}
+                    className="input w-full"
+                  >
+                    <option value="">No size</option>
+                    {GIFT_SIZES.map((size) => (
+                      <option key={size} value={size}>
+                        {size}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="card ml-auto w-full max-w-md p-3 text-sm" data-summary>

@@ -1,5 +1,5 @@
 import { and, asc, count, desc, eq, exists, ilike, inArray, isNotNull, or, type SQL, sql } from "drizzle-orm";
-import { ArrowDown, ArrowUp, ArrowUpDown, Columns3, List, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Columns3, Gift, List, X } from "lucide-react";
 import { IntentLink as Link } from "@/components/intent-link";
 import { redirect } from "next/navigation";
 import { ClickableRow } from "@/components/clickable-row";
@@ -37,6 +37,7 @@ import {
   sortSizes,
   variantLabel,
 } from "@/lib/format";
+import { giftWords } from "@/lib/gift";
 import { cityCode } from "@/lib/locations";
 import { dayLabel, realDay } from "@/lib/salary";
 import { getPrefs } from "@/lib/settings";
@@ -344,6 +345,8 @@ export default async function OrdersPage({
         packedByName: orders.packedByName,
         packHoldAt: orders.packHoldAt,
         packHoldByName: orders.packHoldByName,
+        giftNote: orders.giftNote,
+        giftSize: orders.giftSize,
         ref: orders.trackingNumber,
         instruction: orders.instruction,
         // The latest note on the order.
@@ -628,6 +631,7 @@ export default async function OrdersPage({
     exported: row.status === "new" && row.awbExportedAt !== null,
     ownAwb: ownAwb(row),
     packing: packing(row),
+    gift: row.giftNote ? giftWords(row.giftNote, row.giftSize) : null,
     // The board's pop-up shows the rest of the order too.
     ...(board && {
       facts: {
@@ -1075,6 +1079,15 @@ export default async function OrdersPage({
                           className="mt-1 mr-1 inline-block rounded bg-red-100 px-1.5 py-0.5 text-[11px] font-semibold whitespace-nowrap text-red-800"
                         >
                           On hold for packing
+                        </span>
+                      )}
+                      {row.giftNote && (
+                        <span
+                          data-gift
+                          title={`Gift: ${giftWords(row.giftNote, row.giftSize)}`}
+                          className="mt-1 mr-1 inline-flex items-center gap-1 rounded bg-pink-100 px-1.5 py-0.5 align-bottom text-[11px] font-semibold whitespace-nowrap text-pink-800"
+                        >
+                          <Gift className="size-3" /> Gift
                         </span>
                       )}
                     </td>

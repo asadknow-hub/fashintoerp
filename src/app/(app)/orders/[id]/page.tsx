@@ -6,6 +6,7 @@ import {
   Bike,
   Check,
   Clock,
+  Gift,
   NotebookPen,
   Package,
   ReceiptText,
@@ -16,6 +17,7 @@ import {
   UserRound,
   Wallet,
 } from "lucide-react";
+import { giftWords } from "@/lib/gift";
 import { IntentLink as Link } from "@/components/intent-link";
 import { notFound, redirect } from "next/navigation";
 import { ActionForm } from "@/components/action-form";
@@ -350,6 +352,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
     dispatchedAt: when(order.dispatchedAt),
     deliveredAt: when(order.deliveredAt),
     deliveryCharge: order.deliveryCharge === null ? null : Number(order.deliveryCharge),
+    gift: order.giftNote ? giftWords(order.giftNote, order.giftSize) : null,
     packing: {
       packedAt: order.packedAt
         ? `${when(order.packedAt)}${order.packedByName ? ` by ${order.packedByName}` : ""}`
@@ -469,6 +472,8 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
       cod: cod.toFixed(2),
       shippingFee: delivery.toFixed(2),
       instruction: order.instruction ?? "",
+      giftNote: order.giftNote ?? "",
+      giftSize: order.giftSize ?? "",
     },
     // Pieces a delete could put back: those still out there for this order
     // (not what is already back, what the customer keeps, or what was
@@ -979,6 +984,14 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                 <div className={detail}>
                   <dt className="text-stone-500">Instruction</dt>
                   <dd>{order.instruction}</dd>
+                </div>
+              )}
+              {order.giftNote && (
+                <div className={detail} data-order-gift>
+                  <dt className="text-stone-500">Gift</dt>
+                  <dd className="flex items-center gap-1.5 font-semibold text-pink-700">
+                    <Gift className="size-4 shrink-0" /> {giftWords(order.giftNote, order.giftSize)}
+                  </dd>
                 </div>
               )}
               {company && (

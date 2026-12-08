@@ -68,7 +68,7 @@ export const boardPulse = () =>
             || (o.rider_failed_at is not null)::text || (o.awb_exported_at is not null)::text
             || o.cod_amount::text || coalesce(o.instruction, '') || coalesce(o.rider_scheduled_for::text, '')
             || (o.packed_at is not null)::text || (o.pack_hold_at is not null)::text
-            || coalesce(o.own_awb_at::text, ''),
+            || coalesce(o.own_awb_at::text, '') || coalesce(o.gift_note, '') || coalesce(o.gift_size, ''),
           ',' order by o.id)
         from orders o
         where o.status in ('new', 'confirmed', 'packed', 'shipped')

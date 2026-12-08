@@ -59,6 +59,7 @@ import {
   releasePieces,
   undoExchange,
 } from "@/lib/held-pieces";
+import { GIFT_SIZES, giftWords } from "@/lib/gift";
 import { nextRefNumber } from "@/lib/order-ref";
 import { getPrefs } from "@/lib/settings";
 import { changeStock, piecesShort, StockError } from "@/lib/stock";
@@ -227,11 +228,27 @@ function readLines(form: FormData): Line[] | null {
   return [...merged.values()];
 }
 
+// "Add a gift": what it is, and its size when it has one. Nothing when the
+// box is not ticked.
+function readGift(
+  form: FormData,
+  ticked = form.get("gift") === "1",
+): { note: string | null; size: string | null } | { error: string } {
+  if (!ticked) return { note: null, size: null };
+  const note = upTo(120, text(form, "giftNote").replace(/\s+/g, " "));
+  const size = text(form, "giftSize").toUpperCase();
+  if (!note) return { error: "Write what the gift is, or untick \"Add a gift\"." };
+  if (size && !(GIFT_SIZES as readonly string[]).includes(size)) return { error: "Choose the gift's size from the list." };
+  return { note, size: size || null };
+}
+
 export async function createOrder(
   _state: ActionState,
   form: FormData,
 ): Promise<ActionState> {
   const user = await requireUser();
+  const gift = readGift(form);
+  if ("error" in gift) return { error: gift.error };
   const name = upTo(120, text(form, "name"));
   const phone = localPhone(text(form, "phone")) || null;
   const phone2 = cleanPhone(text(form, "phone2")) || null;
@@ -416,6 +433,8 @@ export async function createOrder(
           codAmount,
           total: total.toFixed(2),
           instruction: upTo(300, text(form, "instruction")) || null,
+          giftNote: gift.note,
+          giftSize: gift.size,
           // A description left as written from the items is not kept: the
           // list and the order page write it from the items themselves.
           notes: form.get("notesAuto") === "1" ? null : upTo(2000, text(form, "notes")) || null,
@@ -606,6 +625,10 @@ export async function editOrder(
   const street = upTo(300, text(form, "street")) || null;
   const codAmount = amount(form, "cod");
   const shippingFee = amount(form, "shippingFee");
+  // The gift, when the form has its boxes.
+  // (On the Edit Order pop-up an empty box means no gift.)
+  const gift = form.has("giftAsked") ? readGift(form, text(form, "giftNote") !== "") : null;
+  if (gift && "error" in gift) return { error: gift.error };
   if (full) {
     if (!name) return { error: "Enter the receiver's name." };
     if (!phone) return { error: "Enter the receiver's mobile number." };
@@ -637,6 +660,8 @@ export async function editOrder(
           codAmount: orders.codAmount,
           shippingFee: orders.shippingFee,
           instruction: orders.instruction,
+          giftNote: orders.giftNote,
+          giftSize: orders.giftSize,
         })
         .from(orders)
         .where(eq(orders.id, orderId))
@@ -678,6 +703,13 @@ export async function editOrder(
         changed("COD", formatMoney(order.codAmount), formatMoney(codAmount));
         changed("delivery fee", formatMoney(order.shippingFee), formatMoney(shippingFee));
         changed("instruction", order.instruction, upTo(300, text(form, "instruction")) || null);
+        if (gift) {
+          changed(
+            "gift",
+            order.giftNote ? giftWords(order.giftNote, order.giftSize) : null,
+            gift.note ? giftWords(gift.note, gift.size) : null,
+          );
+        }
         await tx
           .update(customers)
           .set({ name, phone, phone2, country, city, area, address: street })
@@ -703,6 +735,7 @@ export async function editOrder(
           shippingFee,
           total: (Number(items.net) + Number(shippingFee)).toFixed(2),
           instruction: upTo(300, text(form, "instruction")) || null,
+          ...(gift ? { giftNote: gift.note, giftSize: gift.size } : {}),
         };
         paidNow =
           Number(codAmount) > 0 || order.exchangeOfId

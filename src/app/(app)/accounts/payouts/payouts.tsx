@@ -4,49 +4,53 @@ import {
   Archive,
   Bike,
   Coins,
+  HandCoins,
   Inbox,
-  Info,
+  Landmark,
+  ListOrdered,
   LoaderCircle,
-  Lock,
   Megaphone,
   Package,
-  RotateCcw,
+  Save,
+  Trash2,
   TrendingUp,
   Truck,
   Undo2,
-  Wallet,
 } from "lucide-react";
 import { useEffect, useState, useTransition } from "react";
 import { confirmBox } from "@/components/ask";
 import { IntentLink as Link } from "@/components/intent-link";
 import { Modal } from "@/components/modal";
 import { formatMoney, plainNumber } from "@/lib/format";
-import { cents, type MoneyLine, type OpenPayout, type OrderLine, worked } from "@/lib/payout-math";
-import { closePayout, type PayoutReport, payoutReport, undoPayout } from "./actions";
+import {
+  type Bank,
+  type Breakdown,
+  cents,
+  marketingShares,
+  type MoneyLine,
+  type OrderLine,
+  type RefundLine,
+  SIDE_NAME,
+  SIDES,
+  type Side,
+  worked,
+} from "@/lib/payout-math";
+import { createPayout, payoutBreakdown, removePayout, saveMarketing } from "./actions";
 
-// The Payouts page: the open payout on top (with the box for the marketing
-// total and "Close payout"), and the closed ones under it. Every figure
-// opens the list behind it.
+// The Payouts page: the company's bank. The delivery companies on one side
+// and our own riders on the other, each with the money it received, its
+// stock, its share of marketing, its profit, and its balance with "Create a
+// Payout". Under them, the payouts that were made.
 
-export type ClosedPayout = {
+export type MadePayout = {
   id: string;
   number: number;
-  closed: string;
+  side: Side;
+  amount: number;
+  note: string;
+  on: string;
   by: string;
-  note: string | null;
-  received: number;
-  refunds: number;
-  marketing: number;
-  marketingTotal: number;
-  stock: number;
-  profit: number;
-  orders: number;
-  pieces: number;
-  unknownPieces: number;
 };
-
-// Which part of the list behind a payout is shown.
-type Part = "all" | "money" | "stock" | "refunds";
 
 const few = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 const dayLabel = (day: string | null) =>
@@ -58,8 +62,9 @@ const dayLabel = (day: string | null) =>
         year: "numeric",
       })
     : "—";
+const SIDE_ICON = { company: Truck, riders: Bike };
 
-/* ---------- The lists behind a payout ---------- */
+/* ---------- The breakdown of a side ---------- */
 
 function MoneyTable({ lines, currency }: { lines: MoneyLine[]; currency: string }) {
   const total = cents(lines.reduce((sum, line) => sum + line.amount, 0));
@@ -107,17 +112,11 @@ function MoneyTable({ lines, currency }: { lines: MoneyLine[]; currency: string 
   );
 }
 
-function OrderTable({
-  lines,
-  kind,
-  currency,
-}: {
-  lines: OrderLine[];
-  kind: "used" | "back" | "refunds";
-  currency: string;
-}) {
-  const total = cents(lines.reduce((sum, line) => sum + line.amount, 0));
-  const used = kind === "used";
+// The delivered orders the money was for: what was collected, the delivery
+// charge and the stock cost of each.
+function OrderTable({ lines, currency }: { lines: OrderLine[]; currency: string }) {
+  const sum = (pick: (line: OrderLine) => number) => cents(lines.reduce((total, line) => total + pick(line), 0));
+  const money = (value: number) => formatMoney(value, currency);
   return (
     <div className="overflow-x-auto rounded-xl border border-stone-200">
       <table className="w-full text-sm">
@@ -125,56 +124,54 @@ function OrderTable({
           <tr className="bg-stone-50 text-left text-xs text-stone-600">
             <th className="px-3 py-1.5 font-semibold">Order</th>
             <th className="px-3 py-1.5 font-semibold">Customer</th>
-            {kind !== "refunds" && <th className="px-3 py-1.5 font-semibold">Paid through</th>}
-            {used && <th className="px-3 py-1.5 text-right font-semibold">Pieces</th>}
-            <th className="px-3 py-1.5 text-right font-semibold">
-              {used ? "Cost" : kind === "back" ? "Cost that came back" : "Refund"}
-            </th>
+            <th className="px-3 py-1.5 font-semibold">Paid through</th>
+            <th className="px-3 py-1.5 text-right font-semibold">Collected</th>
+            <th className="px-3 py-1.5 text-right font-semibold">Delivery charge</th>
+            <th className="px-3 py-1.5 text-right font-semibold">Stock cost</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-stone-100">
-          {lines.map((line, at) => (
-            <tr key={(line.orderId ?? line.order) + at} data-report-line={kind}>
+          {lines.map((line) => (
+            <tr key={line.orderId} data-report-line="order">
               <td className="px-3 py-1.5 font-semibold whitespace-nowrap">
-                {line.orderId ? (
-                  <a
-                    href={`/orders/${line.orderId}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-brand hover:underline"
-                  >
-                    {line.order}
-                  </a>
-                ) : (
-                  line.order
-                )}
+                <a
+                  href={`/orders/${line.orderId}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-brand hover:underline"
+                >
+                  {line.order}
+                </a>
               </td>
-              <td className="max-w-44 truncate px-3 py-1.5">{line.customer ?? "—"}</td>
-              {kind !== "refunds" && <td className="max-w-48 truncate px-3 py-1.5">{line.via ?? "—"}</td>}
-              {used && (
-                <td className="px-3 py-1.5 text-right tabular-nums">
-                  {line.pieces}
+              <td className="max-w-40 truncate px-3 py-1.5">{line.customer ?? "—"}</td>
+              <td className="max-w-44 truncate px-3 py-1.5">{line.via ?? "—"}</td>
+              <td className="px-3 py-1.5 text-right tabular-nums">{money(line.cod)}</td>
+              <td className="px-3 py-1.5 text-right tabular-nums text-rose-700">− {money(line.charge)}</td>
+              <td className="px-3 py-1.5 text-right font-bold tabular-nums">
+                {money(line.stock)}
+                <span className="block text-xs font-normal text-stone-500">
+                  {few(line.pieces, "piece")}
                   {line.unknownPieces > 0 && (
-                    <span className="block text-xs text-amber-700">{line.unknownPieces} with no cost price</span>
+                    <span className="text-amber-700"> · {line.unknownPieces} with no cost price</span>
                   )}
-                </td>
-              )}
-              <td className="px-3 py-1.5 text-right font-bold tabular-nums">{formatMoney(line.amount, currency)}</td>
+                </span>
+              </td>
             </tr>
           ))}
         </tbody>
         <tfoot>
           <tr className="bg-brand-100 font-bold">
-            <td className="px-3 py-1.5" colSpan={kind === "refunds" ? 2 : 3}>
+            <td className="px-3 py-1.5" colSpan={3}>
               {few(lines.length, "order")}
             </td>
-            {used && (
-              <td className="px-3 py-1.5 text-right tabular-nums">
-                {lines.reduce((sum, line) => sum + line.pieces, 0)}
-              </td>
-            )}
-            <td className="px-3 py-1.5 text-right tabular-nums" data-report-total={kind}>
-              {formatMoney(total, currency)}
+            <td className="px-3 py-1.5 text-right tabular-nums" data-report-total="cod">
+              {money(sum((line) => line.cod))}
+            </td>
+            <td className="px-3 py-1.5 text-right tabular-nums" data-report-total="charge">
+              − {money(sum((line) => line.charge))}
+            </td>
+            <td className="px-3 py-1.5 text-right tabular-nums" data-report-total="stock">
+              {money(sum((line) => line.stock))}
             </td>
           </tr>
         </tfoot>
@@ -183,91 +180,116 @@ function OrderTable({
   );
 }
 
-function ReportBox({
-  title,
-  subtitle,
-  part,
-  ready,
-  payoutId,
+function RefundTable({ lines, currency }: { lines: RefundLine[]; currency: string }) {
+  return (
+    <div className="overflow-x-auto rounded-xl border border-stone-200">
+      <table className="w-full text-sm">
+        <thead>
+          <tr className="bg-stone-50 text-left text-xs text-stone-600">
+            <th className="px-3 py-1.5 font-semibold">Order</th>
+            <th className="px-3 py-1.5 font-semibold">Customer</th>
+            <th className="px-3 py-1.5 text-right font-semibold">Refund</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-stone-100">
+          {lines.map((line) => (
+            <tr key={line.orderId} data-report-line="refund">
+              <td className="px-3 py-1.5 font-semibold whitespace-nowrap">
+                <a
+                  href={`/orders/${line.orderId}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-brand hover:underline"
+                >
+                  {line.order}
+                </a>
+              </td>
+              <td className="px-3 py-1.5">{line.customer ?? "—"}</td>
+              <td className="px-3 py-1.5 text-right font-bold tabular-nums">{formatMoney(line.amount, currency)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function BreakdownBox({
+  side,
+  figures,
   currency,
   onClose,
 }: {
-  title: string;
-  subtitle: string;
-  part: Part;
-  // The open payout's lists are on the page already; a closed one's are
-  // fetched when it is opened.
-  ready: PayoutReport | null;
-  payoutId: string | null;
+  side: Side;
+  // The side's figures as the page shows them: [name, amount written out].
+  figures: [string, string][];
   currency: string;
   onClose: () => void;
 }) {
-  const [report, setReport] = useState<PayoutReport | null>(ready);
+  const [found, setFound] = useState<Breakdown | null>(null);
   const [error, setError] = useState(false);
   useEffect(() => {
-    if (ready || !payoutId) return;
     let live = true;
-    payoutReport(payoutId).then(
-      (found) => live && (found ? setReport(found) : setError(true)),
+    payoutBreakdown(side).then(
+      (lists) => live && (lists ? setFound(lists) : setError(true)),
       () => live && setError(true),
     );
     return () => {
       live = false;
     };
-  }, [ready, payoutId]);
+  }, [side]);
 
-  const shows = (which: Part) => part === "all" || part === which;
-  const money = report ? [...report.statements, ...report.handovers] : [];
   return (
-    <Modal wide title={title} subtitle={subtitle} onClose={onClose}>
-      <div className="max-h-[72dvh] space-y-5 overflow-y-auto p-4 text-sm" data-payout-report>
+    <Modal wide="xl" title={`${SIDE_NAME[side]}: breakdown`} subtitle="What came in, and the orders it was for" onClose={onClose}>
+      <div className="max-h-[76dvh] space-y-5 overflow-y-auto p-4 text-sm" data-payout-report={side}>
+        <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3" data-report-figures>
+          {figures.map(([name, value]) => (
+            <div key={name} className="rounded-lg border border-brand-100 bg-brand-50/60 px-3 py-2">
+              <dt className="text-xs text-stone-600">{name}</dt>
+              <dd className="font-extrabold tabular-nums">{value}</dd>
+            </div>
+          ))}
+        </dl>
         {error && (
           <p role="alert" className="font-semibold text-rose-700">
             The list could not be loaded. Check the connection and try again.
           </p>
         )}
-        {report === null && !error && (
+        {found === null && !error && (
           <p className="flex items-center gap-2 py-6 text-stone-600">
             <LoaderCircle className="size-4 animate-spin" /> Finding the lists…
           </p>
         )}
-        {report && shows("money") && (
+        {found && (
           <section data-report-section="money">
-            <h3 className="mb-1.5 font-bold">Money received</h3>
-            {money.length === 0 ? (
-              <p className="text-stone-600">No money came in.</p>
+            <h3 className="mb-1.5 font-bold">What came in</h3>
+            {found.money.length === 0 ? (
+              <p className="text-stone-600">No money has come in yet.</p>
             ) : (
-              <MoneyTable lines={money} currency={currency} />
+              <MoneyTable lines={found.money} currency={currency} />
             )}
           </section>
         )}
-        {report && shows("refunds") && report.refunds.length > 0 && (
+        {found && (
+          <section data-report-section="orders">
+            <h3 className="font-bold">Orders</h3>
+            <p className="mb-1.5 text-xs text-stone-600">
+              The delivered orders this money was for: what was collected from the customer, the delivery charge
+              on it, and what its pieces cost.
+              {found.orderCount > found.orders.length &&
+                ` The newest ${found.orders.length} of ${found.orderCount} orders are listed.`}
+            </p>
+            {found.orders.length === 0 ? (
+              <p className="text-stone-600">No delivered orders yet.</p>
+            ) : (
+              <OrderTable lines={found.orders} currency={currency} />
+            )}
+          </section>
+        )}
+        {found && found.refunds.length > 0 && (
           <section data-report-section="refunds">
             <h3 className="mb-1.5 font-bold">Refunds sent to customers</h3>
-            <OrderTable lines={report.refunds} kind="refunds" currency={currency} />
-          </section>
-        )}
-        {report && shows("stock") && (
-          <section data-report-section="used">
-            <h3 className="font-bold">Stock used</h3>
-            <p className="mb-1.5 text-xs text-stone-600">
-              The delivered orders this money was for, and what their pieces cost.
-            </p>
-            {report.used.length === 0 ? (
-              <p className="text-stone-600">No delivered orders.</p>
-            ) : (
-              <OrderTable lines={report.used} kind="used" currency={currency} />
-            )}
-          </section>
-        )}
-        {report && shows("stock") && report.back.length > 0 && (
-          <section data-report-section="back">
-            <h3 className="font-bold">Pieces that came back into stock</h3>
-            <p className="mb-1.5 text-xs text-stone-600">
-              From orders counted in an earlier payout (a return or an exchange). Their cost comes off the stock
-              used.
-            </p>
-            <OrderTable lines={report.back} kind="back" currency={currency} />
+            <RefundTable lines={found.refunds} currency={currency} />
           </section>
         )}
       </div>
@@ -275,162 +297,282 @@ function ReportBox({
   );
 }
 
-/* ---------- The page ---------- */
+/* ---------- "Create a Payout" ---------- */
 
-export function Payouts({
-  open,
-  past,
+function PayoutForm({
+  side,
+  balance,
   currency,
+  onClose,
 }: {
-  open: OpenPayout;
-  past: ClosedPayout[];
+  side: Side;
+  balance: number;
   currency: string;
+  onClose: () => void;
 }) {
   const [typed, setTyped] = useState("");
+  const [note, setNote] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [saving, work] = useTransition();
+  const money = (value: number) => formatMoney(value, currency);
+
+  const plain = plainNumber(typed.trim());
+  const amount = plain === "" ? null : Number(plain);
+  const valid = amount !== null && Number.isFinite(amount) && amount >= 0.01;
+  const tooMuch = valid && amount > balance + 0.005;
+  const left = valid ? cents(balance - amount) : balance;
+
+  const save = (event: React.FormEvent) => {
+    event.preventDefault();
+    setError(null);
+    if (!valid) return setError("Enter the amount of the payout.");
+    if (tooMuch) {
+      return setError(
+        balance > 0
+          ? `Only ${money(balance)} is left on ${SIDE_NAME[side]}. Enter that or less.`
+          : `Nothing is left on ${SIDE_NAME[side]} to draw from.`,
+      );
+    }
+    if (!note.trim()) return setError("Write the reason for this payout.");
+    work(async () => {
+      const outcome = await createPayout({ side, amount: plain, note }).catch(() => ({
+        error: "It could not be saved. Check the connection and try again.",
+      }));
+      if (outcome?.error) setError(outcome.error);
+      else onClose();
+    });
+  };
+
+  return (
+    <Modal title="Create a Payout" subtitle={`Drawn from ${SIDE_NAME[side]}`} onClose={onClose}>
+      <form onSubmit={save} className="space-y-3 p-4 text-sm" data-payout-form={side}>
+        <p className="flex items-baseline justify-between gap-3 rounded-lg bg-brand-50 px-3 py-2">
+          <span className="font-semibold">Balance on {SIDE_NAME[side]}</span>
+          <b className={"text-lg tabular-nums " + (balance < 0 ? "text-rose-700" : "text-brand")} data-payout-balance>
+            {balance < 0 ? "− " : ""}
+            {money(Math.abs(balance))}
+          </b>
+        </p>
+        <label className="block">
+          <span className="label">Amount to draw</span>
+          <span className="flex items-center gap-2 rounded-lg border border-stone-300 bg-white px-3 focus-within:border-brand">
+            <span className="text-xs text-stone-500">{currency}</span>
+            <input
+              type="text"
+              inputMode="decimal"
+              autoComplete="off"
+              data-autofocus
+              data-payout-amount
+              value={typed}
+              onChange={(event) => {
+                setTyped(event.target.value);
+                setError(null);
+              }}
+              placeholder="0.00"
+              aria-label="Amount to draw"
+              className="min-w-0 flex-1 bg-transparent py-2 text-right text-base font-extrabold tabular-nums outline-none placeholder:font-normal placeholder:text-stone-400"
+            />
+            {balance >= 0.01 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTyped(balance.toFixed(2));
+                  setError(null);
+                }}
+                data-payout-all
+                className="shrink-0 cursor-pointer rounded bg-brand-50 px-2 py-1 text-xs font-semibold text-brand hover:bg-brand-100"
+              >
+                All of it
+              </button>
+            )}
+          </span>
+        </label>
+        <label className="block">
+          <span className="label">Reason</span>
+          <textarea
+            rows={2}
+            maxLength={300}
+            data-payout-note
+            value={note}
+            onChange={(event) => {
+              setNote(event.target.value);
+              setError(null);
+            }}
+            placeholder="Why this money is drawn (for example: stock purchase, salaries, owner's profit)"
+            aria-label="Reason for this payout"
+            className="input min-h-16 w-full resize-y py-2 leading-snug"
+          />
+        </label>
+        <p className="flex items-baseline justify-between gap-3 text-stone-600">
+          <span>Left on this side after the payout</span>
+          <b className={"tabular-nums " + (tooMuch || left < 0 ? "text-rose-700" : "text-stone-900")} data-payout-left>
+            {left < 0 ? "− " : ""}
+            {money(Math.abs(left))}
+          </b>
+        </p>
+        {error && (
+          <p role="alert" className="font-semibold text-rose-700" data-payout-error>
+            {error}
+          </p>
+        )}
+        <div className="flex justify-end gap-2 pt-1">
+          <button type="button" onClick={onClose} className="btn-secondary">
+            Cancel
+          </button>
+          <button type="submit" disabled={saving} className="btn px-5" data-payout-save>
+            {saving ? <LoaderCircle className="size-4 animate-spin" /> : <HandCoins className="size-4" />}
+            Create Payout
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/* ---------- Marketing ---------- */
+
+// One total for the business, typed in and saved. (Drawn afresh when the
+// saved total changes, so the box always starts from it.)
+function Marketing({ saved, currency }: { saved: number; currency: string }) {
+  const [typed, setTyped] = useState(saved > 0 ? saved.toFixed(2) : "");
+  const [error, setError] = useState<string | null>(null);
+  const [saving, work] = useTransition();
+  const plain = plainNumber(typed.trim());
+  const value = plain === "" ? 0 : Number(plain);
+  const valid = Number.isFinite(value) && value >= 0;
+  const changed = !valid || Math.abs(value - saved) >= 0.005;
+
+  const save = () => {
+    setError(null);
+    if (!valid) return setError("Enter the total spent on marketing until now (0 if nothing was spent).");
+    work(async () => {
+      const outcome = await saveMarketing(plain === "" ? "0" : plain).catch(() => ({
+        error: "It could not be saved. Check the connection and try again.",
+      }));
+      if (outcome?.error) setError(outcome.error);
+    });
+  };
+
+  return (
+    <div
+      className="flex flex-wrap items-center gap-3 rounded-xl border border-brand-100 bg-white px-3 py-2.5"
+      data-marketing
+    >
+      <span className="flex size-10 shrink-0 items-center justify-center border-r border-brand-200/70 pr-3 text-brand">
+        <Megaphone className="size-5" />
+      </span>
+      <label htmlFor="marketing-total" className="min-w-0 flex-1 leading-tight">
+        <span className="font-bold">Marketing Spend</span>
+        <span className="block text-xs text-stone-500">
+          Type the total spent on marketing until now. It is shared between the two sides by the money each one
+          received.
+        </span>
+        {error && (
+          <span role="alert" className="mt-0.5 block text-xs font-semibold text-rose-700" data-marketing-error>
+            {error}
+          </span>
+        )}
+      </label>
+      <span className="flex w-56 max-w-full items-center gap-2 rounded-lg border border-stone-300 bg-white px-3 focus-within:border-brand max-sm:w-full">
+        <span className="text-xs text-stone-500">{currency}</span>
+        <input
+          id="marketing-total"
+          type="text"
+          inputMode="decimal"
+          autoComplete="off"
+          value={typed}
+          onChange={(event) => {
+            setTyped(event.target.value);
+            setError(null);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && changed) save();
+          }}
+          placeholder="Type the total"
+          aria-label="Total marketing spent until now"
+          data-marketing-total
+          className="min-w-0 flex-1 bg-transparent py-2 text-right text-base font-extrabold text-brand tabular-nums outline-none placeholder:text-xs placeholder:font-normal placeholder:text-stone-400"
+        />
+      </span>
+      <button
+        type="button"
+        onClick={save}
+        disabled={saving || !changed}
+        data-marketing-save
+        className="btn px-4 max-sm:w-full"
+      >
+        {saving ? <LoaderCircle className="size-4 animate-spin" /> : <Save className="size-4" />}
+        {changed ? "Save" : "Saved"}
+      </button>
+    </div>
+  );
+}
+
+/* ---------- The page ---------- */
+
+export function Payouts({ bank, made, currency }: { bank: Bank; made: MadePayout[]; currency: string }) {
   const [error, setError] = useState<string | null>(null);
   const [working, work] = useTransition();
-  const [shown, setShown] = useState<{ payout: ClosedPayout | null; part: Part } | null>(null);
+  const [drawing, setDrawing] = useState<Side | null>(null);
+  const [shown, setShown] = useState<Side | null>(null);
 
   const money = (value: number) => formatMoney(value, currency);
   const signed = (value: number) => `${value < 0 ? "− " : ""}${money(Math.abs(value))}`;
-  // Something that is taken off: "− AED 95.00" (or "+", when more came back
-  // into stock than was used).
+  // Something that is taken off: "− AED 95.00".
   const off = (value: number) => `${value < 0 ? "+ " : "− "}${money(Math.abs(value))}`;
 
-  const plain = plainNumber(typed.trim());
-  const total = plain === "" ? null : Number(plain);
-  const valid = total !== null && Number.isFinite(total) && total >= 0;
-  const tooLow = valid && total < open.marketingBefore - 0.005;
-  const sums = worked(open.totals, valid && !tooLow ? total : open.marketingBefore, open.marketingBefore);
-  const counted = valid && !tooLow;
-  const nothing = open.statements.length === 0 && open.handovers.length === 0;
-  const { totals } = open;
+  const shares = marketingShares(bank);
+  const sides = SIDES.map((key) => ({ key, sums: bank[key], ...worked(bank[key], shares[key]) }));
+  const nothing = bank.company.received === 0 && bank.riders.received === 0;
+  const unknownPieces = bank.company.unknownPieces + bank.riders.unknownPieces;
+  const allReceived = bank.company.received + bank.riders.received;
+  // The figures of a side, in words, for the top of its breakdown.
+  const figuresOf = (one: (typeof sides)[number]): [string, string][] => [
+    ["Money received", money(one.sums.received)],
+    ["Stock used", off(one.sums.stock)],
+    ...(one.sums.refunds > 0 ? ([["Refunds", `− ${money(one.sums.refunds)}`]] as [string, string][]) : []),
+    ["Marketing share", `− ${money(one.marketing)}`],
+    [one.profit < 0 ? "Loss" : "Profit", signed(one.profit)],
+    ["Paid out", `− ${money(one.sums.drawn)}`],
+    ["Balance", signed(one.balance)],
+  ];
 
-  const close = async () => {
+  const remove = async (payout: MadePayout) => {
     setError(null);
-    if (!valid) {
-      setError("Enter the total marketing spent until now (0 if nothing was spent).");
-      return;
-    }
-    if (tooLow) {
-      setError(
-        `The marketing total can't be less than at the last payout (${money(open.marketingBefore)}). Enter the total spent until now, not only what was spent since.`,
-      );
-      return;
-    }
-    // (Asked before the saving starts.)
     const sure = await confirmBox(
-      `Close Payout ${open.number}?\n\n` +
-        `Money received: ${money(sums.received)}\n` +
-        (totals.refunds > 0 ? `Refunds: − ${money(totals.refunds)}\n` : "") +
-        `Marketing since the last payout: − ${money(sums.marketing)}\n` +
-        `Stock used: ${off(sums.stock)}\n` +
-        `${sums.profit < 0 ? "Loss" : "Profit"}: ${money(Math.abs(sums.profit))}\n\n` +
-        "It is then kept as it is, and the next payout starts from here.",
-      { title: `Close Payout ${open.number}`, yes: "Close payout" },
+      `Remove Payout ${payout.number}?\n\n${money(payout.amount)} from ${SIDE_NAME[payout.side]}: "${payout.note}"\n\nIts amount goes back on that side, as if the payout had not been made.`,
+      { title: `Remove Payout ${payout.number}`, yes: "Remove payout", danger: true },
     );
     if (!sure) return;
     work(async () => {
-      const outcome = await closePayout({ marketingTotal: plain, seen: open.seen }).catch(() => ({
-        error: "It could not be closed. Check the connection and try again.",
-      }));
-      if (outcome?.error) setError(outcome.error);
-      else setTyped("");
-    });
-  };
-
-  const undo = async (payout: ClosedPayout) => {
-    setError(null);
-    const sure = await confirmBox(
-      `Undo Payout ${payout.number}?\n\nIt is taken out, and the money and orders it counted are open again, as if it had not been closed. Nothing else changes.`,
-      { title: `Undo Payout ${payout.number}`, yes: "Undo payout", danger: true },
-    );
-    if (!sure) return;
-    work(async () => {
-      const outcome = await undoPayout(payout.id).catch(() => ({
-        error: "It could not be undone. Check the connection and try again.",
+      const outcome = await removePayout(payout.id).catch(() => ({
+        error: "It could not be removed. Check the connection and try again.",
       }));
       if (outcome?.error) setError(outcome.error);
     });
   };
 
-  // The two ways money comes in, each with the stock its orders used: an
-  // order belongs to the side its money came through.
-  const ofRider = (one: OrderLine) => (one.via ?? "").startsWith("Rider ");
-  const side = (rider: boolean) => {
-    const used = open.used.filter((one) => ofRider(one) === rider);
-    const back = open.back.filter((one) => ofRider(one) === rider);
-    const moneyIn = rider ? totals.riderMoney : totals.companyMoney;
-    const stock = cents(
-      used.reduce((sum, one) => sum + one.amount, 0) - back.reduce((sum, one) => sum + one.amount, 0),
-    );
-    return {
-      key: rider ? "riders" : "company",
-      title: rider ? "Private Riders" : "Delivery Companies",
-      Icon: rider ? Bike : Truck,
-      moneyIn,
-      payments: rider ? few(open.handovers.length, "handover") : few(open.statements.length, "statement"),
-      stock,
-      orders: used.length,
-      pieces: used.reduce((sum, one) => sum + one.pieces, 0),
-      payout: cents(moneyIn - stock),
-      anyStock: used.length + back.length > 0,
-    };
-  };
-  const sides = [side(false), side(true)];
   const tileLook = "flex items-center gap-3 rounded-xl border border-brand-100 px-3 py-2.5";
   const tileIcon = "flex size-10 shrink-0 items-center justify-center border-r border-brand-200/70 pr-3 text-brand";
-  // A small figure of the line under the profit; with `onOpen`, its name
-  // opens the list behind it.
-  const part = (key: string, label: React.ReactNode, value: React.ReactNode, onOpen?: () => void) => (
-    <div data-line={key} className="flex items-baseline justify-between gap-1.5 sm:justify-start">
-      <dt>
-        {onOpen ? (
-          <button
-            type="button"
-            onClick={onOpen}
-            data-line-open={key}
-            className="cursor-pointer text-left underline decoration-dotted underline-offset-4 hover:decoration-solid"
-          >
-            {label}
-          </button>
-        ) : (
-          label
-        )}
-      </dt>
-      <dd className="shrink-0 font-bold whitespace-nowrap tabular-nums">{value}</dd>
-    </div>
-  );
-
-  const all = past.reduce(
-    (sum, payout) => ({
-      received: sum.received + payout.received,
-      refunds: sum.refunds + payout.refunds,
-      marketing: sum.marketing + payout.marketing,
-      stock: sum.stock + payout.stock,
-      profit: sum.profit + payout.profit,
-    }),
-    { received: 0, refunds: 0, marketing: 0, stock: 0, profit: 0 },
-  );
-  const anyRefunds = past.some((payout) => payout.refunds > 0);
+  const paidOut = cents(made.reduce((sum, payout) => sum + payout.amount, 0));
+  const drawingSide = sides.find((one) => one.key === drawing);
+  const shownSide = sides.find((one) => one.key === shown);
 
   return (
     <>
-      <div className="card overflow-hidden text-sm" data-payout-open>
+      <div className="card overflow-hidden text-sm" data-bank>
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-5 pt-4 pb-3">
-          <div className="flex items-center gap-2.5">
-            <h2 className="text-lg leading-tight font-extrabold tracking-tight">Open Payout {open.number}</h2>
-            <span className="flex items-center gap-1.5 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-bold text-emerald-800">
-              <span className="size-1.5 rounded-full bg-emerald-600" /> Open
-            </span>
-          </div>
-          <span className="text-xs text-stone-500">
-            {past.length === 0 ? "Everything received so far" : `Since Payout ${open.number - 1} was closed`}
+          <h2 className="flex items-center gap-2.5 text-lg leading-tight font-extrabold tracking-tight">
+            <Landmark className="size-5 text-brand" /> Company Bank
+          </h2>
+          <span className="text-xs text-stone-500" data-bank-total>
+            {money(cents(sides[0].balance + sides[1].balance))} in the bank · {money(cents(allReceived))} received
+            so far
           </span>
         </div>
         {nothing && (
-          <p className="border-y border-amber-200 bg-amber-50 px-5 py-2.5 text-amber-900" data-payout-nothing>
-            No money has come in since the last payout. It counts once a statement is marked as{" "}
+          <p className="border-y border-amber-200 bg-amber-50 px-5 py-2.5 text-amber-900" data-bank-nothing>
+            No money has come in yet. It counts once a statement is marked as{" "}
             <Link href="/accounts/receipts" className="font-semibold underline">
               money received
             </Link>
@@ -442,211 +584,152 @@ export function Payouts({
           </p>
         )}
 
-        <div className="mx-3 space-y-3 rounded-2xl border border-brand-100 bg-brand-50/40 p-3 sm:mx-4 sm:p-4">
+        <div className="mx-3 mb-4 space-y-3 rounded-2xl border border-brand-100 bg-brand-50/40 p-3 sm:mx-4 sm:p-4">
+          <Marketing key={bank.marketingTotal} saved={bank.marketingTotal} currency={currency} />
+
           {/* Delivery companies on one side, our own riders on the other. */}
           <div className="grid gap-y-5 lg:grid-cols-2 lg:divide-x lg:divide-brand-200">
-            {sides.map((one, at) => (
-              <section key={one.key} data-side={one.key} className={at === 1 ? "lg:pl-5" : "lg:pr-5"}>
-                <h3 className="mb-2.5 flex items-center gap-2.5 text-base font-extrabold tracking-tight">
-                  <span className="flex size-10 items-center justify-center rounded-lg bg-brand-100 text-brand">
-                    <one.Icon className="size-5" />
-                  </span>
-                  {one.title}
-                </h3>
-                <dl className="space-y-2">
-                  <div data-line={one.key} className={tileLook + " bg-brand-50"}>
-                    <span className={tileIcon}>
-                      <Coins className="size-5" />
+            {sides.map((one, at) => {
+              const Icon = SIDE_ICON[one.key];
+              const rider = one.key === "riders";
+              const share = allReceived > 0 ? Math.round((one.sums.received / allReceived) * 100) : 50;
+              return (
+                <section key={one.key} data-side={one.key} className={at === 1 ? "lg:pl-5" : "lg:pr-5"}>
+                  <h3 className="mb-2.5 flex items-center gap-2.5 text-base font-extrabold tracking-tight">
+                    <span className="flex size-10 items-center justify-center rounded-lg bg-brand-100 text-brand">
+                      <Icon className="size-5" />
                     </span>
-                    <div className="min-w-0 flex-1">
-                      <dt className="text-xs font-semibold text-stone-700">
-                        {nothing ? (
-                          "Money Received"
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setShown({ payout: null, part: "money" })}
-                            data-line-open={one.key}
-                            className="cursor-pointer underline decoration-dotted underline-offset-4 hover:decoration-solid"
-                          >
-                            Money Received
-                          </button>
-                        )}{" "}
-                        <span className="font-normal text-stone-500">· {one.payments}</span>
-                      </dt>
-                      <dd className="text-xl leading-tight font-extrabold tabular-nums">{money(one.moneyIn)}</dd>
-                    </div>
-                  </div>
-                  <div data-line={one.key + "-stock"} className={tileLook + " bg-white"}>
-                    <span className={tileIcon}>
-                      <Package className="size-5" />
-                    </span>
-                    <dt className="min-w-0 flex-1 leading-tight">
-                      {one.anyStock ? (
-                        <button
-                          type="button"
-                          onClick={() => setShown({ payout: null, part: "stock" })}
-                          data-line-open={one.key + "-stock"}
-                          className="cursor-pointer font-bold underline decoration-dotted underline-offset-4 hover:decoration-solid"
-                        >
-                          Stock Used
-                        </button>
-                      ) : (
-                        <span className="font-bold">Stock Used</span>
-                      )}
-                      <span className="block text-xs text-stone-500">
-                        {few(one.orders, "delivered order")}, {few(one.pieces, "piece")}
+                    <span className="min-w-0 flex-1">{SIDE_NAME[one.key]}</span>
+                    <button
+                      type="button"
+                      onClick={() => setShown(one.key)}
+                      data-side-breakdown={one.key}
+                      aria-label={`${SIDE_NAME[one.key]}: see the breakdown`}
+                      title="See the breakdown: what came in, and the orders it was for"
+                      className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-brand-200 bg-white px-2.5 py-1.5 text-xs font-bold text-brand shadow-sm hover:bg-brand-50"
+                    >
+                      <ListOrdered className="size-4" /> Breakdown
+                    </button>
+                  </h3>
+                  <dl className="space-y-2">
+                    <div data-line={one.key} className={tileLook + " bg-brand-50"}>
+                      <span className={tileIcon}>
+                        <Coins className="size-5" />
                       </span>
-                    </dt>
-                    <dd className="shrink-0 text-base font-extrabold text-brand tabular-nums">{signed(one.stock)}</dd>
-                  </div>
-                  <div data-line={one.key + "-payout"} className={tileLook + " border-brand-200 bg-brand-100"}>
-                    <span className={tileIcon}>
-                      <Wallet className="size-5" />
-                    </span>
-                    <dt className="min-w-0 flex-1 font-bold">Payout</dt>
-                    <dd
+                      <div className="min-w-0 flex-1">
+                        <dt className="text-xs font-semibold text-stone-700">
+                          Money Received{" "}
+                          <span className="font-normal text-stone-500">
+                            · {few(one.sums.payments, rider ? "handover" : "statement")}
+                          </span>
+                        </dt>
+                        <dd className="text-xl leading-tight font-extrabold tabular-nums">{money(one.sums.received)}</dd>
+                      </div>
+                    </div>
+                    <div data-line={one.key + "-stock"} className={tileLook + " bg-white"}>
+                      <span className={tileIcon}>
+                        <Package className="size-5" />
+                      </span>
+                      <dt className="min-w-0 flex-1 leading-tight">
+                        <span className="font-bold">Stock Used</span>
+                        <span className="block text-xs text-stone-500">
+                          {few(one.sums.orders, "delivered order")}, {few(one.sums.pieces, "piece")}
+                        </span>
+                      </dt>
+                      <dd className="shrink-0 text-base font-extrabold text-rose-700 tabular-nums">{off(one.sums.stock)}</dd>
+                    </div>
+                    {one.sums.refunds > 0 && (
+                      <div data-line={one.key + "-refunds"} className={tileLook + " bg-white"}>
+                        <span className={tileIcon}>
+                          <Undo2 className="size-5" />
+                        </span>
+                        <dt className="min-w-0 flex-1 leading-tight">
+                          <span className="font-bold">Refunds</span>
+                          <span className="block text-xs text-stone-500">
+                            Sent back to customers, {few(one.sums.refundOrders, "order")}
+                          </span>
+                        </dt>
+                        <dd className="shrink-0 text-base font-extrabold text-rose-700 tabular-nums">
+                          − {money(one.sums.refunds)}
+                        </dd>
+                      </div>
+                    )}
+                    <div data-line={one.key + "-marketing"} className={tileLook + " bg-white"}>
+                      <span className={tileIcon}>
+                        <Megaphone className="size-5" />
+                      </span>
+                      <dt className="min-w-0 flex-1 leading-tight">
+                        <span className="font-bold">Marketing</span>
+                        <span className="block text-xs text-stone-500">
+                          {share}% of {money(bank.marketingTotal)}, by money received
+                        </span>
+                      </dt>
+                      <dd className="shrink-0 text-base font-extrabold text-rose-700 tabular-nums">
+                        − {money(one.marketing)}
+                      </dd>
+                    </div>
+                    <div
+                      data-line={one.key + "-profit"}
                       className={
-                        "shrink-0 text-xl font-extrabold tabular-nums " +
-                        (one.payout < 0 ? "text-rose-700" : "text-brand")
+                        tileLook + " " + (one.profit < 0 ? "border-rose-200 bg-rose-50" : "border-brand-200 bg-brand-100")
                       }
                     >
-                      {signed(one.payout)}
-                    </dd>
-                  </div>
-                </dl>
-              </section>
-            ))}
+                      <span className={tileIcon + (one.profit < 0 ? " border-rose-200 text-rose-700" : "")}>
+                        <TrendingUp className="size-5" />
+                      </span>
+                      <dt className="min-w-0 flex-1 font-bold">{one.profit < 0 ? "Loss" : "Profit"}</dt>
+                      <dd
+                        className={
+                          "shrink-0 text-xl font-extrabold tabular-nums " +
+                          (one.profit < 0 ? "text-rose-700" : "text-brand")
+                        }
+                      >
+                        {signed(one.profit)}
+                      </dd>
+                    </div>
+                    <div
+                      data-line={one.key + "-balance"}
+                      className={tileLook + " flex-wrap border-emerald-200 bg-emerald-50"}
+                    >
+                      <span className={tileIcon + " border-emerald-200 text-emerald-700"}>
+                        <Landmark className="size-5" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <dt className="text-xs font-semibold text-stone-700">
+                          Balance{" "}
+                          <span className="font-normal text-stone-500" data-side-drawn>
+                            · {one.sums.draws === 0 ? "nothing paid out yet" : `${money(one.sums.drawn)} paid out`}
+                          </span>
+                        </dt>
+                        <dd
+                          className={
+                            "text-xl leading-tight font-extrabold tabular-nums " +
+                            (one.balance < 0 ? "text-rose-700" : "text-emerald-800")
+                          }
+                        >
+                          {signed(one.balance)}
+                        </dd>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setDrawing(one.key)}
+                        disabled={working}
+                        data-create-payout={one.key}
+                        className="btn px-4 max-sm:w-full"
+                      >
+                        <HandCoins className="size-4" /> Create a Payout
+                      </button>
+                    </div>
+                  </dl>
+                </section>
+              );
+            })}
           </div>
-          {totals.unknownPieces > 0 && (
+          {unknownPieces > 0 && (
             <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800" data-stock-unknown>
-              {few(totals.unknownPieces, "piece has", "pieces have")} no cost price, so the real figure is higher.
+              {few(unknownPieces, "piece has", "pieces have")} no cost price, so the real stock used is higher.
             </p>
           )}
-
-          {totals.refunds > 0 && (
-            <dl>
-              <div data-line="refunds" className={tileLook + " bg-white"}>
-                <span className={tileIcon}>
-                  <Undo2 className="size-5" />
-                </span>
-                <dt className="min-w-0 flex-1 leading-tight">
-                  <button
-                    type="button"
-                    onClick={() => setShown({ payout: null, part: "refunds" })}
-                    data-line-open="refunds"
-                    className="cursor-pointer font-bold underline decoration-dotted underline-offset-4 hover:decoration-solid"
-                  >
-                    Refunds
-                  </button>
-                  <span className="block text-xs text-stone-500">
-                    Sent back to customers, {few(open.refunds.length, "order")}
-                  </span>
-                </dt>
-                <dd className="shrink-0 text-base font-extrabold text-rose-700 tabular-nums">
-                  − {money(totals.refunds)}
-                </dd>
-              </div>
-            </dl>
-          )}
-
-          <div className={tileLook + " flex-wrap bg-white"} data-marketing>
-            <span className={tileIcon}>
-              <Megaphone className="size-5" />
-            </span>
-            <label htmlFor="marketing-total" className="min-w-0 flex-1 leading-tight">
-              <span className="font-bold">Marketing Spend</span>
-              <span className="block text-xs text-stone-500" data-marketing-before>
-                {past.length === 0
-                  ? "Type the total spent on marketing until now. It is the first payout, so all of it counts."
-                  : `At Payout ${open.number - 1} it was ${money(open.marketingBefore)}. Type the new total: only the difference counts.`}
-              </span>
-              {tooLow && (
-                <span className="mt-0.5 block text-xs font-semibold text-rose-700" data-marketing-low>
-                  That is less than last time ({money(open.marketingBefore)}). Enter the total spent until now, not
-                  only what was spent since.
-                </span>
-              )}
-            </label>
-            <span className="flex w-64 max-w-full items-center gap-2 rounded-lg border border-stone-300 bg-white px-3 focus-within:border-brand max-sm:w-full">
-              <span className="text-xs text-stone-500">{currency}</span>
-              <input
-                id="marketing-total"
-                type="text"
-                inputMode="decimal"
-                autoComplete="off"
-                value={typed}
-                onChange={(event) => {
-                  setTyped(event.target.value);
-                  setError(null);
-                }}
-                placeholder="Type the total"
-                aria-label="Total marketing spent until now"
-                data-marketing-total
-                className="min-w-0 flex-1 bg-transparent py-2 text-right text-base font-extrabold text-brand tabular-nums outline-none placeholder:text-xs placeholder:font-normal placeholder:text-stone-400"
-              />
-            </span>
-          </div>
-
-          {/* What is left of it all. */}
-          <dl className={tileLook + " " + (sums.profit < 0 ? "border-rose-200 bg-rose-50" : "border-brand-200 bg-brand-100")}>
-            <span className={tileIcon + (sums.profit < 0 ? " border-rose-200 text-rose-700" : "")}>
-              <TrendingUp className="size-5" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <div data-line="profit" className="flex items-baseline justify-between gap-3">
-                <dt className="font-bold">
-                  {sums.profit < 0 ? "Loss" : "Profit"}
-                  {!counted && <span className="text-xs font-semibold text-stone-500"> · before marketing</span>}
-                </dt>
-                <dd
-                  className={
-                    "text-xl font-extrabold tabular-nums " + (sums.profit < 0 ? "text-rose-700" : "text-brand")
-                  }
-                >
-                  {signed(sums.profit)}
-                </dd>
-              </div>
-              <div className="mt-0.5 flex flex-col gap-x-4 gap-y-0.5 text-xs text-stone-600 sm:flex-row sm:flex-wrap">
-                {part(
-                  "received",
-                  "Money received",
-                  money(sums.received),
-                  nothing ? undefined : () => setShown({ payout: null, part: "money" }),
-                )}
-                {part(
-                  "stock",
-                  <>
-                    Stock used ({few(totals.orders, "delivered order")}, {few(totals.pieces, "piece")})
-                  </>,
-                  off(sums.stock),
-                  open.used.length + open.back.length > 0 ? () => setShown({ payout: null, part: "stock" }) : undefined,
-                )}
-                {totals.stockBack !== 0 &&
-                  part(
-                    "back",
-                    "of it, pieces of earlier payouts that came back",
-                    `${totals.stockBack > 0 ? "+ " : "− "}${money(Math.abs(totals.stockBack))}`,
-                  )}
-                {part(
-                  "marketing",
-                  "Marketing since the last payout",
-                  counted ? `− ${money(sums.marketing)}` : <span className="font-normal">type the total above</span>,
-                )}
-              </div>
-            </div>
-          </dl>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
-          <p className="flex min-w-0 flex-1 items-center gap-2 text-xs text-stone-500">
-            <Info className="size-4 shrink-0" /> Closing keeps these figures as they are. The next payout starts from
-            here.
-          </p>
-          <button type="button" onClick={close} disabled={working || nothing} className="btn px-5" data-close-payout>
-            {working ? <LoaderCircle className="size-4 animate-spin" /> : <Lock className="size-4" />}
-            Close Payout
-          </button>
         </div>
         {error && (
           <p role="alert" className="border-t border-rose-200 bg-rose-50 px-5 py-2.5 font-semibold text-rose-700" data-payout-error>
@@ -661,99 +744,72 @@ export function Payouts({
             <span className="flex size-9 items-center justify-center rounded-lg bg-brand-100 text-brand">
               <Archive className="size-4.5" />
             </span>
-            Closed Payouts
+            Payouts Made
           </h2>
-          {past.length === 0 && (
+          {made.length === 0 && (
             <p
               className="flex min-w-0 flex-1 items-center justify-center gap-2 border-l border-stone-200 pl-4 text-stone-500 max-sm:justify-start"
               data-payouts-none
             >
-              <Inbox className="size-5 shrink-0 text-brand/60" /> No payout has been closed yet.
+              <Inbox className="size-5 shrink-0 text-brand/60" /> No payout has been made yet.
             </p>
           )}
         </div>
-        {past.length === 0 ? null : (
+        {made.length === 0 ? null : (
           <div className="overflow-x-auto">
             <table className="m-cards w-full text-sm">
               <thead>
                 <tr className="border-y border-stone-200 text-left text-xs text-stone-600">
                   <th className="px-4 py-2 font-semibold">Payout</th>
-                  <th className="px-3 py-2 font-semibold">Closed</th>
-                  <th className="px-3 py-2 text-right font-semibold">Money received</th>
-                  {anyRefunds && <th className="px-3 py-2 text-right font-semibold">Refunds</th>}
-                  <th className="px-3 py-2 text-right font-semibold">Marketing</th>
-                  <th className="px-3 py-2 text-right font-semibold">Stock used</th>
-                  <th className="px-3 py-2 text-right font-semibold">Profit</th>
+                  <th className="px-3 py-2 font-semibold">Made</th>
+                  <th className="px-3 py-2 font-semibold">Drawn from</th>
+                  <th className="px-3 py-2 font-semibold">Reason</th>
+                  <th className="px-3 py-2 text-right font-semibold">Amount</th>
                   <th className="px-4 py-2" />
                 </tr>
               </thead>
               <tbody className="divide-y divide-stone-100">
-                {past.map((payout, at) => (
+                {made.map((payout) => (
                   <tr key={payout.id} data-payout-row={payout.number}>
                     <td data-main className="px-4 py-2 font-bold whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => setShown({ payout, part: "all" })}
-                        data-payout-view
-                        className="cursor-pointer text-brand underline decoration-dotted underline-offset-4 hover:decoration-solid"
-                      >
-                        Payout {payout.number}
-                      </button>
+                      Payout {payout.number}
                     </td>
-                    <td data-label="Closed" className="px-3 py-2 whitespace-nowrap">
-                      {payout.closed}
+                    <td data-label="Made" className="px-3 py-2 whitespace-nowrap">
+                      {payout.on}
                       <span className="block text-xs text-stone-500">by {payout.by}</span>
                     </td>
-                    <td data-label="Money received" className="px-3 py-2 text-right tabular-nums" data-cell="received">
-                      {money(payout.received)}
+                    <td data-label="Drawn from" className="px-3 py-2 whitespace-nowrap" data-cell="side">
+                      {SIDE_NAME[payout.side]}
                     </td>
-                    {anyRefunds && (
-                      <td data-label="Refunds" className="px-3 py-2 text-right tabular-nums text-rose-700" data-cell="refunds">
-                        {payout.refunds > 0 ? `− ${money(payout.refunds)}` : "—"}
-                      </td>
-                    )}
-                    <td data-label="Marketing" className="px-3 py-2 text-right tabular-nums text-rose-700" data-cell="marketing">
-                      − {money(payout.marketing)}
-                      <span className="block text-xs text-stone-500">total {money(payout.marketingTotal)}</span>
+                    <td data-label="Reason" className="max-w-md px-3 py-2 break-words" data-cell="note">
+                      {payout.note}
                     </td>
-                    <td data-label="Stock used" className="px-3 py-2 text-right tabular-nums text-rose-700" data-cell="stock">
-                      {off(payout.stock)}
-                      <span className="block text-xs text-stone-500">{few(payout.orders, "order")}</span>
-                    </td>
-                    <td
-                      data-label={payout.profit < 0 ? "Loss" : "Profit"}
-                      className={"px-3 py-2 text-right font-bold tabular-nums " + (payout.profit < 0 ? "text-rose-700" : "")}
-                      data-cell="profit"
-                    >
-                      {signed(payout.profit)}
+                    <td data-label="Amount" className="px-3 py-2 text-right font-bold tabular-nums" data-cell="amount">
+                      {money(payout.amount)}
                     </td>
                     <td className="px-4 py-2 text-right whitespace-nowrap">
-                      {at === 0 && (
-                        <button
-                          type="button"
-                          onClick={() => undo(payout)}
-                          disabled={working}
-                          data-payout-undo
-                          className="inline-flex cursor-pointer items-center gap-1 text-xs font-semibold text-stone-500 hover:text-rose-700"
-                        >
-                          <RotateCcw className="size-3.5" /> Undo
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => remove(payout)}
+                        disabled={working}
+                        data-payout-remove
+                        className="inline-flex cursor-pointer items-center gap-1 text-xs font-semibold text-stone-500 hover:text-rose-700"
+                      >
+                        <Trash2 className="size-3.5" /> Remove
+                      </button>
                     </td>
                   </tr>
                 ))}
               </tbody>
-              {past.length > 1 && (
+              {made.length > 1 && (
                 <tfoot>
                   <tr className="bg-brand-50 font-bold" data-payouts-total>
-                    <td className="px-4 py-2" colSpan={2}>
-                      All {past.length} payouts
+                    <td className="px-4 py-2" colSpan={4}>
+                      All {made.length} payouts
                     </td>
-                    <td data-label="Money received" className="px-3 py-2 text-right tabular-nums">{money(all.received)}</td>
-                    {anyRefunds && <td data-label="Refunds" className="px-3 py-2 text-right tabular-nums">− {money(all.refunds)}</td>}
-                    <td data-label="Marketing" className="px-3 py-2 text-right tabular-nums">− {money(all.marketing)}</td>
-                    <td data-label="Stock used" className="px-3 py-2 text-right tabular-nums">{off(cents(all.stock))}</td>
-                    <td data-label="Profit" className="px-3 py-2 text-right tabular-nums">{signed(cents(all.profit))}</td>
+                    <td data-label="Amount" className="px-3 py-2 text-right tabular-nums">
+                      {money(paidOut)}
+                    </td>
                     <td />
                   </tr>
                 </tfoot>
@@ -763,18 +819,20 @@ export function Payouts({
         )}
       </div>
 
-      {shown && (
-        <ReportBox
-          key={shown.payout?.id ?? "open"}
-          title={`Payout ${shown.payout?.number ?? open.number}`}
-          subtitle={
-            shown.payout
-              ? `Closed ${shown.payout.closed} by ${shown.payout.by} · profit ${signed(shown.payout.profit)}`
-              : "Open: what has come in since the last payout"
-          }
-          part={shown.part}
-          ready={shown.payout ? null : open}
-          payoutId={shown.payout?.id ?? null}
+      {drawingSide && (
+        <PayoutForm
+          key={drawingSide.key}
+          side={drawingSide.key}
+          balance={drawingSide.balance}
+          currency={currency}
+          onClose={() => setDrawing(null)}
+        />
+      )}
+      {shownSide && (
+        <BreakdownBox
+          key={shownSide.key}
+          side={shownSide.key}
+          figures={figuresOf(shownSide)}
           currency={currency}
           onClose={() => setShown(null)}
         />

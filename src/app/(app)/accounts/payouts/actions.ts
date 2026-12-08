@@ -1,239 +1,135 @@
 "use server";
 
-import { asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { ActionState } from "@/components/action-form";
 import { db } from "@/db";
-import { deliveryCompanies, deliveryReceipts, payoutLines, payouts, riderHandovers } from "@/db/schema";
+import { payoutDraws, settings } from "@/db/schema";
 import { audit } from "@/lib/audit";
 import { requireOwner } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
 import { formatMoney, isUuid, plainNumber } from "@/lib/format";
-import { type MoneyLine, type OrderLine, worked } from "@/lib/payout-math";
-import { openPayout } from "@/lib/payouts";
+import { type Breakdown, SIDE_NAME, type Side, worked } from "@/lib/payout-math";
+import { bankNow, sideBreakdown } from "@/lib/payouts";
 
-// Closing a payout, undoing the newest one, and the lists behind a closed
-// one. Only Owners and the System Admin.
+// Payouts (the company's bank): creating a payout, taking one out again,
+// the marketing total, and the list behind a side. Only Owners and the
+// System Admin.
 
 class Refused extends Error {}
-const chunks = <T>(rows: T[], size = 500) =>
-  Array.from({ length: Math.ceil(rows.length / size) }, (_, i) => rows.slice(i * size, (i + 1) * size));
-// One payout is closed or undone at a time.
+// One payout is made or taken out at a time.
 const oneAtATime = sql`select pg_advisory_xact_lock(hashtext('payouts'))`;
+const isSide = (value: unknown): value is Side => value === "company" || value === "riders";
 
-// "Close payout": everything that has come in since the last payout is
-// counted, with the marketing total typed in, and kept as it is now.
-// `seen` is what the page showed: if the figures moved since, nothing is
-// closed and the person is asked to look again.
-export async function closePayout(input: {
-  marketingTotal: string;
-  seen: string;
-  note?: string;
+// What was typed as an amount, or null when it is not one.
+function typedAmount(typed: unknown): number | null {
+  const plain = plainNumber(String(typed ?? "").trim());
+  const value = plain === "" ? NaN : Number(plain);
+  if (!Number.isFinite(value) || value < 0 || value > 99_999_999) return null;
+  return Math.round(value * 100) / 100;
+}
+
+// "Create a Payout": an amount is drawn from one side, with the reason in
+// words. It can't be more than what is left on that side.
+export async function createPayout(input: {
+  side: string;
+  amount: string;
+  note: string;
 }): Promise<ActionState> {
   const user = await requireOwner();
-  const typed = plainNumber(String(input?.marketingTotal ?? "").trim());
-  const total = typed === "" ? NaN : Number(typed);
-  if (!Number.isFinite(total) || total < 0 || total > 99_999_999) {
-    return { error: "Enter the total marketing spent until now (0 if nothing was spent)." };
-  }
-  const marketingTotal = Math.round(total * 100) / 100;
-  const note = String(input?.note ?? "").trim().slice(0, 300) || null;
+  const side = input?.side;
+  if (!isSide(side)) return { error: "Choose the side the payout is drawn from." };
+  const amount = typedAmount(input?.amount);
+  if (amount === null || amount < 0.01) return { error: "Enter the amount of the payout." };
+  const note = String(input?.note ?? "").trim().replace(/\s+/g, " ").slice(0, 300);
+  if (!note) return { error: "Write the reason for this payout." };
 
-  let closed: { number: number; profit: number; received: number } | null = null;
+  let made: { number: number; left: number } | null = null;
   try {
     await db.transaction(async (tx) => {
       await tx.execute(oneAtATime);
-      const open = await openPayout(tx);
-      if (open.seen !== String(input?.seen ?? "")) {
-        throw new Refused("The figures changed since this page was opened. Check them and close the payout again.");
-      }
-      if (open.statements.length === 0 && open.handovers.length === 0) {
-        throw new Refused("No money has come in since the last payout, so there is nothing to close.");
-      }
-      if (marketingTotal < open.marketingBefore - 0.005) {
+      const bank = await bankNow(tx);
+      const { balance } = worked(bank[side], 0);
+      if (amount > balance + 0.005) {
         throw new Refused(
-          `The marketing total can't be less than at the last payout (${formatMoney(open.marketingBefore)}). ` +
-            "Enter the total spent until now, not only what was spent since.",
+          balance > 0
+            ? `Only ${formatMoney(balance)} is left on ${SIDE_NAME[side]}. Enter that or less.`
+            : `Nothing is left on ${SIDE_NAME[side]} to draw from.`,
         );
       }
-      const sums = worked(open.totals, marketingTotal, open.marketingBefore);
-      const [made] = await tx
-        .insert(payouts)
-        .values({
-          number: open.number,
-          companyMoney: open.totals.companyMoney.toFixed(2),
-          riderMoney: open.totals.riderMoney.toFixed(2),
-          refunds: open.totals.refunds.toFixed(2),
-          marketingTotal: marketingTotal.toFixed(2),
-          marketingBefore: open.marketingBefore.toFixed(2),
-          stockUsed: open.totals.stockUsed.toFixed(2),
-          stockBack: open.totals.stockBack.toFixed(2),
-          profit: sums.profit.toFixed(2),
-          orders: open.totals.orders,
-          pieces: open.totals.pieces,
-          unknownPieces: open.totals.unknownPieces,
-          note,
-          closedBy: user.id,
-          closedByName: user.name,
-        })
-        .returning({ id: payouts.id });
-
-      for (const part of chunks(open.statements.map((line) => line.id))) {
-        await tx.update(deliveryReceipts).set({ payoutId: made.id }).where(inArray(deliveryReceipts.id, part));
-      }
-      for (const part of chunks(open.handovers.map((line) => line.id))) {
-        await tx.update(riderHandovers).set({ payoutId: made.id }).where(inArray(riderHandovers.id, part));
-      }
-      const lines = [
-        ...open.used.map((line) => ({ kind: "used" as const, line })),
-        ...open.back.map((line) => ({ kind: "back" as const, line })),
-        ...open.refunds.map((line) => ({ kind: "refund" as const, line })),
-      ];
-      for (const part of chunks(lines)) {
-        await tx.insert(payoutLines).values(
-          part.map(({ kind, line }) => ({
-            payoutId: made.id,
-            kind,
-            orderId: line.orderId,
-            orderName: line.order,
-            customer: line.customer,
-            via: line.via,
-            pieces: line.pieces,
-            unknownPieces: line.unknownPieces,
-            amount: line.amount.toFixed(2),
-            backSeen: line.backSeen.toFixed(2),
-          })),
-        );
-      }
-      closed = { number: open.number, profit: sums.profit, received: sums.received };
+      const [{ next }] = await tx
+        .select({ next: sql<number>`coalesce(max(${payoutDraws.number}), 0) + 1` })
+        .from(payoutDraws);
+      await tx.insert(payoutDraws).values({
+        number: next,
+        side,
+        amount: amount.toFixed(2),
+        note,
+        byId: user.id,
+        byName: user.name,
+      });
+      made = { number: next, left: Math.round((balance - amount) * 100) / 100 };
     });
   } catch (err) {
     if (err instanceof Refused) return { error: err.message };
     throw err;
   }
-  const done = closed as { number: number; profit: number; received: number } | null;
+  const done = made as { number: number; left: number } | null;
   if (done) {
     await audit(user, {
       area: "money",
-      action: "payout.closed",
+      action: "payout.created",
       subject: `Payout ${done.number}`,
       summary:
-        `Closed payout ${done.number}: ${formatMoney(done.received)} received, ` +
-        `${done.profit < 0 ? "loss" : "profit"} ${formatMoney(Math.abs(done.profit))} ` +
-        `(marketing total ${formatMoney(marketingTotal)})`,
+        `Created payout ${done.number}: ${formatMoney(amount)} drawn from ${SIDE_NAME[side]} ` +
+        `(${formatMoney(done.left)} left). Reason: ${note}`,
     });
   }
   pagesChanged();
-  return { ok: "Payout closed." };
+  return { ok: "Payout created." };
 }
 
-// "Undo" on the newest payout: it is taken out, and everything it counted
-// is open again, as if it had not been closed. Older ones can't be undone,
-// because the ones after them were worked out from them.
-export async function undoPayout(payoutId: string): Promise<ActionState> {
+// "Remove" on a payout: it was written by mistake. Its amount is back on
+// its side.
+export async function removePayout(payoutId: string): Promise<ActionState> {
   const user = await requireOwner();
   if (!isUuid(String(payoutId))) return { error: "That payout no longer exists." };
-  let gone: { number: number; profit: string } | null = null;
-  try {
-    await db.transaction(async (tx) => {
-      await tx.execute(oneAtATime);
-      const [last] = await tx
-        .select({ id: payouts.id, number: payouts.number, profit: payouts.profit })
-        .from(payouts)
-        .orderBy(desc(payouts.number))
-        .limit(1);
-      if (!last) throw new Refused("That payout no longer exists.");
-      if (last.id !== payoutId) {
-        throw new Refused(`Only the newest payout (Payout ${last.number}) can be undone.`);
-      }
-      // Its statements, handovers and lines are let go by the database.
-      await tx.delete(payouts).where(eq(payouts.id, payoutId));
-      gone = { number: last.number, profit: last.profit };
-    });
-  } catch (err) {
-    if (err instanceof Refused) return { error: err.message };
-    throw err;
-  }
-  const done = gone as { number: number; profit: string } | null;
-  if (done) {
-    await audit(user, {
-      area: "money",
-      action: "payout.undone",
-      subject: `Payout ${done.number}`,
-      summary: `Undid payout ${done.number} (it showed ${formatMoney(done.profit)}): what it counted is open again`,
-    });
-  }
+  const [gone] = await db.delete(payoutDraws).where(eq(payoutDraws.id, payoutId)).returning();
+  if (!gone) return { error: "That payout no longer exists." };
+  await audit(user, {
+    area: "money",
+    action: "payout.removed",
+    subject: `Payout ${gone.number}`,
+    summary:
+      `Removed payout ${gone.number} (${formatMoney(gone.amount)} from ${SIDE_NAME[gone.side]}, ` +
+      `"${gone.note}"): the amount is back on that side`,
+  });
   pagesChanged();
-  return { ok: "Payout undone." };
+  return { ok: "Payout removed." };
 }
 
-export type PayoutReport = {
-  statements: MoneyLine[];
-  handovers: MoneyLine[];
-  used: OrderLine[];
-  back: OrderLine[];
-  refunds: OrderLine[];
-};
+// The total spent on marketing until now. It is shared between the two
+// sides by the money each one received.
+export async function saveMarketing(typed: string): Promise<ActionState> {
+  const user = await requireOwner();
+  const total = typedAmount(typed);
+  if (total === null) return { error: "Enter the total spent on marketing until now (0 if nothing was spent)." };
+  const [before] = await db.select({ id: settings.id, total: settings.marketingTotal }).from(settings).limit(1);
+  if (!before) return { error: "The business is not set up yet (Settings)." };
+  if (Math.abs(Number(before.total) - total) < 0.005) return { ok: "Saved." };
+  await db.update(settings).set({ marketingTotal: total.toFixed(2) }).where(eq(settings.id, before.id));
+  await audit(user, {
+    area: "money",
+    action: "payout.marketing",
+    subject: "Marketing spend",
+    summary: `Marketing spent until now: ${formatMoney(before.total)} → ${formatMoney(total)}`,
+  });
+  pagesChanged();
+  return { ok: "Saved." };
+}
 
-// What a closed payout counted: the money that came in, and its orders.
-export async function payoutReport(payoutId: string): Promise<PayoutReport | null> {
+// The list behind a side: what came in, and the orders it was for.
+export async function payoutBreakdown(side: string): Promise<Breakdown | null> {
   await requireOwner();
-  if (!isUuid(String(payoutId))) return null;
-  const [statementRows, handoverRows, lineRows] = await Promise.all([
-    db
-      .select({
-        id: deliveryReceipts.id,
-        invoiceNo: deliveryReceipts.invoiceNo,
-        company: deliveryCompanies.name,
-        day: deliveryReceipts.receivedOn,
-        amount: sql<string>`coalesce(${deliveryReceipts.receivedAmount}, ${deliveryReceipts.statedTotal})`,
-      })
-      .from(deliveryReceipts)
-      .innerJoin(deliveryCompanies, eq(deliveryCompanies.id, deliveryReceipts.companyId))
-      .where(eq(deliveryReceipts.payoutId, payoutId))
-      .orderBy(asc(deliveryReceipts.receivedOn), asc(deliveryReceipts.receivedAt)),
-    db
-      .select()
-      .from(riderHandovers)
-      .where(eq(riderHandovers.payoutId, payoutId))
-      .orderBy(asc(riderHandovers.day), asc(riderHandovers.confirmedAt)),
-    db
-      .select()
-      .from(payoutLines)
-      .where(eq(payoutLines.payoutId, payoutId))
-      .orderBy(asc(payoutLines.orderName)),
-  ]);
-  const of = (kind: "used" | "back" | "refund"): OrderLine[] =>
-    lineRows
-      .filter((row) => row.kind === kind)
-      .map((row) => ({
-        orderId: row.orderId,
-        order: row.orderName,
-        customer: row.customer,
-        via: row.via,
-        pieces: row.pieces,
-        unknownPieces: row.unknownPieces,
-        amount: Number(row.amount),
-        backSeen: Number(row.backSeen),
-      }));
-  return {
-    statements: statementRows.map((row) => ({
-      id: row.id,
-      name: `Statement ${row.invoiceNo}`,
-      from: row.company,
-      day: row.day,
-      amount: Number(row.amount),
-      href: `/accounts/receipts/${row.id}`,
-    })),
-    handovers: handoverRows.map((row) => ({
-      id: row.id,
-      name: `Cash from ${row.riderName}`,
-      from: `given to ${row.toName}`,
-      day: row.day,
-      amount: Number(row.amount),
-      href: null,
-    })),
-    used: of("used"),
-    back: of("back"),
-    refunds: of("refund"),
-  };
+  if (!isSide(side)) return null;
+  return sideBreakdown(side);
 }

@@ -38,14 +38,19 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
   };
 
   /* ---------- Made-up data ---------- */
-  sql(`
-    delete from payouts;
+  const wipe = `
+    delete from payout_draws;
     delete from delivery_receipts where invoice_no like 'PAYTEST%';
     delete from rider_handovers where rider_name = 'Paytest Rider';
     delete from orders where tracking_number like 'FOPAY%';
     delete from customers where name = 'Payout Tester';
     delete from users where email = 'paytest.rider@example.com';
     delete from delivery_companies where name = 'Paytest Express';
+  `;
+  const marketingWas = sql("select marketing_total from settings limit 1");
+  sql(`
+    ${wipe}
+    update settings set marketing_total = 0;
     insert into customers (name, phone) values ('Payout Tester', '0500000077');
     insert into delivery_companies (name, rate) values ('Paytest Express', 20);
     insert into users (name, email, password_hash, role, rider_fee) values ('Paytest Rider', 'paytest.rider@example.com', 'x', 'rider', 20);
@@ -90,32 +95,45 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
 
   const boss = await signedIn("admin");
   const staff = await signedIn("staff");
-  const open = boss.locator("main:visible [data-payout-open]");
-  const amountOf = async (key) => num(await flat(open.locator(`[data-line="${key}"] dd`)));
-  const labelOf = async (key) => flat(open.locator(`[data-line="${key}"] dt`));
+  const bank = boss.locator("main:visible [data-bank]");
+  const past = boss.locator("main:visible [data-payouts-past]");
+  const amountOf = async (key) => num(await flat(bank.locator(`[data-line="${key}"] dd`)));
+  const labelOf = async (key) => flat(bank.locator(`[data-line="${key}"] dt`));
   const look = async () => {
     await boss.goto(BASE + "/accounts/payouts");
-    await open.waitFor();
+    await bank.waitFor();
   };
+  // Every figure of one side, as the page shows it.
+  const sideNow = async (key) => ({
+    received: await amountOf(key),
+    stock: await amountOf(key + "-stock"),
+    refunds: (await bank.locator(`[data-line="${key}-refunds"]`).count()) ? await amountOf(key + "-refunds") : 0,
+    marketing: await amountOf(key + "-marketing"),
+    profit: await amountOf(key + "-profit"),
+    balance: await amountOf(key + "-balance"),
+  });
+  const both = async () => ({ company: await sideNow("company"), riders: await sideNow("riders") });
+  const cents = (value) => Math.round(value * 100) / 100;
 
   /* ---------- The page, and who may see it ---------- */
   await look();
   const menu = (await boss.locator("[data-sidebar] nav a").allInnerTexts()).map((x) => x.trim());
-  const sidesNow = async () => ({ companyStock: await amountOf("company-stock"), ridersStock: await amountOf("riders-stock"), companyPayout: await amountOf("company-payout"), ridersPayout: await amountOf("riders-payout") });
-  const base = { received: await amountOf("received"), stock: await amountOf("stock"), riders: await amountOf("riders"), company: await amountOf("company"), ...(await sidesNow()) };
-  const sideTitles = (await open.locator("[data-side] h3").allInnerTexts()).map((x) => x.trim()).join("|");
-  check("payouts: the open payout is laid out as delivery companies beside private riders, with marketing under both, and no notes beside it",
-    sideTitles === "Delivery Companies|Private Riders" && (await open.locator("[data-side] [data-line]").count()) === 6 && (await open.locator("[data-marketing] [data-marketing-total]").count()) === 1 && (await boss.locator("main:visible [data-payout-notes]").count()) === 0 && !(await flat(boss.locator("main:visible"))).includes("How a payout is worked out"),
-    sideTitles);
+  const base = await both();
+  const sideTitles = (await bank.locator("[data-side] h3").allInnerTexts()).map((x) => x.replace(/\s+/g, " ").trim()).join("|");
+  const tiles = async (key) => (await bank.locator(`[data-side="${key}"] [data-line]`).evaluateAll((els) => els.map((el) => el.getAttribute("data-line")))).filter((name) => !name.endsWith("-refunds")).join(",");
+  check("payouts: the bank is laid out as delivery companies beside private riders, each with its own money, stock, marketing, profit and balance",
+    sideTitles === "Delivery Companies Breakdown|Private Riders Breakdown" && (await tiles("company")) === "company,company-stock,company-marketing,company-profit,company-balance" && (await tiles("riders")) === "riders,riders-stock,riders-marketing,riders-profit,riders-balance" && (await bank.locator("[data-marketing] [data-marketing-total]").count()) === 1,
+    sideTitles + " " + (await tiles("company")));
+  check("payouts: each side has its own 'Create a Payout' button and its breakdown button, and nothing is 'closed' any more", (await flat(bank.locator('[data-create-payout="company"]'))) === "Create a Payout" && (await flat(bank.locator('[data-create-payout="riders"]'))) === "Create a Payout" && (await bank.locator("[data-side-breakdown]").count()) === 2 && !/Close Payout|Open Payout|Closed Payouts/.test(await flat(boss.locator("main:visible"))));
   check("payouts: it is in the menu under Accounts in place of P&L, and is marked there", menu.includes("Payouts") && !menu.includes("P&L") && (await boss.locator('[data-sidebar] nav a[aria-current="page"]').innerText()).trim() === "Payouts" && (await flat(boss.locator("main:visible h1"))) === "Payouts", menu.join("|"));
-  check("payouts: before any is closed, the open one is Payout 1 of everything received so far, and the list is empty", (await flat(open.locator("h2"))).startsWith("Open Payout 1") && (await flat(open)).includes("Everything received so far") && (await boss.locator("main:visible [data-payouts-none]").count()) === 1 && near(base.received, base.riders + base.company));
+  check("payouts: before any payout is made the list is empty, and a side's balance is its money received less its refunds", (await past.locator("[data-payouts-none]").count()) === 1 && near(base.company.balance, base.company.received + base.company.refunds) && near(base.riders.balance, base.riders.received + base.riders.refunds) && (await flat(bank.locator('[data-side="company"] [data-side-drawn]'))).includes("nothing paid out yet"), JSON.stringify(base));
   await boss.goto(BASE + "/accounts/pnl?period=all");
   await boss.waitForURL(BASE + "/accounts/payouts");
   await staff.goto(BASE + "/accounts/payouts");
   await staff.waitForURL((url) => url.pathname === "/").catch(() => {});
-  check("payouts: the old P&L address lands on Payouts, and Staff can't open it", new URL(staff.url()).pathname === "/" && (await staff.locator("[data-payout-open]").count()) === 0);
+  check("payouts: the old P&L address lands on Payouts, and Staff can't open it", new URL(staff.url()).pathname === "/" && (await staff.locator("[data-bank]").count()) === 0);
 
-  /* ---------- Payout 1 ---------- */
+  /* ---------- Money comes in ---------- */
   // Two orders the company delivered and paid for, one it cancelled, and two
   // the rider delivered, of which the cash handed over covers the first.
   order("FOPAY1", { cod: 300, pieces: 2, cost: 30, by: "company", ago: 50 });
@@ -127,92 +145,115 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
   statement("PAYTEST1", 500, [["FOPAY1", "Delivered", 300], ["FOPAY2", "Exchange & Delivered", 120], ["FOPAY3", "Open and Cancel", 0], ["FOPAY9", "Delivered", 90], ["FOPAY-NOPE", "Delivered", 60]]);
   handover(180);
   await look();
-  const one = { received: await amountOf("received"), company: await amountOf("company"), riders: await amountOf("riders"), stock: await amountOf("stock") };
-  const oneSides = await sidesNow();
-  check("payout 1: each side says the stock its own orders used, and its payout: the money received less that stock",
-    near(oneSides.companyStock - base.companyStock, 60 + 40) && near(oneSides.ridersStock - base.ridersStock, 50) && near(oneSides.companyPayout, one.company - oneSides.companyStock) && near(oneSides.ridersPayout, one.riders - oneSides.ridersStock) && near(oneSides.companyPayout + oneSides.ridersPayout, one.received + one.stock),
-    JSON.stringify(oneSides));
-  check("payout 1: money received is the statement's money that arrived plus the rider's confirmed cash", near(one.company - base.company, 500) && near(one.riders - base.riders, 180) && near(one.received - base.received, 680), JSON.stringify(one));
-  check("payout 1: stock used is the cost of the delivered orders that money was for: not the cancelled one, and the rider's orders only as far as his cash covers them", near(one.stock - base.stock, -(60 + 40 + 50)), `${one.stock} from ${base.stock}`);
-  check("payout 1: pieces without a cost price are said", /\d+ pieces? ha(s|ve) no cost price, so the real figure is higher/.test(await flat(open.locator("[data-stock-unknown]"))));
-  check("payout 1: without the marketing total the profit is said to be before marketing", (await labelOf("profit")).includes("before marketing") && (await flat(open.locator('[data-line="marketing"] dd'))) === "type the total above" && near(await amountOf("profit"), one.received + one.stock), await labelOf("profit"));
+  const one = await both();
+  check("money in: each side has its own money received: the statement's money that arrived, and the rider's confirmed cash", near(one.company.received - base.company.received, 500) && near(one.riders.received - base.riders.received, 180), JSON.stringify(one));
+  check("money in: each side says the stock its own orders used: not the cancelled order, and the rider's orders only as far as his cash covers them", near(one.company.stock - base.company.stock, -(60 + 40)) && near(one.riders.stock - base.riders.stock, -50), `${one.company.stock} from ${base.company.stock}, ${one.riders.stock} from ${base.riders.stock}`);
+  check("money in: pieces without a cost price are said", /\d+ pieces? ha(s|ve) no cost price, so the real stock used is higher/.test(await flat(bank.locator("[data-stock-unknown]"))));
+  check("money in: with no marketing typed, a side's profit is its money less its refunds and its stock", near(one.company.marketing, 0) && near(one.riders.marketing, 0) && near(one.company.profit, one.company.received + one.company.refunds + one.company.stock) && near(one.riders.profit, one.riders.received + one.riders.refunds + one.riders.stock), JSON.stringify(one));
 
-  // The lists behind the figures.
-  await open.locator('[data-line-open="received"]').click();
+  /* ---------- Marketing: one total, shared ---------- */
+  const box = bank.locator("[data-marketing-total]");
+  const saveBox = bank.locator("[data-marketing-save]");
+  const savedAtFirst = await saveBox.isDisabled();
+  await box.fill("abc");
+  await saveBox.click();
+  const notANumber = await flat(bank.locator("[data-marketing-error]"));
+  await box.fill("1,000");
+  await saveBox.click();
+  await bank.locator('[data-marketing-save]:has-text("Saved")').waitFor();
+  const two = await both();
+  const share = cents((1000 * two.company.received) / (two.company.received + two.riders.received));
+  check("marketing: one total is typed and saved; something that is not a number is refused", savedAtFirst && notANumber.includes("Enter the total spent on marketing until now") && sql("select marketing_total from settings limit 1") === "1000.00" && sql("select summary from audit_log where action = 'payout.marketing' order by at desc limit 1") === "Marketing spent until now: AED 0.00 → AED 1,000.00", notANumber);
+  check("marketing: it is shared between the two sides by the money each one received, and the shares add up to the total", near(two.company.marketing, -share) && near(two.riders.marketing, -(1000 - share)) && near(two.company.marketing + two.riders.marketing, -1000) && (await labelOf("company-marketing")).includes("of AED 1,000.00, by money received"), JSON.stringify(two) + " share " + share);
+  check("marketing: each side's profit is its own: money received, less refunds, stock and its share of marketing", near(two.company.profit, two.company.received + two.company.refunds + two.company.stock + two.company.marketing) && near(two.riders.profit, two.riders.received + two.riders.refunds + two.riders.stock + two.riders.marketing) && (await labelOf("company-profit")) === (two.company.profit < 0 ? "Loss" : "Profit") && (await labelOf("riders-profit")) === (two.riders.profit < 0 ? "Loss" : "Profit"), JSON.stringify(two));
+  check("marketing: it does not touch the balance, which is the money that came in", near(two.company.balance, one.company.balance) && near(two.riders.balance, one.riders.balance));
+
+  /* ---------- The breakdown of a side ---------- */
   const report = boss.locator("[data-payout-report]");
-  await report.waitFor();
-  const moneyList = await flat(report.locator('[data-report-section="money"]'));
-  check("payout 1: 'Money received' opens the payments behind it, and only those", moneyList.includes("Statement PAYTEST1 Paytest Express") && moneyList.includes("Cash from Paytest Rider given to Test Owner") && moneyList.includes("AED 500.00") && moneyList.includes("AED 180.00") && near(num(await flat(report.locator('[data-report-total="money"]'))), one.received) && (await report.locator('[data-report-section="used"]').count()) === 0, moneyList.slice(-300));
+  await bank.locator('[data-side-breakdown="company"]').click();
+  await report.locator('[data-report-section="orders"]').waitFor();
+  const companyMoney = await flat(report.locator('[data-report-section="money"]'));
+  const companyOrders = await flat(report.locator('[data-report-section="orders"]'));
+  const companyFigures = await flat(report.locator("[data-report-figures]"));
+  const mine = await report.locator('[data-report-line="order"]:has-text("FOPAY")').count();
+  check("breakdown: a side's button opens what came in on that side, and only that", (await boss.locator('[role=dialog]:visible').getAttribute("aria-label")) === "Delivery Companies: breakdown" && companyMoney.includes("Statement PAYTEST1 Paytest Express") && companyMoney.includes("AED 500.00") && !companyMoney.includes("Cash from") && near(num(await flat(report.locator('[data-report-total="money"]'))), two.company.received), companyMoney.slice(0, 300));
+  check("breakdown: it lists the orders that money was for, each with what was collected, the delivery charge on it and its stock cost", mine === 3 && companyOrders.includes("FOPAY1 Payout Tester Statement PAYTEST1 AED 300.00 − AED 20.00 AED 60.00 2 pieces") && companyOrders.includes("FOPAY2 Payout Tester Statement PAYTEST1 AED 120.00 − AED 20.00 AED 40.00 1 piece") && companyOrders.includes("FOPAY9 Payout Tester Statement PAYTEST1 AED 90.00 − AED 20.00 AED 0.00 3 pieces · 3 with no cost price") && !companyOrders.includes("FOPAY3") && !companyOrders.includes("FOPAY4"), companyOrders.slice(0, 600));
+  check("breakdown: the stock costs add up to the side's stock used, and its figures are on top", near(num(await flat(report.locator('[data-report-total="stock"]'))), -two.company.stock) && companyFigures.includes("Money received") && companyFigures.includes("Marketing share") && companyFigures.includes("Balance"), companyFigures);
   await boss.keyboard.press("Escape");
-  await open.locator('[data-line-open="stock"]').click();
-  await report.waitFor();
-  const usedList = await flat(report.locator('[data-report-section="used"]'));
-  const mine = await report.locator('[data-report-line="used"]:has-text("FOPAY")').allInnerTexts();
-  check("payout 1: 'Stock used' opens the orders with what their pieces cost, and where the money came through", mine.length === 4 && usedList.includes("FOPAY1 Payout Tester Statement PAYTEST1 2 AED 60.00") && usedList.includes("FOPAY2 Payout Tester Statement PAYTEST1 1 AED 40.00") && usedList.includes("FOPAY4 Payout Tester Rider Paytest Rider 1 AED 50.00") && usedList.includes("FOPAY9 Payout Tester Statement PAYTEST1 3 3 with no cost price AED 0.00") && !usedList.includes("FOPAY3") && !usedList.includes("FOPAY5"), mine.join(" / "));
-  check("payout 1: the list adds up to the figure", near(num(await flat(report.locator('[data-report-total="used"]'))), -one.stock));
+  await report.waitFor({ state: "detached" });
+  await bank.locator('[data-side-breakdown="riders"]').click();
+  await report.locator('[data-report-section="orders"]').waitFor();
+  const riderMoney = await flat(report.locator('[data-report-section="money"]'));
+  const riderOrders = await flat(report.locator('[data-report-section="orders"]'));
+  check("breakdown: the riders' side lists the cash handed over and the orders it covers", riderMoney.includes("Cash from Paytest Rider given to Test Owner") && riderMoney.includes("AED 180.00") && !riderMoney.includes("Statement PAYTEST1") && riderOrders.includes("FOPAY4 Payout Tester Rider Paytest Rider AED 200.00 − AED 20.00 AED 50.00 1 piece") && !riderOrders.includes("FOPAY5") && !riderOrders.includes("FOPAY1 "), riderOrders.slice(0, 400));
   await boss.keyboard.press("Escape");
+  await report.waitFor({ state: "detached" });
 
-  // Marketing: the total until now.
-  const box = open.locator("[data-marketing-total]");
-  await open.locator("[data-close-payout]").click();
-  const noTotal = await flat(open.locator("[data-payout-error]"));
-  await box.fill("4,000");
-  const first = { marketing: await amountOf("marketing"), profit: await amountOf("profit"), label: await labelOf("profit") };
-  check("payout 1: closing asks for the marketing total first; typed, all of it counts (it is the first payout)", noTotal.includes("Enter the total marketing spent until now") && near(first.marketing, -4000) && near(first.profit, one.received + one.stock - 4000) && (await flat(open.locator("[data-marketing-before]"))).includes("first payout"), JSON.stringify(first));
-  check("payout 1: what is left is called profit or loss", first.label === (first.profit < 0 ? "Loss" : "Profit"), first.label);
-
-  // The figures moved since the page was opened: nothing is closed.
-  handover(1);
-  await open.locator("[data-close-payout]").click();
-  const question = await flat(boss.locator("[data-ask-text]"));
-  await boss.locator("[data-ask-yes]").click();
-  await open.locator("[data-payout-error]").waitFor();
-  const moved = await flat(open.locator("[data-payout-error]"));
-  check("payout 1: the question says the sum, and a payout is not closed on figures that changed meanwhile", question.includes("Close Payout 1?") && question.includes("Marketing since the last payout: − AED 4,000.00") && moved.includes("The figures changed since this page was opened") && sql("select count(*) from payouts") === "0", question + " | " + moved);
-  sql("delete from rider_handovers where rider_name = 'Paytest Rider' and amount = 1");
-
-  await look();
-  await box.fill("4000");
-  await open.locator("[data-close-payout]").click();
-  await boss.locator("[data-ask-yes]").click();
-  const row1 = boss.locator('main:visible [data-payout-row="1"]');
+  /* ---------- Create a Payout ---------- */
+  const form = boss.locator("[data-payout-form]");
+  const formError = form.locator("[data-payout-error]");
+  await bank.locator('[data-create-payout="company"]').click();
+  await form.waitFor();
+  const shows = `${await form.getAttribute("data-payout-form")}|${num(await flat(form.locator("[data-payout-balance]")))}`;
+  await form.locator("[data-payout-save]").click();
+  const noAmount = await flat(formError);
+  await form.locator("[data-payout-amount]").fill(String(two.company.balance + 1));
+  await form.locator("[data-payout-note]").fill("Too much");
+  await form.locator("[data-payout-save]").click();
+  const tooMuch = await flat(formError);
+  await form.locator("[data-payout-amount]").fill("200");
+  await form.locator("[data-payout-note]").fill("");
+  const leftSaid = num(await flat(form.locator("[data-payout-left]")));
+  await form.locator("[data-payout-save]").click();
+  const noReason = await flat(formError);
+  check("create a payout: it opens for its own side with that side's balance, and asks for an amount and a reason", shows === `company|${two.company.balance}` && noAmount === "Enter the amount of the payout." && noReason === "Write the reason for this payout." && sql("select count(*) from payout_draws") === "0", `${shows} / ${noAmount} / ${noReason}`);
+  check("create a payout: more than the side's balance is refused, and it says what will be left", tooMuch.includes("is left on Delivery Companies. Enter that or less.") && near(leftSaid, two.company.balance - 200), tooMuch + " " + leftSaid);
+  await form.locator("[data-payout-note]").fill("Stock from the supplier");
+  await form.locator("[data-payout-save]").click();
+  const row1 = past.locator('[data-payout-row="1"]');
   await row1.waitFor();
-  const closed1 = sql("select number || '|' || company_money || '|' || rider_money || '|' || marketing_total || '|' || marketing_before || '|' || profit || '|' || closed_by_name from payouts");
-  const kept = { received: num(await flat(row1.locator('[data-cell="received"]'))), profit: num(await flat(row1.locator('[data-cell="profit"]'))), marketing: await flat(row1.locator('[data-cell="marketing"]')) };
-  check("payout 1: closed, it is kept in the list with its figures and who closed it", near(kept.received, one.received) && near(kept.profit, first.profit) && kept.marketing === "− AED 4,000.00 total AED 4,000.00" && closed1.startsWith("1|") && closed1.endsWith("|4000.00|0.00|" + first.profit.toFixed(2) + "|Test Owner") && (await flat(row1)).includes("by Test Owner"), closed1 + " | " + JSON.stringify(kept));
-  check("payout 1: the record says so", sql("select summary from audit_log where action = 'payout.closed' order by at desc limit 1").startsWith("Closed payout 1: AED " ), sql("select summary from audit_log where action = 'payout.closed' order by at desc limit 1"));
-  const after = { title: await flat(open.locator("h2")), nothing: await open.locator("[data-payout-nothing]").count(), received: await amountOf("received"), stock: await amountOf("stock"), off: await open.locator("[data-close-payout]").isDisabled() };
-  check("payout 1: the next one starts empty, and can't be closed while no money has come in", after.title.startsWith("Open Payout 2") && after.nothing === 1 && after.received === 0 && after.stock === 0 && after.off, JSON.stringify(after));
-  check("payout 1: what it counted points at it", sql("select count(*) from delivery_receipts where invoice_no = 'PAYTEST1' and payout_id is not null") === "1" && sql("select count(*) from rider_handovers where rider_name = 'Paytest Rider' and payout_id is not null") === "1" && sql("select count(*) from payout_lines l join orders o on o.id = l.order_id where l.kind = 'used' and o.tracking_number in ('FOPAY1', 'FOPAY2', 'FOPAY4', 'FOPAY9')") === "4");
+  const three = await both();
+  const draw1 = sql("select number || '|' || side || '|' || amount || '|' || note || '|' || by_name from payout_draws");
+  check("create a payout: it is kept in the list with its side, its reason, its amount and who made it", draw1 === "1|company|200.00|Stock from the supplier|Test Owner" && (await flat(row1.locator('[data-cell="side"]'))) === "Delivery Companies" && (await flat(row1.locator('[data-cell="note"]'))) === "Stock from the supplier" && (await flat(row1.locator('[data-cell="amount"]'))) === "AED 200.00" && (await flat(row1)).includes("by Test Owner") && (await form.count()) === 0, draw1 + " | " + (await flat(row1)));
+  check("create a payout: that side's balance goes down by the amount; its profit, and the other side, stay as they were", near(three.company.balance, two.company.balance - 200) && near(three.company.profit, two.company.profit) && near(three.company.received, two.company.received) && near(three.riders.balance, two.riders.balance) && (await flat(bank.locator('[data-side="company"] [data-side-drawn]'))).includes("AED 200.00 paid out"), JSON.stringify(three));
+  check("create a payout: the record says so", sql("select summary from audit_log where action = 'payout.created' order by at desc limit 1").startsWith("Created payout 1: AED 200.00 drawn from Delivery Companies (") && sql("select summary from audit_log where action = 'payout.created' order by at desc limit 1").endsWith("Reason: Stock from the supplier"), sql("select summary from audit_log where action = 'payout.created' order by at desc limit 1"));
 
-  // A closed payout opens its own lists.
-  await row1.locator("[data-payout-view]").click();
-  await report.waitFor();
-  await report.locator('[data-report-section="used"]').waitFor();
-  const closedLists = await flat(report);
-  check("payout 1: clicking a closed payout shows its money and its orders", closedLists.includes("Statement PAYTEST1") && closedLists.includes("Cash from Paytest Rider") && closedLists.includes("FOPAY1 Payout Tester Statement PAYTEST1 2 AED 60.00") && closedLists.includes("FOPAY4 Payout Tester Rider Paytest Rider 1 AED 50.00") && !closedLists.includes("FOPAY5"), closedLists.slice(0, 500));
+  // The balance moved since the box was opened: not more than is there.
+  await bank.locator('[data-create-payout="company"]').click();
+  await form.waitFor();
+  await form.locator("[data-payout-amount]").fill(String(three.company.balance));
+  await form.locator("[data-payout-note]").fill("All that is left");
+  sql(`insert into payout_draws (number, side, amount, note, by_name) values (90, 'company', ${three.company.balance - 5}, 'Meanwhile', 'Someone else')`);
+  await form.locator("[data-payout-save]").click();
+  await formError.waitFor();
+  const moved = await flat(formError);
+  check("create a payout: one made meanwhile is counted: a payout is never more than what is left", moved === "Only AED 5.00 is left on Delivery Companies. Enter that or less." && sql("select count(*) from payout_draws") === "2", moved);
+  sql("delete from payout_draws where number = 90");
   await boss.keyboard.press("Escape");
 
-  // Money a closed payout counted can't be changed behind its back.
-  await boss.goto(BASE + "/accounts/receipts");
-  await boss.locator('main:visible button[aria-label="Actions for statement PAYTEST1"]').click();
-  await boss.locator('[data-statement-menu] button:has-text("Money not received after all")').click();
-  await boss.locator("[data-ask-yes]").click();
-  await boss.locator('main:visible [role=alert]:has-text("Payout 1")').waitFor();
-  const lockedMoney = await flat(boss.locator('main:visible [role=alert]:has-text("Payout 1")').first());
-  await boss.locator('main:visible button[aria-label="Actions for statement PAYTEST1"]').click();
-  await boss.locator('[data-statement-menu] button:has-text("Delete")').click();
-  await boss.locator("[data-ask-yes]").click();
-  await boss.waitForTimeout(600);
-  await boss.goto(BASE + "/riders");
-  const cashRow = boss.locator('main:visible [data-handover="Paytest Rider"]').first();
-  await cashRow.locator("[data-handover-reject]").click();
-  await boss.locator("[data-ask-yes]").click();
-  await cashRow.locator("[role=alert]").waitFor();
-  const lockedCash = await flat(cashRow.locator("[role=alert]"));
-  check("locks: a statement's money and a rider's cash that a closed payout counted can't be taken back or deleted", lockedMoney.includes("This statement's money is counted in Payout 1, which is closed") && lockedCash.includes("This cash is counted in Payout 1, which is closed") && sql("select count(*) from delivery_receipts where invoice_no = 'PAYTEST1' and received_at is not null and payout_id is not null") === "1" && sql("select count(*) from rider_handovers where rider_name = 'Paytest Rider'") === "1", lockedMoney + " | " + lockedCash);
+  // From the other side, all of it.
+  await look();
+  await bank.locator('[data-create-payout="riders"]').click();
+  await form.waitFor();
+  await form.locator("[data-payout-all]").click();
+  const allOfIt = num(await form.locator("[data-payout-amount]").inputValue());
+  await form.locator("[data-payout-note]").fill("Owner's profit");
+  await form.locator("[data-payout-save]").click();
+  const row2 = past.locator('[data-payout-row="2"]');
+  await row2.waitFor();
+  const four = await both();
+  const totalRow = await flat(past.locator("[data-payouts-total]"));
+  check("create a payout: 'All of it' draws the whole balance of that side only, and the list adds the payouts up", near(allOfIt, three.riders.balance) && near(four.riders.balance, 0) && near(four.company.balance, three.company.balance) && (await flat(row2.locator('[data-cell="side"]'))) === "Private Riders" && totalRow.startsWith("All 2 payouts") && near(num(totalRow.replace("All 2 payouts", "")), 200 + three.riders.balance), totalRow + " " + JSON.stringify(four));
 
-  /* ---------- Payout 2 ---------- */
+  /* ---------- Remove ---------- */
+  await row2.locator("[data-payout-remove]").click();
+  const removeAsk = await flat(boss.locator("[data-ask-text]"));
+  await boss.locator("[data-ask-yes]").click();
+  await row2.waitFor({ state: "detached" });
+  const five = await both();
+  check("remove: a payout made by mistake is taken out, and its amount is back on its side", removeAsk.includes("Remove Payout 2?") && removeAsk.includes("Owner's profit") && near(five.riders.balance, three.riders.balance) && near(five.company.balance, three.company.balance) && sql("select count(*) from payout_draws") === "1" && sql("select summary from audit_log where action = 'payout.removed' order by at desc limit 1").startsWith("Removed payout 2 ("), removeAsk);
+
+  /* ---------- More comes in; some goes back ---------- */
   // One more statement and more cash from the rider (which now covers his
   // second order). Meanwhile FOPAY1's pieces came back into stock (an
   // exchange), and FOPAY2 was returned and its money sent back.
@@ -224,63 +265,42 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
     update orders set status = 'returned', returned_at = now(), refund_sent_at = now(), return_fee = 0 where tracking_number = 'FOPAY2';
   `);
   await look();
-  const two = { received: await amountOf("received"), company: await amountOf("company"), riders: await amountOf("riders"), refunds: await amountOf("refunds"), stock: await amountOf("stock"), back: await flat(open.locator('[data-line="back"] dd')), stockLabel: await labelOf("stock") };
-  check("payout 2: only what came in since payout 1 counts", near(two.company, 300) && near(two.riders, 130) && near(two.received, 430), JSON.stringify(two));
-  check("payout 2: an order is counted once: the new delivered order and the rider's second one, not the order of payout 1 that is on a statement again", two.stockLabel.includes("2 delivered orders, 3 pieces"), two.stockLabel);
-  check("payout 2: pieces of payout 1 that came back into stock come off the stock used, and a refund sent to a customer comes off the money", two.back === "+ AED 100.00" && near(two.stock, -(70 + 25 - 100)) && near(two.refunds, -120), JSON.stringify(two));
-  await box.fill("3000");
-  const low = await flat(open.locator("[data-marketing-low]"));
-  await open.locator("[data-close-payout]").click();
-  const lowError = await flat(open.locator("[data-payout-error]"));
-  await box.fill("6000");
-  const second = { marketing: await amountOf("marketing"), profit: await amountOf("profit"), label: await labelOf("profit"), before: await flat(open.locator("[data-marketing-before]")) };
-  check("payout 2: a marketing total below the last one is refused", low.includes("less than last time (AED 4,000.00)") && lowError.includes("can't be less than at the last payout (AED 4,000.00)") && sql("select count(*) from payouts") === "1", low + " | " + lowError);
-  check("payout 2: of the new total only the rise since payout 1 counts (6,000 − 4,000 = 2,000)", near(second.marketing, -2000) && second.before.includes("At Payout 1 it was AED 4,000.00") && near(second.profit, 430 - 120 - 2000 - (95 - 100)) && second.label === "Loss", JSON.stringify(second));
-  await open.locator('[data-line-open="refunds"]').click();
-  await report.waitFor();
-  const refundList = await flat(report);
+  const six = await both();
+  check("later: the money keeps adding up on its side, and nothing starts again from zero", near(six.company.received - base.company.received, 800) && near(six.riders.received - base.riders.received, 310), JSON.stringify(six));
+  check("later: pieces that came back into stock no longer count as stock used, the rider's second order now does, and an order on two statements counts once", near(six.company.stock - base.company.stock, -70) && near(six.riders.stock - base.riders.stock, -75) && (await labelOf("company-stock")).includes("delivered order"), `${six.company.stock} from ${base.company.stock}, ${six.riders.stock} from ${base.riders.stock}`);
+  check("later: a refund sent to a customer comes off its own side: off the profit and off the balance", near(six.company.refunds - base.company.refunds, -120) && near(six.riders.refunds, base.riders.refunds) && near(six.company.balance, six.company.received + six.company.refunds - 200) && near(six.company.profit, six.company.received + six.company.refunds + six.company.stock + six.company.marketing), JSON.stringify(six));
+  await bank.locator('[data-side-breakdown="company"]').click();
+  await report.locator('[data-report-section="orders"]').waitFor();
+  const refundList = await flat(report.locator('[data-report-section="refunds"]'));
+  const laterOrders = await flat(report.locator('[data-report-section="orders"]'));
   await boss.keyboard.press("Escape");
-  await open.locator('[data-line-open="stock"]').click();
-  await report.waitFor();
-  const backList = await flat(report.locator('[data-report-section="back"]'));
-  await boss.keyboard.press("Escape");
-  check("payout 2: the refund and the pieces that came back open their orders", refundList.includes("FOPAY2 Payout Tester AED 120.00") && backList.includes("FOPAY1 Payout Tester Statement PAYTEST1 AED 60.00") && backList.includes("FOPAY2 Payout Tester Statement PAYTEST1 AED 40.00"), refundList + " | " + backList);
-  await open.locator("[data-close-payout]").click();
-  await boss.locator("[data-ask-yes]").click();
-  const row2 = boss.locator('main:visible [data-payout-row="2"]');
-  await row2.waitFor();
-  const closed2 = sql("select company_money || '|' || rider_money || '|' || refunds || '|' || marketing_total || '|' || marketing_before || '|' || stock_used || '|' || stock_back || '|' || profit || '|' || orders || '|' || pieces from payouts where number = 2");
-  const totalRow = await flat(boss.locator("main:visible [data-payouts-total]"));
-  check("payout 2: closed with its own figures; payout 1 stays as it was, and the list adds both up", closed2 === "300.00|130.00|120.00|6000.00|4000.00|95.00|100.00|-1685.00|2|3" && near(num(await flat(row1.locator('[data-cell="profit"]'))), first.profit) && totalRow.startsWith("All 2 payouts") && totalRow.includes("− AED 6,000.00") && (await flat(row2.locator('[data-cell="profit"]'))) === "− AED 1,685.00", closed2 + " | " + totalRow);
-  check("payout 2: only the newest payout can be undone", (await row2.locator("[data-payout-undo]").count()) === 1 && (await row1.locator("[data-payout-undo]").count()) === 0);
+  await report.waitFor({ state: "detached" });
+  check("later: the breakdown lists the refund, and the order whose pieces came back with no stock cost", refundList.includes("FOPAY2 Payout Tester AED 120.00") && laterOrders.includes("FOPAY1 Payout Tester Statement PAYTEST1 AED 300.00 − AED 40.00 AED 0.00 0 pieces") && laterOrders.includes("FOPAY6 Payout Tester Statement PAYTEST2 AED 320.00 − AED 20.00 AED 70.00 2 pieces") && (await report.count()) === 0, refundList + " | " + laterOrders.slice(0, 500));
 
-  /* ---------- Undo ---------- */
-  await row2.locator("[data-payout-undo]").click();
-  const undoAsk = await flat(boss.locator("[data-ask-text]"));
+  // Nothing is locked: money that turns out not to have arrived is taken
+  // back, and the side's balance follows (below zero if more was drawn).
+  await boss.goto(BASE + "/accounts/receipts");
+  await boss.locator('main:visible button[aria-label="Actions for statement PAYTEST1"]').click();
+  await boss.locator('[data-statement-menu] button:has-text("Money not received after all")').click();
   await boss.locator("[data-ask-yes]").click();
-  await row2.waitFor({ state: "detached" });
-  await open.locator('[data-line="refunds"]').waitFor();
-  const again = { title: await flat(open.locator("h2")), received: await amountOf("received"), stock: await amountOf("stock"), refunds: await amountOf("refunds") };
-  check("undo: the newest payout is taken out and what it counted is open again, exactly as before", undoAsk.includes("Undo Payout 2?") && again.title.startsWith("Open Payout 2") && near(again.received, 430) && near(again.stock, 5) && near(again.refunds, -120) && sql("select count(*) from payouts") === "1" && sql("select count(*) from delivery_receipts where invoice_no = 'PAYTEST2' and payout_id is null") === "1" && sql("select count(*) from payout_lines l join payouts p on p.id = l.payout_id where p.number = 2") === "0" && sql("select summary from audit_log where action = 'payout.undone' order by at desc limit 1").startsWith("Undid payout 2"), JSON.stringify(again));
-  check("undo: payout 1 is now the newest, and can be undone in turn", (await row1.locator("[data-payout-undo]").count()) === 1);
+  for (let i = 0; i < 40 && sql("select count(*) from delivery_receipts where invoice_no = 'PAYTEST1' and received_at is null") !== "1"; i++) await boss.waitForTimeout(250);
+  sql("update delivery_receipts set received_at = null, received_amount = null where invoice_no = 'PAYTEST2'");
+  await look();
+  const seven = await both();
+  check("no locks: money marked as not received after all leaves its side, even after a payout was drawn; the balance then shows below zero", sql("select count(*) from delivery_receipts where invoice_no = 'PAYTEST1' and received_at is null") === "1" && near(seven.company.received, base.company.received) && near(seven.company.balance, base.company.balance - 120 - 200) && (seven.company.balance >= 0 || (await bank.locator('[data-line="company-balance"] dd').getAttribute("class")).includes("text-rose-700")), JSON.stringify(seven.company));
 
   // On a phone nothing runs off the side.
   const phone = await browser.newContext({ viewport: { width: 390, height: 844 } });
   await phone.addCookies(await boss.context().cookies());
   const small = watch(await phone.newPage());
   await small.goto(BASE + "/accounts/payouts");
-  await small.locator("main:visible [data-payout-open]").waitFor();
+  await small.locator("main:visible [data-bank]").waitFor();
   check("phone: the page fits the screen", await small.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
 
-  // Left as found: the other suites' data is not in any payout.
+  // Left as found.
   sql(`
-    delete from payouts;
-    delete from delivery_receipts where invoice_no like 'PAYTEST%';
-    delete from rider_handovers where rider_name = 'Paytest Rider';
-    delete from orders where tracking_number like 'FOPAY%';
-    delete from customers where name = 'Payout Tester';
-    delete from users where email = 'paytest.rider@example.com';
-    delete from delivery_companies where name = 'Paytest Express';
+    ${wipe}
+    update settings set marketing_total = ${Number(marketingWas) || 0};
   `);
 
   check("no problems recorded on the server", sql("select count(*) from error_log where at > now() - interval '2 minutes'") === "0", sql("select message from error_log order by at desc limit 1"));

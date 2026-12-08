@@ -19,6 +19,7 @@ import { useActionState, useEffect, useRef, useState, useTransition } from "reac
 import { Modal } from "@/components/modal";
 import { pieceCost } from "@/lib/offer";
 import { deleteOrder, editOrder, editOrderItems, markRefund, settleItem } from "../actions";
+import { GIFT_SIZES } from "@/lib/gift";
 import { returnToOrders } from "../list-place";
 import { type ActionView, type Company, type OrderCard, StepsModal } from "../order-actions";
 
@@ -398,6 +399,9 @@ export type OrderDetails = {
   cod: string;
   shippingFee: string;
   instruction: string;
+  // The gift in the parcel ("" when there is none), and its size.
+  giftNote: string;
+  giftSize: string;
 };
 
 // The pencil beside the order's date. Anyone can correct every detail of the
@@ -619,6 +623,31 @@ export function EditOrder({
               {field(
                 "Instruction",
                 <input name="instruction" defaultValue={details.instruction} className="input" />,
+                true,
+              )}
+              {/* The gift: left empty, the order has none. */}
+              <input type="hidden" name="giftAsked" value="1" />
+              {field(
+                "Gift (leave empty for none)",
+                <input
+                  name="giftNote"
+                  defaultValue={details.giftNote}
+                  maxLength={120}
+                  placeholder="What goes in the parcel as a gift"
+                  className="input"
+                />,
+                true,
+              )}
+              {field(
+                "Gift size",
+                <select name="giftSize" defaultValue={details.giftSize} className="input" aria-label="Gift size">
+                  <option value="">No size</option>
+                  {GIFT_SIZES.map((size) => (
+                    <option key={size} value={size}>
+                      {size}
+                    </option>
+                  ))}
+                </select>,
                 true,
               )}
               {result !== atOpen && result?.error && (

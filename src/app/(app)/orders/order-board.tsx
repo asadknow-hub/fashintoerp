@@ -5,6 +5,8 @@ import {
   ArrowUp01,
   Bike,
   CircleCheck,
+  Gift,
+  Hand,
   Inbox,
   type LucideIcon,
   Package,
@@ -21,6 +23,9 @@ type Lane = {
   key: string;
   stage: Stage;
   way?: Way;
+  // The list of the orders whose packing is on hold, whichever step they
+  // are at (before they go out).
+  hold?: boolean;
   label: string;
   hint: string;
   icon: LucideIcon;
@@ -34,6 +39,15 @@ const NEW: Lane = {
   hint: "Not in a delivery system yet",
   icon: Inbox,
   head: "bg-amber-50 text-amber-900",
+};
+const HOLD: Lane = {
+  key: "hold",
+  stage: "new",
+  hold: true,
+  label: "On hold for packing",
+  hint: "Not to be packed yet. Untick it in the order to let it go on.",
+  icon: Hand,
+  head: "bg-red-50 text-red-800",
 };
 const RIDERS: Lane = {
   key: "riders",
@@ -76,20 +90,19 @@ const numberOf = (card: OrderCard) => {
   return digits ? Number(digits) : card.number;
 };
 
-// What the colour of a whole row says, the furthest along first: its
-// packing is on hold (red), it is packed (green), its airway bill is
-// printed (yellow). Packing is only said until the parcel has gone out.
-const toneOf = (card: OrderCard): { key: "hold" | "packed" | "awb"; look: string; words: string } | null => {
-  const waiting = card.stage === "new" || card.stage === "portal";
-  if (waiting && card.packing?.holdAt) {
-    return { key: "hold", look: "bg-red-100", words: `On hold for packing ${card.packing.holdAt}` };
+// The small ribbon on a row: green once the parcel is packed, yellow while
+// only its airway bill is printed. No words on it (they are in its hint).
+const ribbonOf = (card: OrderCard): { key: "packed" | "awb"; look: string; words: string } | null => {
+  if (card.packing?.packedAt) {
+    return { key: "packed", look: "bg-emerald-500", words: `Packed ${card.packing.packedAt}` };
   }
-  if (waiting && card.packing?.packedAt) {
-    return { key: "packed", look: "bg-emerald-100", words: `Packed ${card.packing.packedAt}` };
-  }
-  if (card.ownAwb?.printed) return { key: "awb", look: "bg-yellow-100", words: card.ownAwb.words };
+  if (card.ownAwb?.printed) return { key: "awb", look: "bg-yellow-400", words: card.ownAwb.words };
   return null;
 };
+
+// On hold for packing: said until the parcel has gone out.
+const heldBack = (card: OrderCard) =>
+  (card.stage === "new" || card.stage === "portal") && !!card.packing?.holdAt;
 
 // Which way an order goes out: with one of our riders, or a delivery company.
 const wayOf = (card: OrderCard): Way => (card.riderId ? "rider" : "company");
@@ -97,7 +110,10 @@ const wayOf = (card: OrderCard): Way => (card.riderId ? "rider" : "company");
 // The orders as short rows in lists, one list per step, each list scrolling
 // by itself so the whole board stays on the screen. The step "created in a
 // delivery system" is two lists side by side: the orders given to our own
-// riders, and the ones created with the delivery company. A row opens the order's pop-up: its details (each with
+// riders, and the ones created with the delivery company. Before them is
+// the list of the orders whose packing is on hold: they wait there, and go
+// back to their own list once the hold is taken off.
+// A row opens the order's pop-up: its details (each with
 // a copy button) beside what has been done. A row can also be dragged to
 // another list, which opens the same pop-up with that step ticked: the
 // company, the rider or the delivery charge is still asked before anything
@@ -119,14 +135,18 @@ export function OrderBoard({
 }) {
   const [dragging, setDragging] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
-  const [opened, setOpened] = useState<{ id: string; preset?: Stage; way?: Way } | null>(null);
+  const [opened, setOpened] = useState<{ id: string; preset?: Stage; way?: Way; hold?: boolean } | null>(null);
   // Each list has the highest FO number first, until its sort button is
   // pressed: then the lowest comes first.
   const [lowestFirst, setLowestFirst] = useState<Record<string, boolean>>({});
   const open = opened ? cards.find((card) => card.id === opened.id) : undefined;
 
   const inLane = (lane: Lane) =>
-    cards.filter((card) => card.stage === lane.stage && (!lane.way || wayOf(card) === lane.way));
+    cards.filter((card) =>
+      lane.hold
+        ? heldBack(card)
+        : !heldBack(card) && card.stage === lane.stage && (!lane.way || wayOf(card) === lane.way),
+    );
   // The delivery companies the waiting orders are with (else the ones that
   // can be chosen): one or two are named on top of their list.
   const waitingWith = [
@@ -160,8 +180,19 @@ export function OrderBoard({
       const card = cards.find((c) => c.id === dragging);
       setDragging(null);
       setOver(null);
-      if (card && (card.stage !== lane.stage || (lane.way && wayOf(card) !== lane.way))) {
-        setOpened({ id: card.id, preset: lane.stage, way: lane.way });
+      if (!card) return;
+      // Onto "On hold for packing": the pop-up opens with that ticked (a
+      // parcel that has gone out can't be held back).
+      if (lane.hold) {
+        if (!heldBack(card) && (card.stage === "new" || card.stage === "portal")) {
+          setOpened({ id: card.id, hold: true });
+        }
+        return;
+      }
+      // Out of it: the hold is unticked, whichever list it is dropped on.
+      const held = heldBack(card);
+      if (held || card.stage !== lane.stage || (lane.way && wayOf(card) !== lane.way)) {
+        setOpened({ id: card.id, preset: lane.stage, way: lane.way, hold: held ? false : undefined });
       }
     },
   });
@@ -174,9 +205,10 @@ export function OrderBoard({
     );
     return (
       <>
-        <header title={lane.hint} className={"flex items-center gap-2 px-3 py-2.5 " + lane.head}>
+        <header title={lane.hint} className={"flex min-h-[3.25rem] items-center gap-2 px-3 py-2 " + lane.head}>
           <lane.icon className="size-[18px] shrink-0" strokeWidth={2} />
-          <h2 className="min-w-0 flex-1 truncate text-sm font-bold" title={lane.label}>
+          {/* A long name takes two lines, so it is read in full. */}
+          <h2 className="line-clamp-2 min-w-0 flex-1 text-sm leading-[1.15rem] font-bold" title={lane.label}>
             {lane.label}
           </h2>
           {/* What to take off the shelf for the orders that have not left yet. */}
@@ -212,13 +244,13 @@ export function OrderBoard({
           // inside the list.
           <ul className="max-h-[calc(100dvh-11.5rem)] min-h-24 divide-y divide-stone-100 overflow-y-auto max-md:max-h-[calc(100dvh-22rem)]">
             {mine.map((card) => {
-              const tone = toneOf(card);
+              const ribbon = ribbonOf(card);
               return (
               <li
                 key={card.id}
                 data-card={card.number}
-                data-tone={tone?.key ?? ""}
-                title={tone?.words}
+                data-tone={ribbon?.key ?? ""}
+                title={ribbon?.words}
                 draggable
                 onDragStart={(event) => {
                   event.dataTransfer.effectAllowed = "move";
@@ -229,13 +261,22 @@ export function OrderBoard({
                   setDragging(null);
                   setOver(null);
                 }}
-                className={"flex items-center " + (tone?.look ?? "") + (dragging === card.id ? " opacity-50" : "")}
+                className={"relative flex items-center" + (dragging === card.id ? " opacity-50" : "")}
               >
+                {ribbon && (
+                  <span
+                    data-ribbon={ribbon.key}
+                    role="img"
+                    aria-label={ribbon.words}
+                    className={"pointer-events-none absolute top-0 right-3 h-6 w-3.5 shadow-sm " + ribbon.look}
+                    style={{ clipPath: "polygon(0 0, 100% 0, 100% 100%, 50% 76%, 0 100%)" }}
+                  />
+                )}
                 <button
                   type="button"
                   onClick={() => setOpened({ id: card.id })}
                   aria-label={`Open order ${card.name}`}
-                  title={tone ? undefined : "See its details and update it"}
+                  title={ribbon ? undefined : "See its details and update it"}
                   className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 px-3 py-2 text-left hover:bg-black/5"
                 >
                   <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand">
@@ -244,6 +285,11 @@ export function OrderBoard({
                   <span className="min-w-0 flex-1">
                     <span className="flex items-baseline gap-1.5">
                       <b className="text-sm leading-tight tabular-nums">{card.name}</b>
+                      {card.gift && (
+                        <span data-card-gift title={`Gift: ${card.gift}`} className="shrink-0 self-center text-pink-600">
+                          <Gift className="size-4" aria-label={`Gift: ${card.gift}`} />
+                        </span>
+                      )}
                       {card.exchangeOf && (
                         <span
                           data-exchange-of={card.exchangeOf}
@@ -275,7 +321,7 @@ export function OrderBoard({
                         Exported, to confirm
                       </span>
                     )}
-                    {/* (Printed, packed and on hold are said by the colour of the row.) */}
+                    {/* (Printed and packed are said by the ribbon on the row.) */}
                     {card.ownAwb && !card.ownAwb.printed && (
                       <span
                         data-own-awb="missing"
@@ -320,7 +366,7 @@ export function OrderBoard({
   const column = (lane: Lane) => (
     <section
       key={lane.key}
-      data-column={lane.stage}
+      data-column={lane.hold ? "hold" : lane.stage}
       {...zone(lane)}
       className={
         "min-w-0 overflow-hidden rounded-xl border bg-white transition " +
@@ -347,6 +393,7 @@ export function OrderBoard({
         className="grid grid-flow-col auto-cols-[minmax(15.5rem,1fr)] items-start gap-3 overflow-x-auto pb-2"
       >
         {column(NEW)}
+        {column(HOLD)}
         {/* Two lists side by side, each a column like the others. */}
         <section data-column="portal" className="col-span-2 grid min-w-0 grid-cols-2 items-start gap-3">
           {[RIDERS, company].map((lane) => (
@@ -368,12 +415,13 @@ export function OrderBoard({
       </div>
       {open && (
         <StepsModal
-          key={open.id + (opened?.preset ?? "") + (opened?.way ?? "")}
+          key={open.id + (opened?.preset ?? "") + (opened?.way ?? "") + (opened?.hold ?? "")}
           order={open}
           companies={companies}
           currency={currency}
           preset={opened?.preset}
           way={opened?.way}
+          hold={opened?.hold}
           limited={limited}
           onClose={() => setOpened(null)}
         />

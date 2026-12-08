@@ -43,6 +43,9 @@ export const settings = pgTable("settings", {
   // printed on them as the shipper's.
   shipperPhone: text("shipper_phone"),
   shipperAddress: text("shipper_address"),
+  // Payouts: the total spent on marketing until now, as typed there. It is
+  // shared between the two sides by the money each one received.
+  marketingTotal: money("marketing_total").notNull().default("0"),
   createdAt: createdAt(),
 }).enableRLS();
 
@@ -440,6 +443,10 @@ export const orders = pgTable(
     packedByName: text("packed_by_name"),
     packHoldAt: timestamp("pack_hold_at", { withTimezone: true }),
     packHoldByName: text("pack_hold_by_name"),
+    // "Add a gift" on Create Order: what goes into the parcel for free, and
+    // its size (XS to XXL) when it has one. Empty when there is no gift.
+    giftNote: text("gift_note"),
+    giftSize: text("gift_size"),
     // A return (after delivery). The delivery company charges for the trip
     // back (returnCharge), which comes off the payout. The customer gets
     // their money back by bank transfer, less the part of that delivery
@@ -1053,6 +1060,34 @@ export const payoutLines = pgTable(
       .on(t.orderId, t.kind)
       .where(sql`${t.kind} IN ('used', 'refund') AND ${t.orderId} IS NOT NULL`),
     check("payout_lines_kind_known", sql`${t.kind} IN ('used', 'back', 'refund')`),
+  ],
+).enableRLS();
+
+// "Create a Payout" (Accounts, Payouts). The page is the company's bank: the
+// money that came in sits on one of two sides (the delivery companies, our
+// own riders), and a payout draws an amount from one side, with the reason
+// in words. What is left on a side is what came in, less the refunds sent
+// and less its payouts. (The tables above are the earlier way, where the
+// books were closed; they are kept as they were and no longer written.)
+export const payoutDraws = pgTable(
+  "payout_draws",
+  {
+    id: id(),
+    // Payout 1, 2, 3… in the order they were made.
+    number: integer("number").notNull(),
+    side: text("side", { enum: ["company", "riders"] }).notNull(),
+    amount: money("amount").notNull(),
+    // Why the money was drawn.
+    note: text("note").notNull(),
+    byId: uuid("by_id").references(() => users.id, { onDelete: "set null" }),
+    byName: text("by_name").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("payout_draws_number_idx").on(t.number),
+    index("payout_draws_side_idx").on(t.side),
+    check("payout_draws_side_known", sql`${t.side} IN ('company', 'riders')`),
+    check("payout_draws_amount_positive", sql`${t.amount} > 0`),
   ],
 ).enableRLS();
 

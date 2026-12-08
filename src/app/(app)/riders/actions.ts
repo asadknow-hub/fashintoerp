@@ -8,7 +8,7 @@ import { audit } from "@/lib/audit";
 import { requireDesk } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
 import { formatDateTime, formatMoney, isUuid, orderName, plainNumber, text } from "@/lib/format";
-import { lockedByPayout } from "@/lib/payouts";
+import { giftWords } from "@/lib/gift";
 import { cameBackUnsettled, cents, endTrip, goingCommission, riderCash } from "@/lib/riders";
 import { manages } from "@/lib/roles";
 import { realDay } from "@/lib/salary";
@@ -70,9 +70,6 @@ export async function rejectHandover(handoverId: string): Promise<ActionState> {
   if (one.confirmedAt && !manages(user.role)) {
     return { error: "It was already confirmed. Only an Owner or the System Admin can take it out again." };
   }
-  // Cash a closed payout has counted stays as it was counted.
-  const locked = one.confirmedAt ? await lockedByPayout(one.payoutId, "This cash") : null;
-  if (locked) return { error: locked };
   const [gone] = await db
     .delete(riderHandovers)
     .where(eq(riderHandovers.id, handoverId))
@@ -323,6 +320,8 @@ export async function riderOrderStory(orderId: string): Promise<RiderOrderStory 
       packedByName: orders.packedByName,
       packHoldAt: orders.packHoldAt,
       packHoldByName: orders.packHoldByName,
+      giftNote: orders.giftNote,
+      giftSize: orders.giftSize,
       customer: customers.name,
       phone: customers.phone,
     })
@@ -387,6 +386,7 @@ export async function riderOrderStory(orderId: string): Promise<RiderOrderStory 
       dispatchedAt: when(order.dispatchedAt),
       deliveredAt: when(order.deliveredAt),
       deliveryCharge: order.deliveryCharge === null ? null : Number(order.deliveryCharge),
+      gift: order.giftNote ? giftWords(order.giftNote, order.giftSize) : null,
       packing: {
         packedAt: order.packedAt
           ? `${when(order.packedAt)}${order.packedByName ? ` by ${order.packedByName}` : ""}`
