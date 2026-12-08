@@ -2,7 +2,6 @@
 
 import {
   CalendarDays,
-  CalendarX2,
   ChevronLeft,
   ChevronRight,
   Coffee,
@@ -12,8 +11,9 @@ import {
   Plus,
   Trash2,
   Users,
+  X,
 } from "lucide-react";
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useOptimistic, useRef, useState, useTransition } from "react";
 import { confirmBox } from "@/components/ask";
 import { Modal } from "@/components/modal";
 import { Empty } from "@/components/ui";
@@ -26,41 +26,40 @@ import {
   DAY,
   DAYS,
   DAYS_SHORT,
+  daysFromTo,
+  gapsIn,
   hoursOf,
   hoursSaid,
   KIND_ORDER,
-  type Kind,
   kindOf,
   KINDS,
   lengthOf,
+  offOn,
   overnight,
+  PERSON_COLORS,
   type Shift,
   STEP,
   time12,
+  type TimeOff,
   uaeNow,
-  uncovered,
   WEEK_ORDER,
 } from "@/lib/timetable";
-import { deleteShift, saveShift } from "./actions";
+import { deleteShift, deleteTimeOff, saveShift, saveTimeOff } from "./actions";
 
 // The Timetable: the week of Customer Support as a grid, a column for each
 // day (Sunday first) and the hours down the side. A shift is a block, in
-// the color of its kind. The shifts repeat every week; the arrows only
-// move the dates.
+// the color of its person, and can be dragged to another day and time. The
+// shifts repeat every week; time off is for its own days, so the weeks
+// differ by who is off.
 
-export type Person = { id: string; name: string; onLeave: boolean };
+// (color: which of the colors is theirs.)
+export type Person = { id: string; name: string; onLeave: boolean; color: number };
 type Now = { weekday: number; minute: number; date: string };
 
 // How tall an hour is, in pixels.
 const HOUR = 26;
 const px = (minutes: number) => (minutes / 60) * HOUR;
 
-const KIND_LOOK: Record<Kind, { box: string; bar: string; swatch: string }> = {
-  day: { box: "bg-emerald-100", bar: "bg-emerald-500", swatch: "bg-emerald-200" },
-  evening: { box: "bg-violet-100", bar: "bg-violet-500", swatch: "bg-violet-200" },
-  night: { box: "bg-sky-100", bar: "bg-sky-500", swatch: "bg-sky-200" },
-  late: { box: "bg-orange-100", bar: "bg-orange-400", swatch: "bg-orange-200" },
-};
 const few = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 
 /* ---------- Adding and changing a shift ---------- */
@@ -273,7 +272,7 @@ function ShiftForm({
                   (usual === kind ? "border-brand bg-brand-50" : "border-stone-300 bg-white hover:bg-stone-50")
                 }
               >
-                <span className={"h-7 w-1.5 shrink-0 rounded-full " + KIND_LOOK[kind].bar} />
+                <span className={"h-7 w-1.5 shrink-0 rounded-full " + (usual === kind ? "bg-brand" : "bg-stone-300")} />
                 <span className="min-w-0">
                   <b className="block">{KINDS[kind].label}</b>
                   <span className="text-stone-600">{hoursOf(KINDS[kind])}</span>
@@ -394,16 +393,256 @@ function ShiftForm({
   );
 }
 
+/* ---------- Time off ---------- */
+
+const NOTES = ["Vacation", "Day off", "Sick"];
+// "Dec 21, 2026" or "Dec 21 – Dec 27, 2026".
+const daysSpan = (from: string, to: string) =>
+  from === to ? dateSaid(from, true) : `${dateSaid(from)} – ${dateSaid(to, true)}`;
+
+function TimeOffBox({
+  people,
+  timeOff,
+  today,
+  first,
+  onSaved,
+  onClose,
+}: {
+  people: Person[];
+  timeOff: TimeOff[];
+  today: string;
+  // Who the form starts with.
+  first: string;
+  onSaved: (from: string) => void;
+  onClose: () => void;
+}) {
+  const [userId, setUserId] = useState(first);
+  const [from, setFrom] = useState(today);
+  const [to, setTo] = useState(today);
+  const [note, setNote] = useState("Vacation");
+  const [error, setError] = useState<string | null>(null);
+  const [working, work] = useTransition();
+  const nameOf = (id: string) => people.find((one) => one.id === id);
+  // What is on now or still to come.
+  const listed = timeOff.filter((one) => one.to >= today);
+  const days = from && to && to >= from ? daysFromTo(from, to) : 0;
+
+  const save = () => {
+    setError(null);
+    if (!from || !to) return setError("Choose the first and the last day off.");
+    if (to < from) return setError("The last day off is before the first. Choose the days again.");
+    work(async () => {
+      const outcome = await saveTimeOff({ userId, from, to, note }).catch(() => ({
+        error: "It could not be saved. Check the connection and try again.",
+      }));
+      if (outcome?.error) setError(outcome.error);
+      else onSaved(from);
+    });
+  };
+  const remove = async (one: TimeOff) => {
+    const sure = await confirmBox(
+      `Remove the time off of ${nameOf(one.userId)?.name ?? "this person"} (${daysSpan(one.from, one.to)})?`,
+      { title: "Remove time off", yes: "Remove", danger: true },
+    );
+    if (!sure) return;
+    setError(null);
+    work(async () => {
+      const outcome = await deleteTimeOff(one.id).catch(() => ({
+        error: "It could not be removed. Check the connection and try again.",
+      }));
+      if (outcome?.error) setError(outcome.error);
+    });
+  };
+
+  return (
+    <Modal title="Time Off" subtitle="A vacation or days off. Their shifts on those days show as off." onClose={onClose}>
+      <form
+        data-off-form
+        className="space-y-3.5 p-4 text-sm"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!working) save();
+        }}
+      >
+        <label className="block">
+          <span className="label">Who</span>
+          <select
+            aria-label="Who is off"
+            data-off-who
+            value={userId}
+            onChange={(event) => {
+              setUserId(event.target.value);
+              setError(null);
+            }}
+            className="input"
+          >
+            {people.map((person) => (
+              <option key={person.id} value={person.id}>
+                {person.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="grid grid-cols-2 gap-2">
+          <label className="block">
+            <span className="label">First day off</span>
+            <input
+              type="date"
+              required
+              data-off-from
+              value={from}
+              onChange={(event) => {
+                const day = event.target.value;
+                setFrom(day);
+                // (The last day follows a first day put after it.)
+                if (day && (!to || to < day)) setTo(day);
+                setError(null);
+              }}
+              className="input"
+            />
+          </label>
+          <label className="block">
+            <span className="label">Last day off</span>
+            <input
+              type="date"
+              required
+              data-off-to
+              min={from || undefined}
+              value={to}
+              onChange={(event) => {
+                setTo(event.target.value);
+                setError(null);
+              }}
+              className="input"
+            />
+          </label>
+        </div>
+        <div>
+          <span className="label">What it is</span>
+          <div className="mb-1.5 flex flex-wrap gap-1.5">
+            {NOTES.map((one) => (
+              <button
+                key={one}
+                type="button"
+                aria-pressed={note === one}
+                onClick={() => setNote(one)}
+                className={
+                  "cursor-pointer rounded-full border px-3 py-1 text-xs font-semibold " +
+                  (note === one
+                    ? "border-brand bg-brand text-white"
+                    : "border-stone-300 bg-white text-stone-700 hover:bg-stone-100")
+                }
+              >
+                {one}
+              </button>
+            ))}
+          </div>
+          <input
+            type="text"
+            maxLength={80}
+            data-off-note
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
+            placeholder="Vacation, day off, sick… (can be left empty)"
+            aria-label="What the time off is"
+            className="input"
+          />
+        </div>
+        {error && (
+          <p role="alert" className="font-semibold text-rose-700" data-off-error>
+            {error}
+          </p>
+        )}
+        <div className="flex items-center gap-2">
+          <span className="flex-1 text-xs text-stone-600" data-off-days>
+            {days > 0 ? few(days, "day") + " off" : ""}
+          </span>
+          <button type="button" onClick={onClose} className="btn-secondary">
+            Close
+          </button>
+          <button type="submit" disabled={working} className="btn px-5" data-off-save>
+            {working ? <LoaderCircle className="size-4 animate-spin" /> : <Plane className="size-4" />}
+            Add Time Off
+          </button>
+        </div>
+      </form>
+      <div className="border-t border-stone-200 p-4 text-sm" data-off-list>
+        <h3 className="mb-1.5 font-bold">Time off now and to come</h3>
+        {listed.length === 0 ? (
+          <p className="text-stone-600">Nobody has time off.</p>
+        ) : (
+          <ul className="divide-y divide-stone-100 rounded-lg border border-stone-200">
+            {listed.map((one) => {
+              const who = nameOf(one.userId);
+              return (
+                <li key={one.id} className="flex items-center gap-2.5 px-3 py-2" data-off-row={who?.name ?? ""}>
+                  <span
+                    className="size-2.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: PERSON_COLORS[(who?.color ?? 0) % PERSON_COLORS.length].bar }}
+                  />
+                  <span className="min-w-0 flex-1">
+                    <b>{who?.name ?? "—"}</b> · {daysSpan(one.from, one.to)}
+                    <span className="block text-xs text-stone-500">
+                      {few(daysFromTo(one.from, one.to), "day")}
+                      {one.note ? ` · ${one.note}` : ""}
+                      {one.from <= today ? " · off now" : ""}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => remove(one)}
+                    disabled={working}
+                    data-off-remove
+                    className="inline-flex shrink-0 cursor-pointer items-center gap-1 text-xs font-semibold text-stone-500 hover:text-rose-700"
+                  >
+                    <Trash2 className="size-3.5" /> Remove
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
 /* ---------- The page ---------- */
+
+// A shift being dragged: moved to another day and time, or its end pulled.
+type Drag = {
+  shift: Shift;
+  mode: "move" | "resize";
+  // The day whose column the block is in, and where the block starts there.
+  weekday: number;
+  from: number;
+  // (Move) how far under the top of the block it was taken.
+  grab: number;
+  x: number;
+  y: number;
+  active: boolean;
+};
+// Where a dragged shift would land: drawn while dragging.
+type Ghost = {
+  shiftId: string;
+  mode: Drag["mode"];
+  weekday: number;
+  from: number;
+  to: number;
+  startMin: number;
+  endMin: number;
+};
 
 export function Timetable({
   people,
-  shifts,
+  shifts: saved,
+  timeOff,
   canEdit,
   me,
 }: {
   people: Person[];
   shifts: Shift[];
+  timeOff: TimeOff[];
   canEdit: boolean;
   me: string;
 }) {
@@ -419,6 +658,28 @@ export function Timetable({
   const [weeksOn, setWeeksOn] = useState(0);
   const [only, setOnly] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [offOpen, setOffOpen] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // A shift that was dragged stands in its new place at once, while it is saved.
+  const [shifts, moveNow] = useOptimistic(saved, (current, moved: Shift) =>
+    current.map((one) => (one.id === moved.id ? moved : one)),
+  );
+  const [saving, work] = useTransition();
+  const [ghost, setGhost] = useState<Ghost | null>(null);
+  const drag = useRef<Drag | null>(null);
+  const wasDragged = useRef(false);
+  const columns = useRef(new Map<number, HTMLDivElement>());
+  useEffect(() => {
+    // Escape lets go of a shift that is being dragged.
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && drag.current) {
+        drag.current = null;
+        setGhost(null);
+      }
+    };
+    document.addEventListener("keydown", escape);
+    return () => document.removeEventListener("keydown", escape);
+  }, []);
 
   if (people.length === 0) {
     return (
@@ -431,18 +692,45 @@ export function Timetable({
   }
 
   const person = (userId: string) => people.find((one) => one.id === userId);
-  const away = new Set(people.filter((one) => one.onLeave).map((one) => one.id));
-  // Someone on leave is not there: their hours count as open.
-  const open = uncovered(shifts.filter((shift) => !away.has(shift.userId)));
+  const colorOf = (userId: string) => PERSON_COLORS[(person(userId)?.color ?? 0) % PERSON_COLORS.length];
   const scheduled = people.filter((one) => shifts.some((shift) => shift.userId === one.id)).length;
   const shown = only ? shifts.filter((shift) => shift.userId === only) : shifts;
 
   // The Sunday the week shown starts on.
   const sunday = now ? dateAfter(now.date, -((now.weekday + 1) % 7) + weeksOn * 7) : null;
   const weekSaid = sunday ? `${dateSaid(sunday)} – ${dateSaid(dateAfter(sunday, 6), true)}` : "this week";
+  // Whether someone is off for the shift of a block: on leave altogether,
+  // or with time off on the day the shift starts.
+  const offFor = (one: Block, date: string | null) => {
+    if (person(one.shift.userId)?.onLeave) return { note: "On leave" };
+    const day = date ? (one.carried ? dateAfter(date, -1) : date) : null;
+    const off = day ? offOn(timeOff, one.shift.userId, day) : undefined;
+    return off ? { note: off.note || "Time off" } : null;
+  };
+  // Day by day: the blocks, who is off, and when nobody is on.
+  const days = WEEK_ORDER.map((weekday, column) => {
+    const date = sunday ? dateAfter(sunday, column) : null;
+    const cover = blocksOn(weekday, shifts).filter((one) => !offFor(one, date));
+    return {
+      weekday,
+      date,
+      blocks: blocksOn(weekday, shown),
+      gaps: gapsIn(cover),
+      off: date ? people.filter((one) => offOn(timeOff, one.id, date)) : [],
+    };
+  });
+  const allCovered = days.every((day) => day.gaps.length === 0);
+  // Off at some time in the week shown.
+  const away = people.filter(
+    (one) =>
+      one.onLeave ||
+      (sunday !== null &&
+        timeOff.some((off) => off.userId === one.id && off.from <= dateAfter(sunday, 6) && off.to >= sunday)),
+  );
 
   const add = (weekday?: number, from?: number, to?: number) => {
     const whole = from === undefined || to === undefined || to - from >= DAY;
+    setError(null);
     setDraft({
       id: null,
       userId: only || (people.find((one) => !one.onLeave) ?? people[0]).id,
@@ -453,7 +741,8 @@ export function Timetable({
       breakStartMin: 13 * 60,
     });
   };
-  const change = (shift: Shift) =>
+  const change = (shift: Shift) => {
+    setError(null);
     setDraft({
       id: shift.id,
       userId: shift.userId,
@@ -463,71 +752,217 @@ export function Timetable({
       breakLength: breakOf(shift)?.length ?? 0,
       breakStartMin: shift.breakStartMin ?? 13 * 60,
     });
+  };
 
-  const block = (one: Block) => {
+  /* Dragging a shift: by its body to another day and time (it keeps its
+     length, and its break moves along), by its lower edge to another end.
+     With a mouse or a pen; a finger scrolls the page. */
+  const snap = (minutes: number) => Math.round(minutes / STEP) * STEP;
+  const landing = (held: Drag, x: number, y: number): Ghost | null => {
+    if (held.mode === "resize") {
+      const box = columns.current.get(held.weekday)?.getBoundingClientRect();
+      if (!box) return null;
+      const carried = held.shift.weekday !== held.weekday;
+      // (At most a day long, and never back to where it starts.)
+      const last = carried ? held.shift.startMin - STEP : DAY;
+      const to = Math.max(held.from + STEP, Math.min(last, snap(((y - box.top) / HOUR) * 60)));
+      return {
+        shiftId: held.shift.id,
+        mode: "resize",
+        weekday: held.weekday,
+        from: held.from,
+        to,
+        startMin: held.shift.startMin,
+        endMin: to % DAY,
+      };
+    }
+    // The column under the pointer, or the nearest one.
+    let best: { weekday: number; box: DOMRect; apart: number } | null = null;
+    for (const [weekday, element] of columns.current) {
+      const box = element.getBoundingClientRect();
+      const apart = x < box.left ? box.left - x : x > box.right ? x - box.right : 0;
+      if (!best || apart < best.apart) best = { weekday, box, apart };
+    }
+    if (!best) return null;
+    const length = lengthOf(held.shift);
+    const startMin = Math.max(0, Math.min(DAY - STEP, snap(((y - best.box.top) / HOUR) * 60 - held.grab)));
+    return {
+      shiftId: held.shift.id,
+      mode: "move",
+      weekday: best.weekday,
+      from: startMin,
+      to: Math.min(DAY, startMin + length),
+      startMin,
+      endMin: (startMin + length) % DAY,
+    };
+  };
+  const drop = (held: Drag, place: Ghost) => {
+    const shift = held.shift;
+    const weekday = held.mode === "move" ? place.weekday : shift.weekday;
+    if (weekday === shift.weekday && place.startMin === shift.startMin && place.endMin === shift.endMin) return;
+    // The break keeps its place inside a shift that is moved.
+    const by = held.mode === "move" ? place.startMin - shift.startMin : 0;
+    const along = (minute: number | null) => (minute === null ? null : (minute + by + DAY) % DAY);
+    const moved: Shift = {
+      ...shift,
+      weekday,
+      startMin: place.startMin,
+      endMin: place.endMin,
+      breakStartMin: along(shift.breakStartMin),
+      breakEndMin: along(shift.breakEndMin),
+    };
+    setError(null);
+    work(async () => {
+      moveNow(moved);
+      const outcome = await saveShift({
+        id: moved.id,
+        userId: moved.userId,
+        weekdays: [moved.weekday],
+        startMin: moved.startMin,
+        endMin: moved.endMin,
+        breakStartMin: moved.breakStartMin,
+        breakEndMin: moved.breakEndMin,
+      }).catch(() => ({ error: "It could not be saved. Check the connection and try again." }));
+      if (outcome?.error) setError(outcome.error);
+    });
+  };
+  const dragging = (one: Block, weekday: number) => ({
+    onPointerDown: (event: React.PointerEvent<HTMLElement>) => {
+      if (event.button !== 0 || event.pointerType === "touch" || saving) return;
+      const resize = (event.target as HTMLElement).closest("[data-shift-resize]") !== null;
+      // (What ran over from the day before is moved by its own day.)
+      if (!resize && one.carried) return;
+      const box = event.currentTarget.getBoundingClientRect();
+      drag.current = {
+        shift: one.shift,
+        mode: resize ? "resize" : "move",
+        weekday,
+        from: one.from,
+        grab: ((event.clientY - box.top) / HOUR) * 60,
+        x: event.clientX,
+        y: event.clientY,
+        active: false,
+      };
+      event.currentTarget.setPointerCapture(event.pointerId);
+    },
+    onPointerMove: (event: React.PointerEvent<HTMLElement>) => {
+      const held = drag.current;
+      if (!held) return;
+      if (!held.active && Math.hypot(event.clientX - held.x, event.clientY - held.y) < 5) return;
+      held.active = true;
+      setGhost(landing(held, event.clientX, event.clientY));
+    },
+    onPointerUp: (event: React.PointerEvent<HTMLElement>) => {
+      const held = drag.current;
+      drag.current = null;
+      setGhost(null);
+      if (!held?.active) return;
+      // (The click that follows a drag is not a click on the shift.)
+      wasDragged.current = true;
+      setTimeout(() => (wasDragged.current = false), 0);
+      const place = landing(held, event.clientX, event.clientY);
+      if (place) drop(held, place);
+    },
+    onPointerCancel: () => {
+      drag.current = null;
+      setGhost(null);
+    },
+  });
+
+  const block = (one: Block, weekday: number, date: string | null) => {
     const who = person(one.shift.userId);
     const kind = kindOf(one.shift.startMin);
-    const leave = who?.onLeave ?? false;
+    const off = offFor(one, date);
+    const color = colorOf(one.shift.userId);
     const height = px(one.to - one.from) - 2;
     const pause = breakOf(one.shift);
+    // The end of the shift is in this block: its lower edge can be pulled.
+    const endsHere = one.carried || !overnight(one.shift);
     const said =
       `${who?.name ?? "—"}: ${DAYS[one.shift.weekday]} ${hoursOf(one.shift)} (${KINDS[kind].label})` +
       (pause && one.shift.breakStartMin !== null && one.shift.breakEndMin !== null
         ? `, break ${time12(one.shift.breakStartMin)} – ${time12(one.shift.breakEndMin)}`
         : "") +
-      (leave ? ". On leave." : "");
+      (off ? `. Off: ${off.note}.` : "");
     const inside = (
       <>
-        <span
-          className={"absolute inset-y-0 left-0 w-1 " + (leave ? "bg-stone-400" : KIND_LOOK[kind].bar)}
-          aria-hidden
-        />
-        {one.rest && (
-          <span
-            data-shift-break
-            aria-hidden
-            className="absolute inset-x-0 flex items-center justify-end border-y border-dashed border-stone-400/70 bg-white/60 pr-1 text-stone-500"
-            style={{ top: px(one.rest.from - one.from), height: px(one.rest.to - one.rest.from) }}
-          >
-            {px(one.rest.to - one.rest.from) >= 12 && <Coffee className="size-3" />}
+        <span className="absolute inset-y-0 left-0 w-1" style={{ backgroundColor: color.bar }} aria-hidden />
+        <span className={"relative flex min-h-0 flex-col " + (off ? "opacity-70 blur-[1.5px]" : "")} data-shift-text>
+          {one.rest && (
+            <span
+              data-shift-break
+              aria-hidden
+              className="absolute -right-1 -left-2.5 flex items-center justify-end border-y border-dashed border-stone-400/70 bg-white/60 pr-1 text-stone-500"
+              style={{ top: px(one.rest.from - one.from) - 4, height: px(one.rest.to - one.rest.from) }}
+            >
+              {px(one.rest.to - one.rest.from) >= 12 && <Coffee className="size-3" />}
+            </span>
+          )}
+          <span className="relative block truncate text-xs leading-tight font-bold">
+            {who?.name ?? "—"}
+            {one.shift.userId === me && <span className="font-semibold text-brand"> (you)</span>}
           </span>
-        )}
-        <span className="relative block truncate text-xs leading-tight font-bold">
-          {who?.name ?? "—"}
-          {one.shift.userId === me && <span className="font-semibold text-brand"> (you)</span>}
+          {height >= 30 && (
+            <span className="relative block truncate text-[11px] leading-tight">
+              {one.carried ? `until ${time12(one.shift.endMin)}` : hoursOf(one.shift)}
+            </span>
+          )}
+          {height >= 46 && (
+            <span className="relative block truncate text-[11px] leading-tight text-stone-600">
+              ({KINDS[kind].label})
+            </span>
+          )}
         </span>
-        {height >= 30 && (
-          <span className="relative block truncate text-[11px] leading-tight">
-            {one.carried ? `until ${time12(one.shift.endMin)}` : hoursOf(one.shift)}
+        {off && (
+          <span
+            data-shift-off
+            className="absolute top-1 right-1 max-w-[70%] truncate rounded bg-white/90 px-1.5 py-px text-[10px] font-bold text-stone-700 shadow-sm"
+          >
+            {off.note}
           </span>
         )}
-        {height >= 46 && (
-          <span className="relative block truncate text-[11px] leading-tight text-stone-600">
-            {leave ? "(On leave)" : `(${KINDS[kind].label})`}
-          </span>
+        {canEdit && endsHere && (
+          <span
+            data-shift-resize
+            aria-hidden
+            className="absolute inset-x-0 bottom-0 h-1.5 cursor-ns-resize hover:bg-black/15"
+          />
         )}
       </>
     );
     const shared = {
       "data-shift-block": who?.name ?? "",
       "data-kind": kind,
+      "data-color": who?.color ?? 0,
       "data-carried": one.carried || undefined,
-      "data-leave": leave || undefined,
+      "data-off": off ? off.note : undefined,
       "data-own": one.shift.userId === me || undefined,
+      "data-moving": ghost?.shiftId === one.shift.id || undefined,
       title: said,
       style: {
         top: px(one.from) + 1,
         height,
         left: `calc(${(one.lane / one.lanes) * 100}% + 2px)`,
         width: `calc(${100 / one.lanes}% - 4px)`,
+        backgroundColor: color.box,
       },
       className:
-        "absolute z-10 flex flex-col items-stretch justify-start overflow-hidden rounded-md py-1 pr-1 pl-2.5 text-left text-stone-900 shadow-sm ring-1 ring-black/5 " +
-        (leave ? "bg-stone-100 text-stone-500 " : KIND_LOOK[kind].box + " ") +
-        (canEdit ? "cursor-pointer hover:brightness-95" : ""),
+        "absolute z-10 flex flex-col items-stretch justify-start overflow-hidden rounded-md py-1 pr-1 pl-2.5 text-left text-stone-900 shadow-sm ring-1 ring-black/5 select-none " +
+        (off ? "saturate-50 " : "") +
+        (ghost?.shiftId === one.shift.id ? "opacity-40 " : "") +
+        (canEdit ? (one.carried ? "cursor-pointer " : "cursor-grab active:cursor-grabbing ") + "hover:brightness-95" : ""),
     };
     return canEdit ? (
-      <button key={one.shift.id + one.from} type="button" aria-label={`Change: ${said}`} onClick={() => change(one.shift)} {...shared}>
+      <button
+        key={one.shift.id + one.from}
+        type="button"
+        aria-label={`Change: ${said}`}
+        onClick={() => {
+          if (!wasDragged.current) change(one.shift);
+        }}
+        {...dragging(one, weekday)}
+        {...shared}
+      >
         {inside}
       </button>
     ) : (
@@ -537,13 +972,15 @@ export function Timetable({
     );
   };
 
-  const leaveNames = people.filter((one) => one.onLeave).map((one) => one.name);
+  const hoursAWeek = (userId: string) =>
+    shifts.filter((shift) => shift.userId === userId).reduce((sum, shift) => sum + lengthOf(shift) - (breakOf(shift)?.length ?? 0), 0);
+  const moving = ghost ? shifts.find((one) => one.id === ghost.shiftId) : undefined;
   return (
     <div className="space-y-3">
-      {/* The week in three figures. */}
-      <div className="grid grid-cols-3 gap-3 max-sm:gap-1.5" data-timetable-tiles>
+      {/* The week in two figures. */}
+      <div className="grid grid-cols-2 gap-3 max-sm:gap-1.5" data-timetable-tiles>
         <div className="card flex items-center gap-3 bg-brand-50/60 px-4 py-3 max-sm:px-2.5 max-sm:py-2" data-tile="staff">
-          <span className="flex size-10 shrink-0 items-center justify-center rounded-lg max-sm:hidden bg-brand-100 text-brand">
+          <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-brand-100 text-brand max-sm:hidden">
             <Users className="size-5" />
           </span>
           <div className="min-w-0">
@@ -554,45 +991,23 @@ export function Timetable({
             <p className="truncate text-xs text-stone-600 max-sm:hidden">of {people.length} on Customer Support</p>
           </div>
         </div>
-        <div
-          className={"card flex items-center gap-3 px-4 py-3 max-sm:px-2.5 max-sm:py-2 " + (open.stretches > 0 ? "bg-rose-50" : "bg-emerald-50")}
-          data-tile="open"
-        >
-          <span
-            className={
-              "flex size-10 shrink-0 items-center justify-center rounded-lg max-sm:hidden " +
-              (open.stretches > 0 ? "bg-rose-100 text-rose-600" : "bg-emerald-100 text-emerald-700")
-            }
-          >
-            <CalendarX2 className="size-5" />
-          </span>
-          <div className="min-w-0">
-            <p className="text-xs font-semibold text-stone-700 max-sm:text-[11px]">Open Shifts</p>
-            <p className="text-2xl leading-tight font-extrabold text-brand tabular-nums" data-tile-figure>
-              {open.stretches}
-            </p>
-            <p className="truncate text-xs text-stone-600 max-sm:hidden">
-              {open.stretches > 0 ? `${hoursSaid(open.minutes)} a week with nobody on` : "Someone is on at every hour"}
-            </p>
-          </div>
-        </div>
         <div className="card flex items-center gap-3 bg-amber-50 px-4 py-3 max-sm:px-2.5 max-sm:py-2" data-tile="leave">
-          <span className="flex size-10 shrink-0 items-center justify-center rounded-lg max-sm:hidden bg-amber-100 text-amber-600">
+          <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-amber-600 max-sm:hidden">
             <Plane className="size-5" />
           </span>
           <div className="min-w-0">
             <p className="text-xs font-semibold text-stone-700 max-sm:text-[11px]">Staff On Leave</p>
             <p className="text-2xl leading-tight font-extrabold text-brand tabular-nums" data-tile-figure>
-              {leaveNames.length}
+              {away.length}
             </p>
-            <p className="truncate text-xs text-stone-600 max-sm:hidden" title={leaveNames.join(", ")}>
-              {leaveNames.length > 0 ? leaveNames.join(", ") : "Everyone is in"}
+            <p className="truncate text-xs text-stone-600 max-sm:hidden" title={away.map((one) => one.name).join(", ")}>
+              {away.length > 0 ? `${away.map((one) => one.name).join(", ")} · this week` : "Everyone is in this week"}
             </p>
           </div>
         </div>
       </div>
 
-      {/* The week shown, whose shifts, and "Add Shift". */}
+      {/* The week shown, whose shifts, "Time Off" and "Add Shift". */}
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex items-center gap-1.5">
           <button
@@ -644,30 +1059,60 @@ export function Timetable({
           </select>
         </label>
         {canEdit && (
-          <button type="button" onClick={() => add()} data-add-shift className="btn px-4 max-sm:w-full">
-            <Plus className="size-4" /> Add Shift
-          </button>
+          <>
+            <button
+              type="button"
+              onClick={() => setOffOpen(true)}
+              disabled={!now}
+              data-time-off
+              className="btn-secondary px-4 max-sm:flex-1"
+            >
+              <Plane className="size-4" /> Time Off
+            </button>
+            <button type="button" onClick={() => add()} data-add-shift className="btn px-4 max-sm:flex-1">
+              <Plus className="size-4" /> Add Shift
+            </button>
+          </>
         )}
       </div>
+      {error && (
+        <p
+          role="alert"
+          className="flex items-center gap-2 rounded-lg bg-rose-50 px-3 py-2 text-sm font-semibold text-rose-700"
+          data-timetable-error
+        >
+          <span className="flex-1">{error}</span>
+          <button type="button" onClick={() => setError(null)} aria-label="Close" className="cursor-pointer">
+            <X className="size-4" />
+          </button>
+        </p>
+      )}
 
       {/* The week. */}
       <div className="card overflow-x-auto" data-timetable-week>
         <div className="grid min-w-[880px] grid-cols-[4.75rem_repeat(7,minmax(0,1fr))]">
           <div className="sticky left-0 z-30 border-b border-stone-200 bg-stone-50" />
-          {WEEK_ORDER.map((day, column) => {
-            const today = weeksOn === 0 && now?.weekday === day;
+          {days.map((day) => {
+            const today = weeksOn === 0 && now?.weekday === day.weekday;
             return (
               <div
-                key={day}
-                data-day={DAYS[day]}
+                key={day.weekday}
+                data-day={DAYS[day.weekday]}
                 data-today={today || undefined}
                 className={
                   "border-b border-l border-stone-200 px-2 py-2 text-center " + (today ? "bg-brand-50" : "bg-stone-50")
                 }
               >
-                <p className={"text-sm font-extrabold " + (today ? "text-brand" : "")}>{DAYS_SHORT[day]}</p>
+                <p className={"text-sm font-extrabold " + (today ? "text-brand" : "")}>{DAYS_SHORT[day.weekday]}</p>
                 <p className="h-4 text-xs text-stone-600" data-day-date>
-                  {sunday ? dateSaid(dateAfter(sunday, column), true) : ""}
+                  {day.date ? dateSaid(day.date, true) : ""}
+                </p>
+                <p
+                  className="mt-1 h-4 truncate text-[11px] font-semibold text-amber-700"
+                  data-day-off
+                  title={day.off.map((one) => one.name).join(", ")}
+                >
+                  {day.off.length > 0 ? `Off: ${day.off.map((one) => one.name).join(", ")}` : ""}
                 </p>
               </div>
             );
@@ -684,12 +1129,16 @@ export function Timetable({
               </span>
             ))}
           </div>
-          {WEEK_ORDER.map((day) => {
-            const today = weeksOn === 0 && now?.weekday === day;
+          {days.map((day) => {
+            const today = weeksOn === 0 && now?.weekday === day.weekday;
             return (
               <div
-                key={day}
-                data-day-column={DAYS[day]}
+                key={day.weekday}
+                ref={(element) => {
+                  if (element) columns.current.set(day.weekday, element);
+                  else columns.current.delete(day.weekday);
+                }}
+                data-day-column={DAYS[day.weekday]}
                 className={"relative border-l border-stone-200 " + (today ? "bg-brand-50/40" : "")}
                 style={{
                   height: px(DAY),
@@ -697,7 +1146,7 @@ export function Timetable({
                 }}
               >
                 {canEdit &&
-                  open.byDay[day].map((gap) => {
+                  day.gaps.map((gap) => {
                     // (To the quarter hour, as shifts are.)
                     const from = Math.ceil(gap.from / STEP) * STEP;
                     const to = Math.floor(gap.to / STEP) * STEP;
@@ -707,8 +1156,8 @@ export function Timetable({
                         key={from}
                         type="button"
                         data-gap
-                        aria-label={`Nobody is on, ${DAYS[day]} ${time12(from)} – ${time12(to % DAY)}. Add a shift.`}
-                        onClick={() => add(day, from, to)}
+                        aria-label={`Nobody is on, ${DAYS[day.weekday]} ${time12(from)} – ${time12(to % DAY)}. Add a shift.`}
+                        onClick={() => add(day.weekday, from, to)}
                         className="group absolute inset-x-0 flex cursor-pointer items-center justify-center text-xs font-semibold text-transparent hover:bg-brand-50 hover:text-brand focus-visible:bg-brand-50 focus-visible:text-brand"
                         style={{ top: px(from), height: px(to - from) }}
                       >
@@ -716,7 +1165,24 @@ export function Timetable({
                       </button>
                     );
                   })}
-                {blocksOn(day, shown).map(block)}
+                {day.blocks.map((one) => block(one, day.weekday, day.date))}
+                {ghost && ghost.weekday === day.weekday && moving && (
+                  <div
+                    data-shift-ghost
+                    className="pointer-events-none absolute inset-x-0.5 z-30 overflow-hidden rounded-md border-2 border-dashed px-2 py-0.5 text-xs font-bold shadow-lg"
+                    style={{
+                      top: px(ghost.from) + 1,
+                      height: px(ghost.to - ghost.from) - 2,
+                      borderColor: colorOf(moving.userId).bar,
+                      backgroundColor: colorOf(moving.userId).box + "e6",
+                    }}
+                  >
+                    <span className="block truncate">{person(moving.userId)?.name}</span>
+                    <span className="block truncate text-[11px] font-semibold">
+                      {DAYS_SHORT[ghost.mode === "move" ? ghost.weekday : moving.weekday]} {hoursOf(ghost)}
+                    </span>
+                  </div>
+                )}
                 {today && now && (
                   <span
                     data-now-line
@@ -733,17 +1199,39 @@ export function Timetable({
         </div>
       </div>
 
-      {/* What the colors mean. */}
-      <div className="card flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-2.5 text-xs" data-legend>
-        <b className="text-sm">Coverage Legend</b>
-        {KIND_ORDER.map((kind) => (
-          <span key={kind} className="flex items-center gap-1.5 text-stone-700">
-            <span className={"h-3.5 w-8 rounded " + KIND_LOOK[kind].swatch} />
-            {KINDS[kind].label} ({hoursOf(KINDS[kind])})
-          </span>
-        ))}
+      {/* Whose color is whose. */}
+      <div className="card flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 text-xs" data-legend>
+        <b className="text-sm">Team</b>
+        {people.map((one) => {
+          const color = PERSON_COLORS[one.color % PERSON_COLORS.length];
+          return (
+            <button
+              key={one.id}
+              type="button"
+              data-legend-person={one.name}
+              aria-pressed={only === one.id}
+              onClick={() => setOnly(only === one.id ? "" : one.id)}
+              title={only === one.id ? "Show everyone again" : `Show only ${one.name}'s shifts`}
+              className={
+                "flex cursor-pointer items-center gap-1.5 rounded-full border px-2 py-0.5 text-stone-800 " +
+                (only === one.id ? "border-stone-500 bg-stone-100" : "border-transparent hover:bg-stone-100")
+              }
+            >
+              <span
+                className="h-3.5 w-6 rounded border-l-4"
+                style={{ backgroundColor: color.box, borderColor: color.bar }}
+              />
+              <b>{one.name}</b>
+              <span className="text-stone-500">{hoursSaid(hoursAWeek(one.id))} a week</span>
+            </button>
+          );
+        })}
         <span className="flex items-center gap-1.5 text-stone-700">
-          <span className="h-3.5 w-8 rounded border border-stone-300 bg-white" />
+          <span className="h-3.5 w-6 rounded bg-stone-300 opacity-70 blur-[1.5px]" />
+          Off (vacation, day off)
+        </span>
+        <span className="flex items-center gap-1.5 text-stone-700">
+          <span className="h-3.5 w-6 rounded border border-stone-300 bg-white" />
           Uncovered (No Support)
         </span>
         <span className="flex-1" />
@@ -751,19 +1239,36 @@ export function Timetable({
           data-goal
           className={
             "flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-bold " +
-            (open.stretches > 0 ? "bg-brand-50 text-brand" : "bg-emerald-50 text-emerald-800")
+            (allCovered ? "bg-emerald-50 text-emerald-800" : "bg-brand-50 text-brand")
           }
         >
           <MessageCircleMore className="size-4" />
-          {open.stretches > 0 ? "Goal: cover customer chats 24/7" : "Customer chats are covered 24/7"}
+          {allCovered ? "Customer chats are covered 24/7" : "Goal: cover customer chats 24/7"}
         </span>
       </div>
       <p className="text-xs text-stone-500">
-        Shifts repeat every week. All times are UAE time.
-        {canEdit ? ` ${few(shifts.length, "shift")} in the week. Click a shift to change it, or an empty stretch to add one.` : ""}
+        Shifts repeat every week; time off is for its own days. All times are UAE time.
+        {canEdit
+          ? ` ${few(shifts.length, "shift")} in the week. Drag a shift to move it, pull its lower edge to make it longer or shorter, click it to change it, or click an empty stretch to add one.`
+          : ""}
       </p>
 
       {draft && <ShiftForm key={draft.id ?? "new"} people={people} draft={draft} onClose={() => setDraft(null)} />}
+      {offOpen && now && (
+        <TimeOffBox
+          people={people}
+          timeOff={timeOff}
+          today={now.date}
+          first={only || people[0].id}
+          onSaved={(from) => {
+            // The week the time off starts in is shown.
+            const thisSunday = dateAfter(now.date, -((now.weekday + 1) % 7));
+            setWeeksOn(Math.floor((daysFromTo(thisSunday, from) - 1) / 7));
+            setOffOpen(false);
+          }}
+          onClose={() => setOffOpen(false)}
+        />
+      )}
     </div>
   );
 }

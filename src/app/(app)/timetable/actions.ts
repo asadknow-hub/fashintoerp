@@ -1,15 +1,15 @@
 "use server";
 
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, gte, lte, ne } from "drizzle-orm";
 import type { ActionState } from "@/components/action-form";
 import { db } from "@/db";
-import { supportShifts, users } from "@/db/schema";
+import { supportShifts, supportTimeOff, users } from "@/db/schema";
 import { audit } from "@/lib/audit";
 import { requireUser } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
 import { isUuid } from "@/lib/format";
 import { manages } from "@/lib/roles";
-import { breakOf, DAY, DAYS, hoursOf, overlap, STEP, time12 } from "@/lib/timetable";
+import { breakOf, dateSaid, DAY, DAYS, daysFromTo, hoursOf, overlap, STEP, time12 } from "@/lib/timetable";
 
 // The Timetable is read by everyone of the office, and written by Owners
 // and the System Admin.
@@ -135,6 +135,90 @@ export async function deleteShift(shiftId: string): Promise<ActionState> {
       action: "timetable.removed",
       subject: person?.name ?? "Customer Support",
       summary: `Removed from the timetable: ${person?.name ?? "someone"}, ${DAYS[gone.weekday]}, ${hoursOf(gone)}`,
+    });
+  }
+  pagesChanged();
+  return { ok: "Removed." };
+}
+
+/* ---------- Time off ---------- */
+
+// A calendar day as the form sends it ("2026-12-21"), if it is one.
+const dayOf = (value: unknown) => {
+  const text = String(value ?? "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return null;
+  const at = new Date(text + "T00:00:00Z");
+  return !Number.isNaN(at.getTime()) && at.toISOString().slice(0, 10) === text ? text : null;
+};
+// "Dec 21, 2026" or "Dec 21 – Dec 27, 2026".
+const daysSpan = (from: string, to: string) =>
+  from === to ? dateSaid(from, true) : `${dateSaid(from)} – ${dateSaid(to, true)}`;
+
+// "Time Off": someone of Customer Support is away for whole days (a
+// vacation, a day off). Their shifts on those days show as off.
+export async function saveTimeOff(input: {
+  userId: string;
+  from: string;
+  to: string;
+  note: string;
+}): Promise<ActionState> {
+  const me = await requireUser();
+  if (!manages(me.role)) return ONLY_MANAGERS;
+  if (!isUuid(String(input?.userId))) return { error: "Choose who is off." };
+  const from = dayOf(input?.from);
+  const to = dayOf(input?.to);
+  if (!from || !to) return { error: "Choose the first and the last day off." };
+  if (to < from) return { error: "The last day off is before the first. Choose the days again." };
+  if (daysFromTo(from, to) > 366) return { error: "Time off can be a year at most. Choose a nearer last day." };
+  const note = String(input?.note ?? "").trim().replace(/\s+/g, " ").slice(0, 80) || null;
+
+  const said = await db.transaction(async (tx) => {
+    // (Held while this runs, so two saves for one person can't cross.)
+    const [person] = await tx
+      .select({ id: users.id, name: users.name, role: users.role, support: users.support })
+      .from(users)
+      .where(eq(users.id, input.userId))
+      .for("update");
+    if (!person || person.role !== "staff" || !person.support) {
+      return { error: "Only Customer Support staff can be given time off here." } as const;
+    }
+    const [clash] = await tx
+      .select({ fromDay: supportTimeOff.fromDay, toDay: supportTimeOff.toDay })
+      .from(supportTimeOff)
+      .where(and(eq(supportTimeOff.userId, person.id), lte(supportTimeOff.fromDay, to), gte(supportTimeOff.toDay, from)))
+      .limit(1);
+    if (clash) {
+      return {
+        error: `${person.name} is already off then: ${daysSpan(clash.fromDay, clash.toDay)}. Remove that one first, or choose other days.`,
+      } as const;
+    }
+    await tx.insert(supportTimeOff).values({ userId: person.id, fromDay: from, toDay: to, note, byName: me.name });
+    return { name: person.name } as const;
+  });
+  if ("error" in said) return said;
+
+  await audit(me, {
+    area: "staff",
+    action: "timetable.off_added",
+    subject: said.name,
+    summary: `Time off on the timetable: ${said.name}, ${daysSpan(from, to)}${note ? ` (${note})` : ""}`,
+  });
+  pagesChanged();
+  return { ok: "Saved." };
+}
+
+export async function deleteTimeOff(offId: string): Promise<ActionState> {
+  const me = await requireUser();
+  if (!manages(me.role)) return ONLY_MANAGERS;
+  if (!isUuid(String(offId))) return { error: "Time off not found." };
+  const [gone] = await db.delete(supportTimeOff).where(eq(supportTimeOff.id, offId)).returning();
+  if (gone) {
+    const [person] = await db.select({ name: users.name }).from(users).where(eq(users.id, gone.userId));
+    await audit(me, {
+      area: "staff",
+      action: "timetable.off_removed",
+      subject: person?.name ?? "Customer Support",
+      summary: `Removed time off from the timetable: ${person?.name ?? "someone"}, ${daysSpan(gone.fromDay, gone.toDay)}`,
     });
   }
   pagesChanged();

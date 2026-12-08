@@ -37,9 +37,8 @@ export const time12 = (min: number) => {
 // "8:00 AM – 4:00 PM"
 export const hoursOf = (shift: Pick<Shift, "startMin" | "endMin">) => `${time12(shift.startMin)} – ${time12(shift.endMin)}`;
 
-// The kinds of shift, told apart by color. The four usual ones can be
-// chosen with one tap; a shift with other hours is the kind its start
-// falls in.
+// The kinds of shift. The four usual ones can be chosen with one tap; a
+// shift with other hours is the kind its start falls in.
 export const KINDS = {
   day: { label: "Day Support", startMin: 8 * 60, endMin: 16 * 60 },
   evening: { label: "Evening Support", startMin: 16 * 60, endMin: 0 },
@@ -141,30 +140,17 @@ export function blocksOn(weekday: number, shifts: Shift[]): Block[] {
   return found;
 }
 
-// When nobody is on: the stretches of the week without anyone (a stretch
-// over the end of the week counts once), how long they are in all, and
-// what each day shows of them.
-export function uncovered(shifts: Shift[]) {
-  const on = new Uint8Array(WEEK);
-  for (const shift of shifts) {
-    const from = shift.weekday * DAY + shift.startMin;
-    for (let i = 0, length = lengthOf(shift); i < length; i++) on[(from + i) % WEEK] = 1;
+// When nobody is on in a day: what the given stretches leave open, in
+// minutes of that day.
+export function gapsIn(taken: { from: number; to: number }[]) {
+  const gaps: { from: number; to: number }[] = [];
+  let at = 0;
+  for (const one of [...taken].sort((a, b) => a.from - b.from)) {
+    if (one.from > at) gaps.push({ from: at, to: one.from });
+    at = Math.max(at, one.to);
   }
-  let minutes = 0;
-  let stretches = 0;
-  const byDay: { from: number; to: number }[][] = Array.from({ length: 7 }, () => []);
-  for (let at = 0; at < WEEK; at++) {
-    if (on[at]) continue;
-    minutes++;
-    if (on[(at + WEEK - 1) % WEEK]) stretches++;
-    const day = byDay[Math.floor(at / DAY)];
-    const minute = at % DAY;
-    const last = day.at(-1);
-    if (last && last.to === minute) last.to = minute + 1;
-    else day.push({ from: minute, to: minute + 1 });
-  }
-  // (Nobody at all, all week: one stretch.)
-  return { minutes, stretches: minutes === WEEK ? 1 : stretches, byDay };
+  if (at < DAY) gaps.push({ from: at, to: DAY });
+  return gaps;
 }
 
 // Whether two shifts of the same person run into each other, anywhere in
@@ -205,6 +191,9 @@ export function dateAfter(date: string, days: number) {
   at.setUTCDate(at.getUTCDate() + days);
   return at.toISOString().slice(0, 10);
 }
+// How many days from one date to another, both counted.
+export const daysFromTo = (from: string, to: string) =>
+  Math.round((Date.parse(to + "T00:00:00Z") - Date.parse(from + "T00:00:00Z")) / 86_400_000) + 1;
 // "Dec 21" and "Dec 21, 2026".
 export const dateSaid = (date: string, year = false) =>
   new Date(date + "T00:00:00Z").toLocaleDateString("en-US", {
@@ -213,3 +202,24 @@ export const dateSaid = (date: string, year = false) =>
     day: "numeric",
     ...(year ? { year: "numeric" } : {}),
   });
+
+// Time off of someone: whole days, from one date to another (both counted).
+export type TimeOff = { id: string; userId: string; from: string; to: string; note: string | null };
+export const offOn = (list: TimeOff[], userId: string, date: string) =>
+  list.find((one) => one.userId === userId && one.from <= date && date <= one.to);
+
+// The colors people are told apart by: the block, and the bar on its left.
+export const PERSON_COLORS = [
+  { box: "#ede9fe", bar: "#8b5cf6" },
+  { box: "#d1fae5", bar: "#10b981" },
+  { box: "#e0f2fe", bar: "#0ea5e9" },
+  { box: "#ffedd5", bar: "#fb923c" },
+  { box: "#ffe4e6", bar: "#f43f5e" },
+  { box: "#fef9c3", bar: "#ca8a04" },
+  { box: "#ccfbf1", bar: "#14b8a6" },
+  { box: "#fae8ff", bar: "#c026d3" },
+  { box: "#e0e7ff", bar: "#6366f1" },
+  { box: "#ecfccb", bar: "#65a30d" },
+  { box: "#fce7f3", bar: "#ec4899" },
+  { box: "#e7e5e4", bar: "#78716c" },
+] as const;

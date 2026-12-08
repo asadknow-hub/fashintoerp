@@ -1,8 +1,8 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { Headset } from "lucide-react";
 import { Fresh } from "@/components/fresh";
 import { db } from "@/db";
-import { supportShifts, users } from "@/db/schema";
+import { supportShifts, supportTimeOff, users } from "@/db/schema";
 import { requireUser } from "@/lib/auth";
 import { builtAt, heldPage } from "@/lib/page-life";
 import { manages } from "@/lib/roles";
@@ -10,18 +10,19 @@ import { Timetable } from "./timetable";
 
 // The Timetable: when each Customer Support person works, week after week,
 // in UAE time. The week is a grid, a column for each day and the hours down
-// the side, with every shift a block in it; on top how many are scheduled,
-// how often nobody is on, and who is on leave. Everyone of the office reads
-// it; Owners and the System Admin write it.
+// the side, with every shift a block in it, in the color of its person; on
+// top how many are scheduled and who is off. Time off (a vacation, a day
+// off) is given in whole days, and shows on the shifts of those days.
+// Everyone of the office reads it; Owners and the System Admin write it.
 export default async function TimetablePage() {
   "use cache: private";
   heldPage();
   const user = await requireUser();
   // Customer Support: Staff who are marked so, and can sign in.
   const onSupport = and(eq(users.role, "staff"), eq(users.support, true), eq(users.active, true));
-  const [people, shifts] = await Promise.all([
+  const [people, shifts, timeOff] = await Promise.all([
     db
-      .select({ id: users.id, name: users.name, employment: users.employment })
+      .select({ id: users.id, name: users.name, employment: users.employment, createdAt: users.createdAt })
       .from(users)
       .where(onSupport)
       .orderBy(asc(users.name), asc(users.createdAt)),
@@ -39,7 +40,24 @@ export default async function TimetablePage() {
       .innerJoin(users, eq(users.id, supportShifts.userId))
       .where(onSupport)
       .orderBy(asc(supportShifts.weekday), asc(supportShifts.startMin), asc(users.name)),
+    // Time off that is on now, still to come, or over not long ago.
+    db
+      .select({
+        id: supportTimeOff.id,
+        userId: supportTimeOff.userId,
+        from: supportTimeOff.fromDay,
+        to: supportTimeOff.toDay,
+        note: supportTimeOff.note,
+      })
+      .from(supportTimeOff)
+      .innerJoin(users, eq(users.id, supportTimeOff.userId))
+      .where(and(onSupport, sql`${supportTimeOff.toDay} >= current_date - 60`))
+      .orderBy(asc(supportTimeOff.fromDay), asc(users.name)),
   ]);
+  // Everyone keeps their own color: by when their account was made.
+  const colorOf = new Map(
+    [...people].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()).map((one, index) => [one.id, index]),
+  );
 
   return (
     <>
@@ -56,8 +74,14 @@ export default async function TimetablePage() {
         </div>
       </div>
       <Timetable
-        people={people.map((one) => ({ id: one.id, name: one.name, onLeave: one.employment === "on_leave" }))}
+        people={people.map((one) => ({
+          id: one.id,
+          name: one.name,
+          onLeave: one.employment === "on_leave",
+          color: colorOf.get(one.id) ?? 0,
+        }))}
         shifts={shifts}
+        timeOff={timeOff}
         canEdit={manages(user.role)}
         me={user.id}
       />

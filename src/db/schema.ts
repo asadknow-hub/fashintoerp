@@ -690,6 +690,30 @@ export const supportShifts = pgTable(
   ],
 ).enableRLS();
 
+// Time off of someone on the Timetable (a vacation, a day off): whole days,
+// from one day to another (both counted; the same day twice is one day), in
+// UAE dates. Their shifts on those days show as off, and don't count as
+// cover.
+export const supportTimeOff = pgTable(
+  "support_time_off",
+  {
+    id: id(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    fromDay: date("from_day", { mode: "string" }).notNull(),
+    toDay: date("to_day", { mode: "string" }).notNull(),
+    // What it is: "Vacation", "Day off", "Sick"…
+    note: text("note"),
+    byName: text("by_name").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("support_time_off_user_idx").on(t.userId, t.toDay),
+    check("support_time_off_days_in_order", sql`${t.toDay} >= ${t.fromDay}`),
+  ],
+).enableRLS();
+
 // Who is typing an order with which shipper ref right now. The Create Order
 // screen keeps its line fresh while the ref is in the box, so two people who
 // start on the same FO number can be told about each other. Old lines are
