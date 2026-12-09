@@ -65,8 +65,8 @@ const COMPANY: Lane = {
   key: "company",
   stage: "portal",
   way: "company",
-  label: "Created in delivery system",
-  hint: "With the delivery company, not handed over yet",
+  label: "Assigned to Delivery Companies",
+  hint: "Created in the delivery company's system, not handed over yet",
   icon: SquarePlus,
   head: "bg-brand-50 text-brand-700",
 };
@@ -251,8 +251,8 @@ export function OrderBoard({
         ? heldBack(card)
         : !heldBack(card) && card.stage === lane.stage && (!lane.way || wayOf(card) === lane.way),
     );
-  // The delivery companies the waiting orders are with (else the ones that
-  // can be chosen): one or two are named on top of their list.
+  // The delivery companies the waiting orders are with: with more than one
+  // (or more than one to choose from), each row says which.
   const waitingWith = [
     ...new Set(
       inLane(COMPANY)
@@ -260,14 +260,8 @@ export function OrderBoard({
         .map((card) => card.company ?? ""),
     ),
   ].filter(Boolean);
-  const companyNames = waitingWith.length > 0 ? waitingWith : companies.map((company) => company.name);
-  const company: Lane = {
-    ...COMPANY,
-    label:
-      companyNames.length === 1 || companyNames.length === 2
-        ? `Created in ${companyNames.join(" / ")}`
-        : COMPANY.label,
-  };
+  const company = COMPANY;
+  const nameCompany = waitingWith.length > 1 || companies.length > 1;
 
   // The ticked orders a label can still be printed for, as the board has
   // them: list by list, each from its top.
@@ -323,8 +317,8 @@ export function OrderBoard({
       <>
         <header title={lane.hint} className={"flex min-h-[3.25rem] items-center gap-2 px-3 py-2 " + lane.head}>
           <lane.icon className="size-[18px] shrink-0" strokeWidth={2} />
-          {/* A long name takes two lines, so it is read in full. */}
-          <h2 className="line-clamp-2 min-w-0 flex-1 text-sm leading-[1.15rem] font-bold" title={lane.label}>
+          {/* A long name takes two or three lines, so it is read in full. */}
+          <h2 className="line-clamp-3 min-w-0 flex-1 text-sm leading-[1.15rem] font-bold" title={lane.label}>
             {lane.label}
           </h2>
           {/* What to take off the shelf for the orders that have not left yet. */}
@@ -476,8 +470,8 @@ export function OrderBoard({
                     <span className="block truncate text-xs text-stone-600">
                       {card.customer} • {card.cod === "Paid" ? "Paid" : `COD: ${card.cod}`}
                     </span>
-                    {/* With more than one delivery company in the list: which one. */}
-                    {lane.way === "company" && waitingWith.length > 1 && card.companyId && card.company && (
+                    {/* With more than one delivery company: which one. */}
+                    {lane.way === "company" && nameCompany && card.companyId && card.company && (
                       <span
                         data-card-company
                         className="mt-0.5 mr-1 inline-block max-w-full truncate rounded bg-brand-100 px-1.5 py-0.5 align-bottom text-[11px] font-semibold text-brand-700"

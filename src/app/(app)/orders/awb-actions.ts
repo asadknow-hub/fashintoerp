@@ -6,76 +6,108 @@ import { db } from "@/db";
 import { deliveryCompanies, orders } from "@/db/schema";
 import { audit } from "@/lib/audit";
 import { requireDesk } from "@/lib/auth";
-import { type AwbOrder, awbFile, newOrders, pendingAwb } from "@/lib/awb";
+import {
+  type AwbFormat,
+  type AwbOrder,
+  type BookedOrder,
+  awbFile,
+  awbFormatOf,
+  bookedOrders,
+  newOrders,
+  pendingAwb,
+} from "@/lib/awb";
 import { pagesChanged } from "@/lib/changed";
 import { formatDateTime, isUuid } from "@/lib/format";
 import { getPrefs } from "@/lib/settings";
 
 // "Export for AWB" on the Order Board, in two steps:
-//   1. The New orders are written into the delivery company's Excel sheet
-//      and downloaded. From then on those orders are "exported": still New,
-//      and waiting to be confirmed.
+//   1. The New orders are written into the delivery company's own file (an
+//      Excel sheet, or RideNow's CSV) and downloaded. From then on those
+//      orders are "exported": still New, and waiting to be confirmed.
 //   2. The file is uploaded in the delivery company's system. Back here,
-//      the orders that made it are confirmed and become "Created in
-//      delivery system"; any that were left out go back to plain New, and
-//      are in the next export.
+//      the orders that made it are confirmed and move to the board's
+//      "Assigned to Delivery Companies"; any that were left out go back to
+//      plain New, and are in the next export.
 // One export at a time: the next can be made once this one is confirmed or
 // called off.
 
-type Listed = Pick<AwbOrder, "id" | "name" | "customer" | "place" | "cod" | "items" | "problem">;
+type Listed = Pick<AwbOrder, "id" | "name" | "customer" | "city" | "area" | "cod" | "items" | "held" | "problems">;
 const listed = (order: AwbOrder): Listed => ({
   id: order.id,
   name: order.name,
   customer: order.customer,
-  place: order.place,
+  city: order.city,
+  area: order.area,
   cod: order.cod,
   items: order.items,
-  problem: order.problem,
+  held: order.held,
+  problems: order.problems,
 });
 
 export type AwbState = {
-  companies: { id: string; name: string }[];
+  // The delivery companies, each with the file its system takes.
+  companies: { id: string; name: string; format: AwbFormat }[];
   // New orders not exported yet.
   fresh: Listed[];
   // The export that waits to be confirmed, if there is one.
-  waiting: { at: string; by: string | null; companyId: string | null; company: string | null; orders: Listed[] } | null;
+  waiting: {
+    at: string;
+    by: string | null;
+    companyId: string | null;
+    company: string | null;
+    format: AwbFormat;
+    orders: Listed[];
+  } | null;
+  // Already given out, not picked up yet: with our riders, and with the
+  // delivery companies. Only shown.
+  riders: BookedOrder[];
+  assigned: BookedOrder[];
 };
 
 export async function awbState(): Promise<AwbState> {
   await requireDesk();
   const { timezone } = await getPrefs();
-  const [all, companies] = await Promise.all([
+  const [all, booked, companies] = await Promise.all([
     newOrders(db),
+    bookedOrders(db),
     db
       .select({ id: deliveryCompanies.id, name: deliveryCompanies.name, active: deliveryCompanies.active })
       .from(deliveryCompanies)
-      .orderBy(asc(deliveryCompanies.name)),
+      // The company used the longest comes first: it is the one chosen to
+      // start with.
+      .orderBy(asc(deliveryCompanies.createdAt), asc(deliveryCompanies.name)),
   ]);
   const exported = all.filter((order) => order.exportedAt !== null);
   const last = exported.reduce<AwbOrder | null>(
     (latest, order) => (!latest || order.exportedAt! > latest.exportedAt! ? order : latest),
     null,
   );
+  const lastCompany = last ? (companies.find((company) => company.id === last.companyId)?.name ?? null) : null;
   return {
-    companies: companies.filter((company) => company.active).map(({ id, name }) => ({ id, name })),
+    companies: companies
+      .filter((company) => company.active)
+      .map(({ id, name }) => ({ id, name, format: awbFormatOf(name) })),
     fresh: all.filter((order) => order.exportedAt === null).map(listed),
     waiting: last
       ? {
           at: formatDateTime(last.exportedAt!, timezone),
           by: last.exportedBy,
           companyId: last.companyId,
-          company: companies.find((company) => company.id === last.companyId)?.name ?? null,
+          company: lastCompany,
+          format: awbFormatOf(lastCompany),
           orders: exported.map(listed),
         }
       : null,
+    riders: booked.filter((order) => order.rider),
+    assigned: booked.filter((order) => !order.rider),
   };
 }
 
-const fileName = (count: number) =>
-  `AWB-${new Date().toISOString().slice(0, 10)}-${count}-${count === 1 ? "order" : "orders"}.xlsx`;
+const fileName = (count: number, format: AwbFormat) =>
+  `AWB-${format === "ridenow" ? "RideNow-" : ""}${new Date().toISOString().slice(0, 10)}-${count}-${count === 1 ? "order" : "orders"}.${format === "ridenow" ? "csv" : "xlsx"}`;
 
-// Step 1: writes the chosen New orders into the sheet and marks them as
-// exported. The file comes back as text (base64) for the browser to save.
+// Step 1: writes the chosen New orders into the company's file and marks
+// them as exported. The file comes back as text (base64) for the browser to save.
 export async function exportAwb(
   orderIds: string[],
   companyId: string,
@@ -84,7 +116,7 @@ export async function exportAwb(
   const ids = Array.isArray(orderIds) ? [...new Set(orderIds.map(String).filter(isUuid))].slice(0, 2000) : [];
   if (ids.length === 0) return { error: "Tick at least one order." };
   if (!isUuid(String(companyId))) return { error: "Choose the delivery company." };
-  let made: { bytes: Buffer; names: string[]; company: string } | { error: string };
+  let made: { bytes: Buffer; names: string[]; company: string; format: AwbFormat } | { error: string };
   try {
     made = await db.transaction(async (tx) => {
       const [company] = await tx
@@ -100,8 +132,9 @@ export async function exportAwb(
       if (chosen.length !== ids.length) {
         return { error: "Some of these orders are no longer New. Look at the list again." };
       }
-      const wrong = chosen.find((order) => order.problem);
-      if (wrong) return { error: `Order ${wrong.name} can't be exported. ${wrong.problem}` };
+      const format = awbFormatOf(company.name);
+      const wrong = chosen.find((order) => order.problems[format]);
+      if (wrong) return { error: `Order ${wrong.name} can't be exported. ${wrong.problems[format]}` };
       await tx
         .update(orders)
         .set({ awbExportedAt: sql`now()`, awbExportedByName: user.name, awbCompanyId: company.id })
@@ -111,7 +144,12 @@ export async function exportAwb(
             chosen.map((order) => order.id),
           ),
         );
-      return { bytes: awbFile(chosen), names: chosen.map((order) => order.name), company: company.name };
+      return {
+        bytes: awbFile(chosen, format),
+        names: chosen.map((order) => order.name),
+        company: company.name,
+        format,
+      };
     });
   } catch (err) {
     console.error("Export for AWB failed", err);
@@ -125,7 +163,11 @@ export async function exportAwb(
     summary: `Exported ${made.names.length} new ${made.names.length === 1 ? "order" : "orders"} for ${made.company}'s system: ${made.names.join(", ")}`.slice(0, 1000),
   });
   pagesChanged();
-  return { file: made.bytes.toString("base64"), name: fileName(made.names.length), count: made.names.length };
+  return {
+    file: made.bytes.toString("base64"),
+    name: fileName(made.names.length, made.format),
+    count: made.names.length,
+  };
 }
 
 // The same file once more, for the export that waits to be confirmed.
@@ -133,11 +175,22 @@ export async function awbFileAgain(): Promise<{ error: string } | { file: string
   await requireDesk();
   const waiting = (await newOrders(db)).filter((order) => order.exportedAt !== null);
   if (waiting.length === 0) return { error: "There is no export waiting to be confirmed." };
-  return { file: awbFile(waiting).toString("base64"), name: fileName(waiting.length), count: waiting.length };
+  // The file of the company it was exported for.
+  const companyId = waiting.find((order) => order.companyId)?.companyId;
+  const [company] = companyId
+    ? await db.select({ name: deliveryCompanies.name }).from(deliveryCompanies).where(eq(deliveryCompanies.id, companyId))
+    : [];
+  const format = awbFormatOf(company?.name);
+  return {
+    file: awbFile(waiting, format).toString("base64"),
+    name: fileName(waiting.length, format),
+    count: waiting.length,
+  };
 }
 
-// Step 2: the orders that made it into the delivery company's system become
-// "Created in delivery system"; the rest of the export goes back to New.
+// Step 2: the orders that made it into the delivery company's system move
+// to "Assigned to Delivery Companies"; the rest of the export goes back to
+// New.
 export async function confirmAwb(uploadedIds: string[], companyId: string): Promise<ActionState> {
   const user = await requireDesk();
   const uploaded = new Set(Array.isArray(uploadedIds) ? uploadedIds.map(String).filter(isUuid) : []);
@@ -219,7 +272,7 @@ export async function confirmAwb(uploadedIds: string[], companyId: string): Prom
   pagesChanged();
   return {
     ok:
-      `${done.made.length} ${done.made.length === 1 ? "order is" : "orders are"} now Created in delivery system.` +
+      `${done.made.length} ${done.made.length === 1 ? "order is" : "orders are"} now in Assigned to Delivery Companies.` +
       (done.left.length
         ? ` ${done.left.length} left out ${done.left.length === 1 ? "is" : "are"} back in New, for the next export.`
         : ""),

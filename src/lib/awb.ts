@@ -1,17 +1,25 @@
 import "server-only";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { db, type Tx } from "@/db";
-import { customers, orderItems, orders, products, variants } from "@/db/schema";
-import { formatMoney, orderName } from "@/lib/format";
+import { customers, deliveryCompanies, orderItems, orders, products, variants } from "@/db/schema";
+import { writeCsv } from "@/lib/csv-write";
+import { formatMoney, orderName, phoneCore } from "@/lib/format";
 import { DEFAULT_COUNTRY } from "@/lib/locations";
 import { type Cell, writeXlsx } from "@/lib/xlsx-write";
 
-// "Export for AWB" on the Order Board: the New orders written into the
-// Excel sheet the delivery company's system takes in one upload, so their
-// airway bills are made in one go instead of being typed there one by one.
+// "Export for AWB" on the Order Board: the New orders written into the file
+// the delivery company's system takes in one upload, so their airway bills
+// are made in one go instead of being typed there one by one.
 //
-// The sheet is theirs: one called "Orders", with these columns in this
-// order. A row is one order.
+// Each delivery company has its own file. Which one a company takes is told
+// from its name: RideNow has its own (a CSV), every other company gets the
+// Excel sheet (Turbo Dash's).
+export type AwbFormat = "turbodash" | "ridenow";
+export const awbFormatOf = (company: string | null | undefined): AwbFormat =>
+  /ride[^a-z0-9]*now/i.test(company ?? "") ? "ridenow" : "turbodash";
+
+// The Excel sheet is theirs: one called "Orders", with these columns in
+// this order. A row is one order.
 export const AWB_COLUMNS = [
   "ReceiverName",
   "COD",
@@ -49,6 +57,56 @@ export function awbCity(city: string | null | undefined) {
   // A city already written as its code.
   const code = name.toUpperCase();
   return Object.values(CITY_CODES).includes(code) ? code : null;
+}
+
+// RideNow's bulk upload: a CSV with these columns in this order, as their
+// template has them. A row is one order.
+export const RIDENOW_COLUMNS = [
+  "sellerReferenceNumber",
+  "recipientName",
+  "recipientPhone",
+  "recipientPhone2",
+  "recipientBuilding",
+  "recipientStreet",
+  "recipientLandmark",
+  "recipientFlat",
+  "recipientAddress",
+  "recipientCity",
+  "recipientLocationUrl",
+  "description",
+  "deliveryInstructions",
+  "weightKg",
+  "packageCount",
+  "codAmount",
+  "serviceType",
+] as const;
+
+// A city as RideNow writes it: its plain name.
+const CITY_NAMES: Record<string, string> = {
+  AUH: "Abu Dhabi",
+  DXB: "Dubai",
+  SHJ: "Sharjah",
+  AJM: "Ajman",
+  ALN: "Al Ain",
+  FUJ: "Fujairah",
+  UMQ: "Umm Al Quwain",
+  RAK: "Ras Al Khaimah",
+};
+// A mobile number as RideNow writes it: "+971551234567". (A number of
+// another country is left as it is.)
+function fullPhone(phone: string | null | undefined) {
+  const typed = (phone ?? "").trim();
+  if (!typed) return "";
+  const abroad =
+    (typed.startsWith("+") && !typed.startsWith("+971")) || (typed.startsWith("00") && !typed.startsWith("00971"));
+  const core = phoneCore(typed);
+  return abroad || !core ? typed : "+971" + core;
+}
+// Words for one cell of a CSV: on one line, and never read as a formula by
+// a spreadsheet that opens the file.
+function words(text: string | null | undefined) {
+  const plain = (text ?? "").replace(/\s+/g, " ").trim();
+  return /^[=+\-@]/.test(plain) ? "'" + plain : plain;
 }
 
 // What is inside each of some orders, in one line as the delivery company
@@ -95,13 +153,16 @@ export type AwbOrder = {
   id: string;
   name: string;
   customer: string;
-  place: string;
+  city: string;
+  area: string;
   cod: string;
   items: string;
-  // Why it can't go into the file, when it can't.
-  problem: string | null;
-  // The line of the sheet it becomes.
-  row: Cell[];
+  // Its packing is on hold (it is in the board's "On hold for packing").
+  held: boolean;
+  // Why it can't go into each company's file, when it can't.
+  problems: Record<AwbFormat, string | null>;
+  // The line of each file it becomes.
+  rows: Record<AwbFormat, Cell[]>;
   exportedAt: Date | null;
   exportedBy: string | null;
   companyId: string | null;
@@ -126,6 +187,7 @@ export async function newOrders(tx: Tx | typeof db, options: { ids?: string[]; l
       shippingAddress: orders.shippingAddress,
       phone2: orders.phone2,
       instruction: orders.instruction,
+      holdAt: orders.packHoldAt,
       exportedAt: orders.awbExportedAt,
       exportedBy: orders.awbExportedByName,
       companyId: orders.awbCompanyId,
@@ -151,7 +213,8 @@ export async function newOrders(tx: Tx | typeof db, options: { ids?: string[]; l
     const address = (order.street || order.shippingAddress || order.area || "").trim();
     const cod = order.payment === "cod" || order.exchangeOfId ? Number(order.codAmount) : 0;
     const abroad = !!order.country && order.country !== DEFAULT_COUNTRY;
-    const problem = order.exchangeOfId
+    // What keeps it out of any company's file.
+    const never = order.exchangeOfId
       ? "An exchange: create this one in their system by hand, as before."
       : !order.ref
         ? "It has no FO number."
@@ -159,35 +222,69 @@ export async function newOrders(tx: Tx | typeof db, options: { ids?: string[]; l
           ? `It goes to ${order.country}, outside the UAE.`
           : !order.phone
             ? "It has no mobile number."
-            : !code
-              ? order.city
-                ? `Their system has no code for the city “${order.city}”.`
-                : "It has no city."
-              : !order.area?.trim()
-                ? "It has no area."
-                : null;
+            : null;
+    const area = order.area?.trim() ?? "";
+    const city = order.city?.trim() ?? "";
+    // The street, building and flat, as one line.
+    const line = (order.street || "").trim();
     return {
       id: order.id,
       name,
       customer: order.customer,
-      place: [order.area, order.city].filter(Boolean).join(", "),
+      city,
+      area,
       cod: order.payment === "cod" || order.exchangeOfId ? formatMoney(order.codAmount) : "Paid",
       items,
-      problem,
-      row: [
-        order.customer,
-        cod,
-        order.phone ?? "",
-        order.phone2 || null,
-        order.ref ?? "",
-        code ?? "",
-        order.area?.trim() ?? "",
-        address,
-        order.instruction || null,
-        items || null,
-        null,
-        1,
-      ],
+      held: order.holdAt !== null,
+      problems: {
+        turbodash:
+          never ??
+          (!code
+            ? city
+              ? `Their system has no code for the city “${city}”.`
+              : "It has no city."
+            : !area
+              ? "It has no area."
+              : null),
+        ridenow: never ?? (!city ? "It has no city." : !line && !area ? "It has no address." : null),
+      },
+      rows: {
+        turbodash: [
+          order.customer,
+          cod,
+          order.phone ?? "",
+          order.phone2 || null,
+          order.ref ?? "",
+          code ?? "",
+          area,
+          address,
+          order.instruction || null,
+          items || null,
+          null,
+          1,
+        ],
+        ridenow: [
+          order.ref ?? "",
+          words(order.customer),
+          fullPhone(order.phone),
+          fullPhone(order.phone2) || null,
+          // Their "building" is our street, building and flat in one line;
+          // the whole address, with the area, is in "address".
+          words(line || area),
+          null,
+          null,
+          null,
+          words([line, area].filter(Boolean).join(", ")),
+          words((code && CITY_NAMES[code]) || city),
+          null,
+          words(items) || null,
+          words(order.instruction) || null,
+          1,
+          1,
+          cod,
+          "STANDARD",
+        ],
+      },
       exportedAt: order.exportedAt,
       exportedBy: order.exportedBy,
       companyId: order.companyId,
@@ -195,13 +292,68 @@ export async function newOrders(tx: Tx | typeof db, options: { ids?: string[]; l
   });
 }
 
-// The Excel file for some orders.
-export function awbFile(list: AwbOrder[]) {
+// The file for some orders, as one delivery company's system takes it.
+export function awbFile(list: AwbOrder[], format: AwbFormat) {
+  if (format === "ridenow") return writeCsv([[...RIDENOW_COLUMNS], ...list.map((order) => order.rows.ridenow)]);
   return writeXlsx(
     "Orders",
-    [[...AWB_COLUMNS], ...list.map((order) => order.row)],
+    [[...AWB_COLUMNS], ...list.map((order) => order.rows.turbodash)],
     [24, 8, 14, 15, 12, 10, 22, 40, 26, 40, 11, 8],
   );
+}
+
+// The orders already given out and not picked up yet (the board's "Assigned
+// to Riders" and "Assigned to Delivery Companies"), newest first: shown in
+// the pop-up next to the New ones, so it is clear what is already done.
+export type BookedOrder = {
+  id: string;
+  name: string;
+  customer: string;
+  city: string;
+  area: string;
+  cod: string;
+  items: string;
+  rider: boolean;
+  // The rider or the delivery company it is with.
+  with: string | null;
+};
+export async function bookedOrders(tx: Tx | typeof db): Promise<BookedOrder[]> {
+  const found = await tx
+    .select({
+      id: orders.id,
+      number: orders.number,
+      ref: orders.trackingNumber,
+      payment: orders.payment,
+      codAmount: orders.codAmount,
+      exchangeOfId: orders.exchangeOfId,
+      city: orders.city,
+      area: orders.area,
+      riderId: orders.riderId,
+      riderName: orders.riderName,
+      company: deliveryCompanies.name,
+      customer: customers.name,
+    })
+    .from(orders)
+    .innerJoin(customers, eq(customers.id, orders.customerId))
+    .leftJoin(deliveryCompanies, eq(deliveryCompanies.id, orders.deliveryCompanyId))
+    .where(inArray(orders.status, ["confirmed", "packed"]))
+    .orderBy(desc(orders.portalAt), desc(orders.number))
+    .limit(600);
+  const inside = await itemsInside(
+    tx,
+    found.map((order) => order.id),
+  );
+  return found.map((order) => ({
+    id: order.id,
+    name: orderName(order.ref, order.number),
+    customer: order.customer,
+    city: order.city?.trim() ?? "",
+    area: order.area?.trim() ?? "",
+    cod: order.payment === "cod" || order.exchangeOfId ? formatMoney(order.codAmount) : "Paid",
+    items: inside.get(order.id) ?? "",
+    rider: order.riderId !== null,
+    with: order.riderId !== null ? order.riderName : order.company,
+  }));
 }
 
 export const pendingAwb = sql`(${orders.status} = 'new' and ${orders.awbExportedAt} is not null)`;

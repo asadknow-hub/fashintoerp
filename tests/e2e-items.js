@@ -1420,7 +1420,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await asked.locator("[data-ask-yes]").click();
     await boss.locator("[data-awb-said]").waitFor();
     const said = await flat(boss.locator("[data-awb-said]"));
-    check("awb: confirming marks the ticked orders 'Created in delivery system'; one left out goes back to New", question.includes("Mark 1 order as Created in delivery system? 1 unticked order goes back to New.") && said.includes("1 order is now Created in delivery system. 1 left out is back in New, for the next export.") && state("FO951") === "confirmed|false|true|true" && state("FO952") === "new|false|false|false" && sql("select summary from audit_log where action = 'order.portal' and order_id = (select id from orders where tracking_number = 'FO951')").includes("confirmed after the AWB upload") && sql("select summary from audit_log where action = 'orders.awb_confirmed'").includes("left out, back to New: FO952"), said + " | " + state("FO951") + " | " + state("FO952"));
+    check("awb: confirming moves the ticked orders to 'Assigned to Delivery Companies'; one left out goes back to New", /Move 1 order to Assigned to Delivery Companies( \(.+\))?\? 1 unticked order goes back to New\./.test(question) && said.includes("1 order is now in Assigned to Delivery Companies. 1 left out is back in New, for the next export.") && state("FO951") === "confirmed|false|true|true" && state("FO952") === "new|false|false|false" && sql("select summary from audit_log where action = 'order.portal' and order_id = (select id from orders where tracking_number = 'FO951')").includes("confirmed after the AWB upload") && sql("select summary from audit_log where action = 'orders.awb_confirmed'").includes("left out, back to New: FO952"), said + " | " + state("FO951") + " | " + state("FO952"));
     // the next export: the one left out is there again; called off, it stays New
     await box.waitFor();
     await boss.locator('[role=dialog]:visible button:has-text("Untick all")').click();
@@ -1433,12 +1433,74 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await box.waitFor();
     check("awb: 'Nothing was uploaded' calls the export off, and its orders are plain New again", state("FO952") === "new|false|false|false" && (await flat(boss.locator("[data-awb-said]"))).includes("called off") && sql("select count(*) from audit_log where action = 'orders.awb_exported'") === "2" && sql("select count(*) from audit_log where action = 'orders.awb_cancelled'") === "1");
     await boss.keyboard.press("Escape");
+    await boss.locator("[role=dialog]:visible").waitFor({ state: "detached" });
+
+    // The pop-up shows the board's lists one at a time, each order with its city; RideNow gets its own file.
+    const firstCompany = sql("select name from delivery_companies where active order by created_at, name limit 1");
+    sql("insert into delivery_companies (name, rate) values ('RideNow', 15)");
+    put("FO955", buyer, "Sharjah", "Al Nahda", { columns: ", pack_hold_at", values: ", now()" });
+    put("FO956", other, "Khor Fakkan", "Corniche");
+    sql(`insert into order_items (order_id, variant_id, quantity, unit_price) select id, '${piece}', 1, 99 from orders where tracking_number = 'FO956'`);
+    await button.click();
+    await box.waitFor();
+    const tabOf = (key) => boss.locator(`[data-awb] [data-awb-tab="${key}"]`);
+    const tabNames = (await boss.locator("[data-awb] [data-awb-tab]").allInnerTexts()).map((name) => name.replace(/\s*\(\d+\)$/, "")).join("|");
+    const newTab = (await lineOf("FO952").count()) === 1 && (await lineOf("FO955").count()) === 0 && (await lineOf("FO951").count()) === 0;
+    const cityOf = async (ref) => flat(lineOf(ref).locator("[data-awb-city]"));
+    const citiesSaid = (await cityOf("FO952")) + "|" + (await cityOf("FO956"));
+    await tabOf("hold").click();
+    const holdTab = (await lineOf("FO955").count()) === 1 && (await lineOf("FO952").count()) === 0 && !(await lineOf("FO955").locator("input").isChecked()) && (await flat(boss.locator("[data-awb-count]"))).startsWith("0 of ") && (await boss.locator("[data-awb-download]").isDisabled());
+    await tabOf("assigned").click();
+    const given = lineOf("FO951");
+    const assignedTab = (await given.count()) === 1 && (await given.locator("input").count()) === 0 && (await flat(given.locator("[data-awb-with]"))) === firstCompany && (await cityOf("FO951")) === "Dubai" && (await flat(boss.locator("[data-awb-shown]"))).includes("already given out") && (await boss.locator("[data-awb-download]").isDisabled());
+    check("awb: the pop-up shows the board's lists one at a time: New, On hold (not ticked), and what is already given out (only shown)", tabNames.startsWith("New|On hold for packing|") && tabNames.endsWith("Assigned to Delivery Companies") && newTab && holdTab && assignedTab, `${tabNames} ${newTab} ${holdTab} ${assignedTab}`);
+    await tabOf("new").click();
+    // narrowed to a city: only its orders are on the screen, and only they would go into the file
+    await boss.locator('[data-awb] [data-awb-city-pick="Abu Dhabi"]').click();
+    const inCity = (await lineOf("FO952").count()) === 1 && (await lineOf("FO953").count()) === 0 && (await lineOf("FO956").count()) === 0;
+    const cityCount = await flat(boss.locator("[data-awb-count]"));
+    const shownNow = await boss.locator("[data-awb] [data-awb-order]").count();
+    await boss.locator('[data-awb] [data-awb-cities] button:has-text("All cities")').click();
+    check("awb: every order says its city, and the list can be narrowed to some cities", citiesSaid === "Abu Dhabi|Khor Fakkan" && inCity && cityCount.includes(` of ${shownNow} ${shownNow === 1 ? "order" : "orders"} ticked`) && (await lineOf("FO953").count()) === 1, `${citiesSaid} ${inCity} ${cityCount}`);
+    // the company's own file: a city their sheet has no code for is fine for RideNow, which takes the name
+    const pressed = async (name) => boss.locator(`[data-awb] [data-awb-company="${name}"]`).getAttribute("aria-pressed");
+    const startsWith = (await pressed(firstCompany)) + "|" + (await pressed("RideNow")) + "|" + (await flat(boss.locator("[data-awb-format]")));
+    const noCode = await flat(lineOf("FO956"));
+    await boss.locator('[data-awb] [data-awb-company="RideNow"]').click();
+    const rideNowSays = (await flat(boss.locator("[data-awb-format]"))) + "|" + (await lineOf("FO956").locator("[data-awb-problem]").count()) + "|" + (await lineOf("FO954").locator("[data-awb-problem]").count());
+    await boss.locator('[role=dialog]:visible button:has-text("Untick all")').click();
+    await lineOf("FO952").locator("input").check();
+    await lineOf("FO956").locator("input").check();
+    const rideButton = await flat(boss.locator("[data-awb-download]"));
+    const [rideFile] = await Promise.all([boss.waitForEvent("download"), boss.locator("[data-awb-download]").click()]);
+    const csv = fs.readFileSync(await rideFile.path(), "utf8");
+    const csvWanted = [
+      "sellerReferenceNumber,recipientName,recipientPhone,recipientPhone2,recipientBuilding,recipientStreet,recipientLandmark,recipientFlat,recipientAddress,recipientCity,recipientLocationUrl,description,deliveryInstructions,weightKg,packageCount,codAmount,serviceType",
+      'FO952,Awb & Two,+971559995102,+971559995199,"Flat 5, Tower A",,,,"Flat 5, Tower A, Musaffah",Abu Dhabi,,,Open to Check Allowed,1,1,99,STANDARD',
+      'FO956,Awb & Two,+971559995102,,"Flat 5, Tower A",,,,"Flat 5, Tower A, Corniche",Khor Fakkan,,Linen Shirt - 1 S Black,Open to Check Allowed,1,1,99,STANDARD',
+      "",
+    ].join("\n");
+    check("awb: the company is chosen with a button; RideNow gets its own file, a CSV in its columns", startsWith === "true|false|Their file: Excel sheet" && noCode.includes("Their system has no code for the city “Khor Fakkan”.") && rideNowSays === "Their file: RideNow file (CSV)|0|1" && rideButton === "Download RideNow file for 2 orders" && /^AWB-RideNow-\d{4}-\d{2}-\d{2}-2-orders\.csv$/.test(rideFile.suggestedFilename()) && csv === csvWanted, `${startsWith} ${rideNowSays} ${rideButton} ${rideFile.suggestedFilename()} ${csv}`);
+    await second.waitFor();
+    const [rideAgain] = await Promise.all([boss.waitForEvent("download"), boss.locator("[data-awb-again]").click()]);
+    const againName = rideAgain.suggestedFilename();
+    const againCsv = fs.readFileSync(await rideAgain.path(), "utf8");
+    await boss.locator("[data-awb-confirm]").click();
+    await asked.waitFor();
+    const rideQuestion = await flat(asked);
+    await asked.locator("[data-ask-yes]").click();
+    await box.waitFor();
+    const withRideNow = sql("select string_agg(o.tracking_number || ':' || o.status || ':' || c.name, ' ' order by o.tracking_number) from orders o join delivery_companies c on c.id = o.delivery_company_id where o.tracking_number in ('FO952', 'FO956')");
+    check("awb: RideNow's export waits, downloads again and is confirmed the same way; its orders are with RideNow", againName.endsWith("-2-orders.csv") && againCsv === csvWanted && rideQuestion.includes("Move 2 orders to Assigned to Delivery Companies (RideNow)?") && withRideNow === "FO952:confirmed:RideNow FO956:confirmed:RideNow", `${againName} ${rideQuestion} ${withRideNow}`);
+    await boss.keyboard.press("Escape");
     await boss.locator(`[data-board]:visible [data-column="portal"] [data-card]:has-text("FO951")`).waitFor();
-    check("awb: the board shows the confirmed order under 'Created in delivery system', and nothing waits", (await boss.locator("main:visible [data-awb-banner]").count()) === 0 && (await flat(button)) === "Export for AWB");
+    const companyLane = boss.locator('[data-board]:visible [data-lane="company"]');
+    check("awb: the board shows the confirmed orders under 'Assigned to Delivery Companies', each saying which company, and nothing waits", (await boss.locator("main:visible [data-awb-banner]").count()) === 0 && (await flat(button)) === "Export for AWB" && (await flat(companyLane.locator("h2"))) === "Assigned to Delivery Companies" && (await flat(companyLane.locator('[data-card]:has-text("FO956") [data-card-company]'))) === "RideNow" && (await flat(companyLane.locator('[data-card]:has-text("FO951") [data-card-company]'))) === firstCompany, await flat(companyLane.locator("h2")));
     sql(`delete from audit_log where order_id in (select id from orders where customer_id in ('${buyer}', '${other}'))`);
     sql(`delete from orders where customer_id in ('${buyer}', '${other}') and exchange_of_id is not null`);
     sql(`delete from orders where customer_id in ('${buyer}', '${other}')`);
     sql(`delete from customers where id in ('${buyer}', '${other}')`);
+    sql("delete from delivery_companies where name = 'RideNow'");
   }
 
   // Deleting a batch some of which was sold: the sold pieces stay, as pending allocation.
