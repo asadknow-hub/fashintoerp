@@ -11,11 +11,13 @@ import {
   LoaderCircle,
   Pencil,
   Search,
+  Trash2,
 } from "lucide-react";
 import { useEffect, useRef, useState, useTransition } from "react";
+import { confirmBox } from "@/components/ask";
 import { Modal } from "@/components/modal";
 import { setAwbSelect, useAwbSelect } from "./awb-select";
-import { createOwnAwb, type OwnAwbState, ownAwbState, saveShipper } from "./own-awb-actions";
+import { createOwnAwb, deleteOwnAwb, type OwnAwbState, ownAwbState, saveShipper } from "./own-awb-actions";
 
 type Row = OwnAwbState["orders"][number];
 
@@ -25,7 +27,18 @@ const numberOf = (order: Row) => Number(/\d+/.exec(order.name)?.[0] ?? 0);
 const highestFirst = (a: Row, b: Row) => numberOf(b) - numberOf(a);
 
 // One order of a list, with its tick: two short lines, so many fit.
-function Line({ order, ticked, onTick }: { order: Row; ticked: boolean; onTick: (on: boolean) => void }) {
+function Line({
+  order,
+  ticked,
+  onTick,
+  onDelete,
+}: {
+  order: Row;
+  ticked: boolean;
+  onTick: (on: boolean) => void;
+  // Deletes the record of its printed label.
+  onDelete: () => void;
+}) {
   return (
     <li data-own-awb-order={order.name}>
       <label
@@ -57,6 +70,21 @@ function Line({ order, ticked, onTick }: { order: Row; ticked: boolean; onTick: 
                 className="flex shrink-0 items-center gap-1 font-semibold text-emerald-700"
               >
                 <Check className="size-3.5 shrink-0" /> Printed {order.made}
+                <button
+                  type="button"
+                  data-own-awb-delete
+                  title="Delete this AWB: the order shows as not printed again"
+                  aria-label={`Delete the AWB of order ${order.name}`}
+                  onClick={(event) => {
+                    // (The row is a label: this must not tick it.)
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onDelete();
+                  }}
+                  className="-my-1 ml-0.5 cursor-pointer rounded p-1 text-rose-700 hover:bg-rose-50"
+                >
+                  <Trash2 className="size-3.5" />
+                </button>
               </span>
             ) : (
               <span className="shrink-0 font-mono text-[11px] text-stone-400">{order.awb}</span>
@@ -130,6 +158,28 @@ export function CreateAwb() {
         setError("The orders could not be loaded. Check the connection and try again.");
       }
     });
+  // "Delete AWB" on a printed order: asked first, then the lists are read
+  // again (the ticks stay as they are).
+  const forget = async (order: Row) => {
+    if (
+      !(await confirmBox(
+        `Delete the airway bill ${order.awb} of order ${order.name}? The order will show as not printed. You can print a new one any time.`,
+        { title: "Delete AWB", yes: "Yes, delete it", no: "Keep it", danger: true },
+      ))
+    ) {
+      return;
+    }
+    work(async () => {
+      setError(null);
+      try {
+        const result = await deleteOwnAwb(order.id);
+        if (result?.error) setError(result.error);
+        setState(await ownAwbState());
+      } catch {
+        setError("That did not go through. Check the connection and try again.");
+      }
+    });
+  };
   const show = () => {
     setOpen(true);
     setState(null);
@@ -515,6 +565,7 @@ export function CreateAwb() {
                                         order={order}
                                         ticked={on.has(order.id)}
                                         onTick={(add) => tick([order.id], add)}
+                                        onDelete={() => forget(order)}
                                       />
                                     ))}
                                   </ul>

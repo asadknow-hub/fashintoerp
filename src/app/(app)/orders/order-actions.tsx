@@ -1,8 +1,9 @@
 "use client";
 
-import { ArrowLeft, Ban, Check, ChevronDown, Gift, ListChecks, Printer, Repeat, Undo2 } from "lucide-react";
+import { ArrowLeft, Ban, Check, ChevronDown, Gift, ListChecks, Printer, Repeat, Trash2, Undo2 } from "lucide-react";
 import { IntentLink as Link } from "@/components/intent-link";
 import { startTransition, useActionState, useEffect, useState, useTransition } from "react";
+import { confirmBox } from "@/components/ask";
 import { CopyButton } from "@/components/copy-button";
 import { Modal } from "@/components/modal";
 import {
@@ -14,7 +15,7 @@ import {
 } from "@/lib/held";
 import { cancelOrder, createReturn, customerHolds, ridersForOrders, setOrderProgress } from "./actions";
 import { EditInstruction } from "./instruction-edit";
-import { printOwnAwb } from "./own-awb-actions";
+import { deleteOwnAwb, printOwnAwb } from "./own-awb-actions";
 
 // A delivery company: what it usually charges for a delivery, and for a
 // parcel that was opened and then refused.
@@ -1189,6 +1190,27 @@ function AwbLine({ orderId, awb }: { orderId: string; awb: NonNullable<OrderFact
       }
     });
   };
+  // "Delete AWB": the order is as if its label had never been printed.
+  const forget = async () => {
+    if (
+      !(await confirmBox(
+        `Delete the airway bill ${awb.number}? The order will show as not printed. You can print a new one any time.`,
+        { title: "Delete AWB", yes: "Yes, delete it", no: "Keep it", danger: true },
+      ))
+    ) {
+      return;
+    }
+    work(async () => {
+      setError(null);
+      try {
+        const result = await deleteOwnAwb(orderId);
+        if (result?.error) return setError(result.error);
+        setShown(false);
+      } catch {
+        setError("That did not go through. Check the connection and try again.");
+      }
+    });
+  };
   const times = awb.prints.length;
   return (
     <div
@@ -1229,6 +1251,15 @@ function AwbLine({ orderId, awb }: { orderId: string; awb: NonNullable<OrderFact
             >
               AWB printed {times === 1 ? "once" : `${times} times`} · last {awb.prints[0].at}
               <ChevronDown className={"size-3.5 shrink-0 transition-transform " + (shown ? "rotate-180" : "")} />
+            </button>
+            <button
+              type="button"
+              onClick={forget}
+              disabled={printing}
+              data-awb-delete
+              className="mt-0.5 ml-2 inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+            >
+              <Trash2 className="size-3.5" /> Delete AWB
             </button>
             {shown && (
               <ol data-awb-history className="mt-1 space-y-0.5 border-l-2 border-yellow-300 pl-2 text-xs text-stone-700">

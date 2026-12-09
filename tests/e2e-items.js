@@ -2899,11 +2899,63 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       await inHoldList(y).waitFor();
       const held = packingOf(y);
       await inHoldList(y).dragTo(boss.locator('[data-board]:visible [data-column="new"]'));
-      await dialog(boss).waitFor();
-      const droppedOff = `${await holdBox.isChecked()}|${packingOf(y)}`;
-      await save();
       await inNewList(y).waitFor();
-      check("board: a card dropped on 'On hold for packing' opens with that ticked and moves there once saved; dropped back on New, the hold comes off", droppedOn === "true|false|false|nobody|false|nobody" && held === `false|nobody|true|${bossName}` && droppedOff === `false|false|nobody|true|${bossName}` && packingOf(y) === "false|nobody|false|nobody" && (await inHoldList(y).count()) === 0 && order(y, "status") === "new", `${droppedOn} / ${held} / ${droppedOff} / ${packingOf(y)}`);
+      const movedNote = boss.locator("main:visible [data-board-moved]");
+      await boss.locator(`main:visible [data-board-moved]:has-text("${ref(y)} is back in New.")`).waitFor();
+      const droppedOff = `${await dialog(boss).count()}|${await flat(movedNote)}`;
+      check("board: a card dropped on 'On hold for packing' opens with that ticked and moves there once saved; dropped back on New, the hold comes off at once, with no pop-up", droppedOn === "true|false|false|nobody|false|nobody" && held === `false|nobody|true|${bossName}` && droppedOff === `0|${ref(y)} is back in New.` && packingOf(y) === "false|nobody|false|nobody" && (await inHoldList(y).count()) === 0 && order(y, "status") === "new", `${droppedOn} / ${held} / ${droppedOff} / ${packingOf(y)}`);
+
+      // Dropped on New from a delivery company's list, it goes back at once too.
+      {
+        const undone = () => Number(sql(`select count(*) from audit_log where order_id = '${y}' and action = 'order.steps_undone'`));
+        const undoneBefore = undone();
+        sql(`update orders set status = 'confirmed', portal_at = now(), delivery_company_id = (select id from delivery_companies where active order by created_at limit 1) where id = '${y}'`);
+        await boss.goto(`${BASE}/orders?view=board&q=${awb(y)}`);
+        const inCompanyList = boss.locator(`[data-board]:visible [data-lane="company"] [data-card]:has-text("${ref(y)}")`);
+        await inCompanyList.waitFor();
+        await inCompanyList.dragTo(boss.locator('[data-board]:visible [data-column="new"]'));
+        await inNewList(y).waitFor();
+        await boss.locator(`main:visible [data-board-moved]:has-text("${ref(y)} is back in New.")`).waitFor();
+        check("board: a card dropped on New from a delivery company's list goes back at once, with no pop-up", (await dialog(boss).count()) === 0 && order(y, "status || '|' || coalesce(delivery_company_id::text, 'no company')") === "new|no company" && (await inCompanyList.count()) === 0 && undone() === undoneBefore + 1, `${order(y, "status")} ${undone()} ${undoneBefore}`);
+      }
+
+      // "Delete AWB": in the order's pop-up, and in Create AWB.
+      {
+        await openCard(y);
+        const awbLine = dialog(boss).locator("[data-facts-awb]");
+        const printedBefore = `${await awbLine.getAttribute("data-facts-awb")}|${prints(y) !== "0"}|${made(y).split("|")[0]}`;
+        await awbLine.locator("[data-awb-delete]").click();
+        const sure = boss.locator("[role=alertdialog]");
+        await sure.waitFor();
+        const sureSays = await flat(sure);
+        await sure.locator("[data-ask-yes]").click();
+        await dialog(boss).locator('[data-facts-awb="missing"]').waitFor();
+        check("order pop-up: 'Delete AWB' asks, then the order is as if no label had been printed", printedBefore === "printed|true|true" && sureSays.includes(`Delete the airway bill ${awb(y)}?`) && prints(y) === "0" && made(y) === "false|nobody" && (await awbLine.locator("[data-awb-delete]").count()) === 0 && (await flat(awbLine)).includes("Not printed yet") && (await cardOf(y).locator("[data-ribbon]").count()) === 0 && sql(`select count(*) from audit_log where order_id = '${y}' and action = 'order.own_awb_deleted'`) === "1", `${printedBefore} ${sureSays} ${prints(y)} ${made(y)}`);
+        await boss.keyboard.press("Escape");
+        await dialog(boss).waitFor({ state: "hidden" });
+        const printAgain = (by) => {
+          sql(`update orders set own_awb_at = now(), own_awb_by_name = '${by}' where id = '${y}'`);
+          sql(`insert into own_awb_prints (order_id, by_name) values ('${y}', '${by}')`);
+        };
+        printAgain("Test Printer");
+        await boss.goto(`${BASE}/orders?view=board&q=${awb(y)}`);
+        await cardOf(y).waitFor();
+        await boss.locator("main:visible [data-create-awb]").click();
+        const ownLine = boss.locator(`[data-own-awb] [data-own-awb-order="${ref(y)}"]`);
+        await ownLine.locator("[data-own-awb-made]").waitFor();
+        const tickedBefore = await ownLine.locator("input").isChecked();
+        await ownLine.locator("[data-own-awb-delete]").click();
+        await sure.waitFor();
+        await sure.locator("[data-ask-yes]").click();
+        await ownLine.locator("[data-own-awb-made]").waitFor({ state: "detached" });
+        check("create awb: a printed order's AWB can be deleted there too; it shows as not printed again, its tick as it was", prints(y) === "0" && made(y) === "false|nobody" && (await ownLine.count()) === 1 && (await ownLine.locator("input").isChecked()) === tickedBefore, `${prints(y)} ${made(y)}`);
+        await boss.keyboard.press("Escape");
+        await dialog(boss).waitFor({ state: "hidden" });
+        // (Its label again, as the rest of the test expects it.)
+        printAgain(bossName);
+        await boss.goto(`${BASE}/orders?view=board&q=${awb(y)}`);
+        await cardOf(y).waitFor();
+      }
 
       // "Add a gift" on Create Order: said on the order, in the board's
       // pop-up, and by a gift icon on its card.

@@ -15,6 +15,7 @@ import {
   Truck,
 } from "lucide-react";
 import { useEffect, useState, useTransition } from "react";
+import { setOrderProgress } from "./actions";
 import { type Company, type OrderCard, type Stage, StepsModal, type Way } from "./order-actions";
 import { setAwbSelect, useAwbSelect } from "./awb-select";
 import { printOwnAwbs } from "./own-awb-actions";
@@ -210,6 +211,9 @@ export function OrderBoard({
   const [ticks, setTicks] = useState<{ round: number; ids: Set<string> }>({ round: 0, ids: NONE });
   const ticked = ticks.round === round ? ticks.ids : NONE;
   const [printError, setPrintError] = useState<string | null>(null);
+  // A row dropped on "New": what came of it.
+  const [moved, setMoved] = useState<{ ok?: string; error?: string } | null>(null);
+  const [moving, move] = useTransition();
   const [printing, print] = useTransition();
   const tick = (ids: string[], add: boolean) => {
     setPrintError(null);
@@ -299,6 +303,28 @@ export function OrderBoard({
       }
       // Out of it: the hold is unticked, whichever list it is dropped on.
       const held = heldBack(card);
+      // Onto "New" from a list before the parcel went out: it goes back at
+      // once, with no pop-up (nothing has to be chosen for it). Its rider or
+      // delivery company, and a hold on its packing, are taken off.
+      if (lane.key === "new" && (card.stage === "new" || card.stage === "portal")) {
+        if (card.stage === "new" && !held) return;
+        const data = new FormData();
+        data.set("was", card.status);
+        if (card.packing) {
+          data.set("packing", "1");
+          if (card.packing.packedAt) data.set("packed", "on");
+        }
+        move(async () => {
+          setMoved(null);
+          try {
+            const result = await setOrderProgress(card.id, null, data);
+            setMoved(result?.error ? { error: `${card.name}: ${result.error}` } : { ok: `${card.name} is back in New.` });
+          } catch {
+            setMoved({ error: "That did not go through. Check the connection and try again." });
+          }
+        });
+        return;
+      }
       if (held || card.stage !== lane.stage || (lane.way && wayOf(card) !== lane.way)) {
         setOpened({ id: card.id, preset: lane.stage, way: lane.way, hold: held ? false : undefined });
       }
@@ -553,6 +579,18 @@ export function OrderBoard({
         >
           {hidden} more {hidden === 1 ? "order is" : "orders are"} not shown here: the board holds
           the orders still on their way first. Use the list to see everything.
+        </p>
+      )}
+      {(moving || moved) && (
+        <p
+          data-board-moved
+          role={moved?.error ? "alert" : "status"}
+          className={
+            "mb-2 rounded-lg px-3 py-1.5 text-xs font-semibold " +
+            (moved?.error ? "bg-rose-50 text-rose-800" : "bg-emerald-50 text-emerald-900")
+          }
+        >
+          {moving ? "Moving it back to New…" : (moved?.error ?? moved?.ok)}
         </p>
       )}
       <div

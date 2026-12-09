@@ -96,6 +96,45 @@ export async function createOwnAwb(orderIds: string[]): Promise<{ error: string 
   return { url: `/awb?ids=${kept.join(",")}`, count: kept.length };
 }
 
+// "Delete AWB" in the pop-ups: forgets that the order's label was ever made
+// (when, by whom, each time). The order is as if no airway bill had been
+// printed for it; one can be made again any time.
+export async function deleteOwnAwb(orderId: string): Promise<ActionState> {
+  const user = await requireDesk();
+  if (!isUuid(orderId)) return { error: "Order not found." };
+  let gone: { number: number; ref: string | null; times: number } | null = null;
+  try {
+    gone = await db.transaction(async (tx) => {
+      const [order] = await tx
+        .select({ number: orders.number, ref: orders.trackingNumber, at: orders.ownAwbAt })
+        .from(orders)
+        .where(eq(orders.id, orderId))
+        .for("update");
+      if (!order) return null;
+      const prints = await tx.delete(ownAwbPrints).where(eq(ownAwbPrints.orderId, orderId)).returning({ id: ownAwbPrints.id });
+      if (!order.at && prints.length === 0) return null;
+      await tx.update(orders).set({ ownAwbAt: null, ownAwbByName: null }).where(eq(orders.id, orderId));
+      return { number: order.number, ref: order.ref, times: Math.max(prints.length, 1) };
+    });
+  } catch (err) {
+    console.error("Delete AWB failed", err);
+    return { error: "Not deleted. Check the connection and try again." };
+  }
+  if (!gone) {
+    pagesChanged();
+    return { error: "This order has no printed airway bill any more." };
+  }
+  await audit(user, {
+    area: "orders",
+    action: "order.own_awb_deleted",
+    subject: `Order ${orderName(gone.ref, gone.number)}`,
+    summary: `Deleted our airway bill's record (it was printed ${gone.times === 1 ? "once" : `${gone.times} times`})`,
+    orderId,
+  });
+  pagesChanged();
+  return { ok: "The airway bill was deleted." };
+}
+
 // The orders one of our labels can be printed for: with one of our riders
 // and not delivered yet, or still New (the ones Create AWB lists).
 const printable = or(
