@@ -12,6 +12,7 @@ import {
   type LucideIcon,
   Package,
   SquarePlus,
+  Star,
   Truck,
 } from "lucide-react";
 import { useEffect, useState, useTransition } from "react";
@@ -103,6 +104,9 @@ const ribbonOf = (card: OrderCard): { key: "packed" | "awb"; look: string; words
   if (card.ownAwb?.printed) return { key: "awb", look: "bg-yellow-400", words: card.ownAwb.words };
   return null;
 };
+
+// Starred, the highest priority: said until the parcel is delivered.
+const starred = (card: OrderCard) => !!card.star && card.stage !== "delivered";
 
 // On hold for packing: said until the parcel has gone out.
 const heldBack = (card: OrderCard) =>
@@ -271,7 +275,12 @@ export function OrderBoard({
   // them: list by list, each from its top.
   const laneOrder = (lane: Lane) => {
     const up = lowestFirst[lane.key] === true;
-    return inLane(lane).sort((a, b) => (numberOf(a) - numberOf(b) || a.number - b.number) * (up ? 1 : -1));
+    // The starred orders (highest priority) first, whichever way it is sorted.
+    return inLane(lane).sort(
+      (a, b) =>
+        Number(starred(b)) - Number(starred(a)) ||
+        (numberOf(a) - numberOf(b) || a.number - b.number) * (up ? 1 : -1),
+    );
   };
   const tickedNow = selecting
     ? [NEW, HOLD, RIDERS].flatMap(laneOrder).filter((card) => canTick(card) && ticked.has(card.id))
@@ -435,7 +444,7 @@ export function OrderBoard({
                 className={
                   "relative flex items-center" +
                   (dragging === card.id ? " opacity-50" : "") +
-                  (picks && ticked.has(card.id) ? " bg-brand-50" : "")
+                  (picks && ticked.has(card.id) ? " bg-brand-50" : starred(card) ? " bg-amber-50" : "")
                 }
               >
                 {picks && (
@@ -477,6 +486,11 @@ export function OrderBoard({
                   {!picks && <Pictures of={card.pictures ?? []} />}
                   <span className="min-w-0 flex-1">
                     <span className="flex items-baseline gap-1.5">
+                      {starred(card) && (
+                        <span data-card-star title={card.star ?? undefined} className="shrink-0 self-center">
+                          <Star className="size-4 fill-amber-400 text-amber-500" aria-label="Starred: highest priority" />
+                        </span>
+                      )}
                       <b className="text-sm leading-tight tabular-nums">{card.name}</b>
                       {card.gift && (
                         <span data-card-gift title={`Gift: ${card.gift}`} className="shrink-0 self-center text-pink-600">

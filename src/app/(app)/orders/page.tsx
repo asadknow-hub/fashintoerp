@@ -1,5 +1,5 @@
 import { and, asc, count, desc, eq, exists, ilike, inArray, isNotNull, or, type SQL, sql } from "drizzle-orm";
-import { ArrowDown, ArrowUp, ArrowUpDown, Columns3, Gift, List, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Columns3, Gift, List, Star, X } from "lucide-react";
 import { IntentLink as Link } from "@/components/intent-link";
 import { redirect } from "next/navigation";
 import { ClickableRow } from "@/components/clickable-row";
@@ -32,6 +32,7 @@ import {
   isUuid,
   likeTerm,
   orderName,
+  starWords,
   orderOfOwnAwb,
   ownAwbNumber,
   phoneTerms,
@@ -348,6 +349,8 @@ export default async function OrdersPage({
         packHoldByName: orders.packHoldByName,
         giftNote: orders.giftNote,
         giftSize: orders.giftSize,
+        starredAt: orders.starredAt,
+        starredByName: orders.starredByName,
         ref: orders.trackingNumber,
         instruction: orders.instruction,
         // The latest note on the order.
@@ -605,6 +608,9 @@ export default async function OrdersPage({
   // Our own airway bill (the label our riders' parcels carry, not the
   // delivery company's): printed, or still to print for an order that is
   // with one of our riders and not delivered yet. Nothing for the rest.
+  // Starred (highest priority): when, and by whom.
+  const starOf = (row: (typeof rows)[number]) =>
+    starWords(row.starredAt ? formatDateTime(row.starredAt, timezone) : null, row.starredByName);
   const ownAwb = (row: (typeof rows)[number]): OrderCard["ownAwb"] =>
     row.ownAwbAt
       ? { printed: true, words: `Our AWB was printed ${formatDateTime(row.ownAwbAt, timezone)}${row.ownAwbByName ? ` by ${row.ownAwbByName}` : ""}` }
@@ -669,6 +675,7 @@ export default async function OrdersPage({
     ownAwb: ownAwb(row),
     packing: packing(row),
     gift: row.giftNote ? giftWords(row.giftNote, row.giftSize) : null,
+    star: starOf(row),
     ...(board && { pictures: pictures(row.id) }),
     // The board's pop-up shows the rest of the order too.
     ...(board && {
@@ -1117,6 +1124,15 @@ export default async function OrdersPage({
                           className="mt-1 mr-1 inline-block rounded bg-red-100 px-1.5 py-0.5 text-[11px] font-semibold whitespace-nowrap text-red-800"
                         >
                           On hold for packing
+                        </span>
+                      )}
+                      {starOf(row) && row.status !== "delivered" && (
+                        <span
+                          data-star
+                          title={starOf(row) ?? undefined}
+                          className="mt-1 mr-1 inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 align-bottom text-[11px] font-semibold whitespace-nowrap text-amber-900"
+                        >
+                          <Star className="size-3 fill-amber-500 text-amber-500" /> Star
                         </span>
                       )}
                       {row.giftNote && (

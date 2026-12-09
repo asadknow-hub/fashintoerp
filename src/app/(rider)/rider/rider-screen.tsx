@@ -9,6 +9,7 @@ import {
   MessageCircle,
   PackageCheck,
   Phone,
+  Star,
   Truck,
   Undo2,
   X,
@@ -50,6 +51,8 @@ export type RiderOrderCard = {
   instruction: string | null;
   // It replaces an earlier order: the old pieces come back with the rider.
   exchange: boolean;
+  // Starred by the office: the highest priority, first in its list.
+  star: boolean;
   items: string[];
   // The message the WhatsApp button opens the chat with.
   hello: string;
@@ -158,12 +161,23 @@ function RiderOrder({
       data-rider-card={order.id}
       data-state={order.state}
       data-saving={working ? "" : undefined}
-      className="scroll-mt-3 overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-sm"
+      className={
+        "scroll-mt-3 overflow-hidden rounded-2xl border bg-white shadow-sm " +
+        (order.star ? "border-amber-400 ring-2 ring-amber-200" : "border-stone-200")
+      }
     >
       <div className="flex items-start gap-3 px-3.5 pt-3">
         <div className="min-w-0 flex-1">
           <p className="text-base leading-tight font-extrabold tabular-nums">
             {order.name}
+            {order.star && (
+              <span
+                data-rider-star
+                className="ml-2 inline-flex items-center gap-1 rounded bg-amber-400 px-1.5 py-0.5 align-middle text-[11px] font-extrabold text-amber-950"
+              >
+                <Star className="size-3 fill-amber-950" /> Priority
+              </span>
+            )}
             {order.exchange && (
               <span className="ml-2 rounded bg-violet-100 px-1.5 py-0.5 align-middle text-[11px] font-bold text-violet-800">
                 Exchange
@@ -568,15 +582,18 @@ export function RiderHome({
       }
     });
   };
+  // The starred orders (the office's highest priority) are first in their
+  // list, wherever the rider put them.
+  const shown = [...now.cards].sort((a, b) => Number(b.star) - Number(a.star));
   // The lists of what is still to do, for the strip of orders at the side.
   const todo = lists
     .filter((list) => list.key !== "delivered")
-    .map((list) => ({ ...list, cards: now.cards.filter((one) => one.state === list.key) }));
+    .map((list) => ({ ...list, cards: shown.filter((one) => one.state === list.key) }));
   // One list was put in a new order: the whole of the rider's orders is
   // kept in the order it is now shown in.
   const sorted = (key: RiderOrderCard["state"], ids: string[], moved: string) => {
     const order = lists.flatMap((list) =>
-      list.key === key ? ids : now.cards.filter((one) => one.state === list.key).map((one) => one.id),
+      list.key === key ? ids : shown.filter((one) => one.state === list.key).map((one) => one.id),
     );
     say(moved, null);
     start(async () => {
@@ -602,9 +619,9 @@ export function RiderHome({
         handovers={handovers}
       />
       <RiderLocation />
-      <RiderMap cards={now.cards} />
+      <RiderMap cards={shown} />
       {lists.map((list) => {
-        const mine = now.cards.filter((one) => one.state === list.key);
+        const mine = shown.filter((one) => one.state === list.key);
         if (mine.length === 0 && !list.empty) return null;
         return (
           <section key={list.key} className="mt-5" data-rider-list={list.key}>

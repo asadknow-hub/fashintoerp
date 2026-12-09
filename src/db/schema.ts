@@ -452,6 +452,10 @@ export const orders = pgTable(
     packedByName: text("packed_by_name"),
     packHoldAt: timestamp("pack_hold_at", { withTimezone: true }),
     packHoldByName: text("pack_hold_by_name"),
+    // Starred in the order's pop-up: it comes first, on the board and on
+    // the rider's screen. When, and by whom.
+    starredAt: timestamp("starred_at", { withTimezone: true }),
+    starredByName: text("starred_by_name"),
     // "Add a gift" on Create Order: what goes into the parcel for free, and
     // its size (XS to XXL) when it has one. Empty when there is no gift.
     giftNote: text("gift_note"),

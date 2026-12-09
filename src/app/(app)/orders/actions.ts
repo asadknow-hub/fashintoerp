@@ -1161,6 +1161,33 @@ export async function setInstruction(orderId: string, typed: string): Promise<Ac
   return { ok: "Saved." };
 }
 
+// The star in an order's pop-up: the order comes first, on the board and on
+// its rider's screen, until the star is taken off.
+export async function setOrderStar(orderId: string, on: boolean): Promise<ActionState> {
+  const user = await requireDesk();
+  if (!isUuid(String(orderId))) return { error: "Order not found." };
+  const star = on === true;
+  const [order] = await db
+    .select({ number: orders.number, ref: orders.trackingNumber, starredAt: orders.starredAt })
+    .from(orders)
+    .where(eq(orders.id, orderId));
+  if (!order) return { error: "Order not found." };
+  if ((order.starredAt !== null) === star) return { ok: "Saved." };
+  await db
+    .update(orders)
+    .set({ starredAt: star ? sql`now()` : null, starredByName: star ? user.name : null })
+    .where(eq(orders.id, orderId));
+  await audit(user, {
+    area: "orders",
+    action: star ? "order.starred" : "order.unstarred",
+    subject: `Order ${orderName(order.ref, order.number)}`,
+    summary: star ? "Starred: highest priority" : "Took the star off",
+    orderId,
+  });
+  pagesChanged();
+  return { ok: "Saved." };
+}
+
 // Asked just before an order is created: did this customer already get an
 // order with exactly these pieces in the last three days (one that was not
 // cancelled)? Then it is probably the same order being entered twice, and

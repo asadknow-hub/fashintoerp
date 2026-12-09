@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, Ban, Check, ChevronDown, Gift, ListChecks, Printer, Repeat, Trash2, Undo2 } from "lucide-react";
+import { ArrowLeft, Ban, Check, ChevronDown, Gift, ListChecks, Printer, Repeat, Star, Trash2, Undo2 } from "lucide-react";
 import { IntentLink as Link } from "@/components/intent-link";
 import { startTransition, useActionState, useEffect, useState, useTransition } from "react";
 import { confirmBox } from "@/components/ask";
@@ -13,7 +13,14 @@ import {
   piecesOf,
   piecesPicked,
 } from "@/lib/held";
-import { cancelOrder, createReturn, customerHolds, ridersForOrders, setOrderProgress } from "./actions";
+import {
+  cancelOrder,
+  createReturn,
+  customerHolds,
+  ridersForOrders,
+  setOrderProgress,
+  setOrderStar,
+} from "./actions";
 import { EditInstruction } from "./instruction-edit";
 import { deleteOwnAwb, printOwnAwb } from "./own-awb-actions";
 
@@ -101,6 +108,9 @@ export type OrderCard = {
   packing?: { packedAt: string | null; holdAt: string | null };
   // A gift goes into the parcel: what it is, written out ("Scarf (size M)").
   gift?: string | null;
+  // Starred, the highest priority: when and by whom, written out. Nothing
+  // when it has no star.
+  star?: string | null;
   // The products in it, one picture each (none when a product has no photo
   // yet). Only the board shows them.
   pictures?: { name: string; src: string | null }[];
@@ -643,6 +653,10 @@ export function StepsModal({
           {facts && (
             <h3 className="text-xs font-bold tracking-wide text-stone-500 uppercase">Actions</h3>
           )}
+          {/* (Only where the order's star is known: the board, the list, the order's page, the riders.) */}
+          {order.star !== undefined && order.deliveredAt === null && order.stage !== "closed" && (
+            <StarButton order={order} />
+          )}
           {order.missing > 0 && order.dispatchedAt === null && (
             <p
               data-steps-no-stock
@@ -1090,6 +1104,66 @@ export function PiecePicker({
         );
       })}
     </ul>
+  );
+}
+
+// The star of an order: pressed, the order has the highest priority (it
+// comes first on the board and on its rider's screen); pressed again, the
+// star is taken off. Saved at once, without the pop-up's Save.
+function StarButton({ order }: { order: OrderCard }) {
+  const [saving, work] = useTransition();
+  // What was just pressed, shown at once (the order follows).
+  const [wanted, setWanted] = useState<boolean | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const on = wanted ?? !!order.star;
+  const press = () =>
+    work(async () => {
+      const next = !on;
+      setWanted(next);
+      setError(null);
+      try {
+        const result = await setOrderStar(order.id, next);
+        if (result?.error) {
+          setWanted(null);
+          setError(result.error);
+        }
+      } catch {
+        setWanted(null);
+        setError("That did not go through. Check the connection and try again.");
+      }
+    });
+  return (
+    <div>
+      <button
+        type="button"
+        data-star-button
+        aria-pressed={on}
+        disabled={saving}
+        onClick={press}
+        title={on ? (order.star ?? undefined) : undefined}
+        className={
+          "flex w-full cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2 text-left " +
+          (on
+            ? "border-amber-400 bg-amber-50 text-amber-950"
+            : "border-stone-200 bg-white text-stone-700 hover:bg-stone-50")
+        }
+      >
+        <Star className={"size-5 shrink-0 " + (on ? "fill-amber-400 text-amber-500" : "text-stone-400")} />
+        <span className="min-w-0 flex-1">
+          <b className="block text-sm">{on ? "Starred: highest priority" : "Mark as star"}</b>
+          <span className="block text-xs opacity-80">
+            {on
+              ? "First on the board and on the rider's screen. Press to take the star off."
+              : "Highest priority: it comes first on the board and on the rider's screen."}
+          </span>
+        </span>
+      </button>
+      {error && (
+        <p role="alert" className="mt-1 text-xs font-semibold text-rose-700">
+          {error}
+        </p>
+      )}
+    </div>
   );
 }
 

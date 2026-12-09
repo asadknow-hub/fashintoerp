@@ -3188,6 +3188,67 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await staff.goto(BASE + "/orders/" + z);
     await main(staff).locator("h1").first().waitFor();
     check("own awb: the order's page has the line 'Our AWB': printed when and by whom, or not printed yet", /^Our AWB Printed .+ by Kamran Logistics$/.test(pageOfX) && pageOfW === "Our AWB Not printed yet" && (await main(staff).locator("[data-order-own-awb]").count()) === 0, pageOfX + " | " + pageOfW);
+
+    // The star: marked in the order's pop-up, the order comes first on the board and on its rider's screen.
+    {
+      const starOf = (id) => sql(`select (starred_at is not null) || '|' || coalesce(starred_by_name, 'nobody') from orders where id = '${id}'`);
+      await staff.goto(BASE + "/orders?view=board");
+      const ridersLane = staff.locator('main:visible [data-lane="riders"]');
+      await ridersLane.locator(`[data-card="${numberOf(w)}"]`).waitFor();
+      const firstCard = () => ridersLane.locator("[data-card]").first().getAttribute("data-card");
+      // (one that is not on top of its list now)
+      const pick = (await firstCard()) === numberOf(x) ? w : x;
+      const openIt = async () => {
+        await staff.locator(`main:visible [data-card="${numberOf(pick)}"] button[aria-label^="Open order"]`).click();
+        await staff.locator("[role=dialog]:visible [data-star-button]").waitFor();
+      };
+      const pop = staff.locator("[role=dialog]:visible");
+      const star = pop.locator("[data-star-button]");
+      await openIt();
+      const before = `${await star.getAttribute("aria-pressed")}|${await flat(star)}`;
+      await star.click();
+      await pop.locator('[data-star-button][aria-pressed="true"]').waitFor();
+      const pressedSays = await flat(star);
+      await staff.keyboard.press("Escape");
+      await pop.waitFor({ state: "hidden" });
+      await ridersLane.locator(`[data-card="${numberOf(pick)}"] [data-card-star]`).waitFor();
+      const onTop = await firstCard();
+      // (sorted the other way, it is still first)
+      await ridersLane.locator("[data-column-sort]").click();
+      const onTopEitherWay = await firstCard();
+      await ridersLane.locator("[data-column-sort]").click();
+      check("star: marked in the order's pop-up, the order is first in its list on the board, with a star", before.startsWith("false|Mark as star") && pressedSays.startsWith("Starred: highest priority") && starOf(pick).startsWith("true|") && starOf(pick) !== "true|nobody" && onTop === numberOf(pick) && onTopEitherWay === numberOf(pick) && (await staff.locator("main:visible [data-card-star]").count()) === 1 && sql(`select count(*) from audit_log where order_id = '${pick}' and action = 'order.starred'`) === "1", `${before} / ${pressedSays} / ${starOf(pick)} / ${onTop} ${onTopEitherWay} ${numberOf(pick)}`);
+      await staff.goto(BASE + "/orders");
+      await staff.locator("main:visible [data-orders]").waitFor();
+      const listStar = await staff.locator(`main:visible [data-order="${numberOf(pick)}"] [data-star]`).count();
+      // The rider put it last in their own list: it is first all the same.
+      sql(`update orders set rider_sort = 99 where id = '${pick}'`);
+      const lane2 = await browser.newContext({ viewport: { width: 390, height: 844 } });
+      const theRider = await lane2.newPage();
+      theRider.on("pageerror", (err) => errors.push(String(err)));
+      await theRider.goto(BASE + "/login");
+      await theRider.fill("[name=email]", "bilal.rider@example.com");
+      await theRider.fill("[name=password]", "rider-pass-123");
+      await theRider.click("button[type=submit]");
+      await theRider.waitForURL(BASE + "/rider");
+      const toPickUp = theRider.locator('[data-rider-list="waiting"]');
+      await toPickUp.locator(`[data-rider-order="${ref(pick)}"] [data-rider-star]`).waitFor();
+      const riderFirst = await toPickUp.locator("[data-rider-order]").first().getAttribute("data-rider-order");
+      const riderMany = await toPickUp.locator("[data-rider-order]").count();
+      check("star: the orders list says it, and the rider sees the order first in its list, marked Priority", listStar === 1 && riderFirst === ref(pick) && riderMany > 1 && (await theRider.locator("[data-rider-star]").count()) === 1 && (await flat(toPickUp.locator(`[data-rider-order="${ref(pick)}"] [data-rider-star]`))) === "Priority", `${listStar} ${riderFirst} ${ref(pick)} ${riderMany}`);
+      await lane2.close();
+      // Pressed again, the star is taken off.
+      await staff.goto(BASE + "/orders?view=board");
+      await ridersLane.locator(`[data-card="${numberOf(pick)}"]`).waitFor();
+      await openIt();
+      await star.click();
+      await pop.locator('[data-star-button][aria-pressed="false"]').waitFor();
+      await staff.keyboard.press("Escape");
+      await pop.waitFor({ state: "hidden" });
+      await ridersLane.locator(`[data-card="${numberOf(pick)}"] [data-card-star]`).waitFor({ state: "detached" });
+      check("star: pressed again, the star is taken off", starOf(pick) === "false|nobody" && (await staff.locator("main:visible [data-card-star]").count()) === 0 && sql(`select count(*) from audit_log where order_id = '${pick}' and action = 'order.unstarred'`) === "1", starOf(pick));
+      sql(`update orders set rider_sort = null where id = '${pick}'`);
+    }
     sql(`update orders set status = 'cancelled', cancelled_at = now(), rider_id = null, rider_name = null where id = '${w}'`);
   }
 

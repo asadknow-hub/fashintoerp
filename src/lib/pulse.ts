@@ -22,7 +22,8 @@ export const riderPulse = (riderId: string) =>
           o.id::text || o.status || o.cod_amount::text || coalesce(o.rider_cash::text, '')
             || coalesce(o.rider_failed_at::text, '') || coalesce(o.instruction, '')
             || coalesce(o.rider_scheduled_for::text, '') || (o.rider_messaged_at is not null)::text
-            || (o.rider_messaged2_at is not null)::text || coalesce(o.rider_sort::text, ''),
+            || (o.rider_messaged2_at is not null)::text || coalesce(o.rider_sort::text, '')
+            || (o.starred_at is not null)::text,
           ',' order by o.id)
         from orders o
         where o.rider_id = ${riderId}
@@ -68,7 +69,8 @@ export const boardPulse = () =>
             || (o.rider_failed_at is not null)::text || (o.awb_exported_at is not null)::text
             || o.cod_amount::text || coalesce(o.instruction, '') || coalesce(o.rider_scheduled_for::text, '')
             || (o.packed_at is not null)::text || (o.pack_hold_at is not null)::text
-            || coalesce(o.own_awb_at::text, '') || coalesce(o.gift_note, '') || coalesce(o.gift_size, ''),
+            || coalesce(o.own_awb_at::text, '') || coalesce(o.gift_note, '') || coalesce(o.gift_size, '')
+            || (o.starred_at is not null)::text,
           ',' order by o.id)
         from orders o
         where o.status in ('new', 'confirmed', 'packed', 'shipped')

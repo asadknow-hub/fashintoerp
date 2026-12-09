@@ -7,7 +7,7 @@ import { auditLog, customers, deliveryCompanies, orderItems, orders, products, r
 import { audit } from "@/lib/audit";
 import { requireDesk } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
-import { formatDateTime, formatMoney, isUuid, orderName, plainNumber, text } from "@/lib/format";
+import { formatDateTime, formatMoney, isUuid, orderName, plainNumber, starWords, text } from "@/lib/format";
 import { giftWords } from "@/lib/gift";
 import { cancelDelivered, cancelOpen, notInExport } from "@/lib/order-close";
 import { cameBackUnsettled, cents, endTrip, goingCommission, onGoingTrip, riderCash } from "@/lib/riders";
@@ -485,6 +485,8 @@ export async function riderOrderStory(orderId: string): Promise<RiderOrderStory 
       packHoldAt: orders.packHoldAt,
       packHoldByName: orders.packHoldByName,
       giftNote: orders.giftNote,
+      starredAt: orders.starredAt,
+      starredByName: orders.starredByName,
       giftSize: orders.giftSize,
       customer: customers.name,
       phone: customers.phone,
@@ -551,6 +553,7 @@ export async function riderOrderStory(orderId: string): Promise<RiderOrderStory 
       deliveredAt: when(order.deliveredAt),
       deliveryCharge: order.deliveryCharge === null ? null : Number(order.deliveryCharge),
       gift: order.giftNote ? giftWords(order.giftNote, order.giftSize) : null,
+      star: starWords(when(order.starredAt), order.starredByName),
       packing: {
         packedAt: order.packedAt
           ? `${when(order.packedAt)}${order.packedByName ? ` by ${order.packedByName}` : ""}`

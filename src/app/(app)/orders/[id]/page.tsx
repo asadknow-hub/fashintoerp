@@ -36,7 +36,7 @@ import {
 } from "@/db/schema";
 import { getDesk, requireUser } from "@/lib/auth";
 import { colorDot } from "@/lib/colors";
-import { formatDateTime, formatMoney, isUuid, orderName } from "@/lib/format";
+import { formatDateTime, formatMoney, isUuid, orderName, starWords } from "@/lib/format";
 import { getPrefs } from "@/lib/settings";
 import { waitingForStock } from "@/lib/shelf";
 import { addOrderNote } from "../actions";
@@ -354,6 +354,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
     deliveredAt: when(order.deliveredAt),
     deliveryCharge: order.deliveryCharge === null ? null : Number(order.deliveryCharge),
     gift: order.giftNote ? giftWords(order.giftNote, order.giftSize) : null,
+    star: starWords(when(order.starredAt), order.starredByName),
     packing: {
       packedAt: order.packedAt
         ? `${when(order.packedAt)}${order.packedByName ? ` by ${order.packedByName}` : ""}`

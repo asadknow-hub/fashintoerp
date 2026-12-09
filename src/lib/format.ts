@@ -149,6 +149,11 @@ export function sortSizes<T extends string | null>(sizes: T[]): T[] {
     .map((entry) => entry.size);
 }
 
+// An order's star, written out: when it was starred (as words) and by whom.
+// Nothing when it has no star.
+export const starWords = (at: string | null, by: string | null) =>
+  at ? `Starred ${at}${by ? ` by ${by}` : ""}: highest priority` : null;
+
 // Phone numbers are compared without spaces, dashes or brackets, so
 // "0300 123-4567" and "03001234567" are the same customer.
 export function cleanPhone(value: string) {

@@ -56,6 +56,7 @@ export default async function RiderPage() {
         messaged2At: orders.riderMessaged2At,
         scheduledFor: orders.riderScheduledFor,
         handoverId: orders.riderHandoverId,
+        starredAt: orders.starredAt,
         customer: customers.name,
         phone: customers.phone,
       })
@@ -88,7 +89,13 @@ export default async function RiderPage() {
       )
       // In the order the rider put them in; the ones they did not place
       // after those, the oldest first.
-      .orderBy(sql`${orders.riderSort} asc nulls last`, asc(orders.portalAt), asc(orders.number))
+      // (The starred ones, the office's highest priority, before all.)
+      .orderBy(
+        sql`(${orders.starredAt} is null)`,
+        sql`${orders.riderSort} asc nulls last`,
+        asc(orders.portalAt),
+        asc(orders.number),
+      )
       .limit(300),
     riderCash(db, rider.id),
     // Their commission on what they delivered this trip: it stays with them.
@@ -186,6 +193,7 @@ export default async function RiderPage() {
       spot: areaSpot(row.city, row.area, row.street ?? row.address),
       instruction: row.instruction,
       exchange: row.exchangeOfId !== null,
+      star: row.starredAt !== null && row.status !== "delivered" && row.status !== "cancelled",
       items: pieces,
       due,
       dueText: formatMoney(due, currency),
