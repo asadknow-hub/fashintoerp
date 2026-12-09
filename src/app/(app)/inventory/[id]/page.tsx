@@ -26,11 +26,11 @@ import {
   variants,
 } from "@/db/schema";
 import { requireUser } from "@/lib/auth";
-import { formatDate, formatDateTime, formatMoney, isUuid, sortSizes, variantLabel } from "@/lib/format";
+import { formatDate, formatDateTime, formatMoney, isUuid, orderName, sortSizes, variantLabel } from "@/lib/format";
 import { mediaMode, mediaOffReason } from "@/lib/media";
 import { itemShares } from "@/lib/order-amount";
 import { getPrefs } from "@/lib/settings";
-import { shelfHeld } from "@/lib/shelf";
+import { openOrders, shelfHeld } from "@/lib/shelf";
 import { goneByVariant } from "@/lib/sold-gone";
 import { addVariants, updateVariants } from "../actions";
 import { ProductTop } from "./product-top";
@@ -109,6 +109,7 @@ export default async function ProductPage({
     soldRows,
     mixOrders,
     goneOf,
+    waitingOrders,
   ] = await Promise.all([
     db.select().from(products).where(eq(products.id, id)),
     getPrefs(),
@@ -166,11 +167,8 @@ export default async function ProductPage({
         countId: stockCountLines.countId,
         variantId: stockCountLines.variantId,
         counted: stockCountLines.counted,
-        // Shown never below zero: a size the system had below zero with
-        // nothing waiting to go out should simply have been empty.
-        system: sql<number>`greatest(${stockCountLines.systemStock}, 0)::int`,
-        // (As it was recorded: what setting the count against a batch works from.)
-        raw: stockCountLines.systemStock,
+        // What the system had on the shelf then.
+        system: stockCountLines.systemStock,
       })
       .from(stockCountLines)
       .innerJoin(stockCounts, eq(stockCounts.id, stockCountLines.countId))
@@ -257,6 +255,9 @@ export default async function ProductPage({
     // Per size and color: the pieces that left on orders sent out, and the
     // ones on orders not sent out yet.
     goneByVariant(id),
+    // The orders not sent out yet that hold pieces of it: on the shelf, or
+    // packed in a parcel.
+    openOrders(id),
   ]);
   if (!product) notFound();
 
@@ -444,10 +445,15 @@ export default async function ProductPage({
               size: v.size,
               color: v.color,
               stock: v.stock,
-              held: held.get(v.id) ?? 0,
               gone: goneOf.get(v.id)?.gone ?? 0,
               waiting: goneOf.get(v.id)?.waiting ?? 0,
               lowStockAt: v.lowStockAt,
+            }))}
+            orders={waitingOrders.map((order) => ({
+              id: order.orderId,
+              name: orderName(order.ref, order.number),
+              packed: order.packed,
+              lines: order.lines,
             }))}
             sizes={sizes}
             colors={colors}
@@ -477,9 +483,13 @@ export default async function ProductPage({
               by: count.by,
               applied: count.appliedAt ? formatDateTime(count.appliedAt, timezone) : null,
               batch: count.appliedBatch,
+              // Only the last count the stock was set from can be undone.
+              last:
+                count.appliedAt !== null &&
+                !countRows.some((other) => other.appliedAt !== null && other.appliedAt > count.appliedAt!),
               lines: countLines
                 .filter((line) => line.countId === count.id)
-                .map(({ variantId, counted, system, raw }) => ({ variantId, counted, system, raw })),
+                .map(({ variantId, counted, system }) => ({ variantId, counted, system })),
             }))}
           />
           <SalesMix

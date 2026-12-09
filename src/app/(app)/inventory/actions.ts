@@ -19,7 +19,7 @@ import { audit, productSubject } from "@/lib/audit";
 import { requireUser } from "@/lib/auth";
 import { amount, isUuid, optional, text, variantLabel, wholeNumber } from "@/lib/format";
 import { inFolder, isOurUrl, removeFile, sameStore } from "@/lib/media";
-import { shelfHeld } from "@/lib/shelf";
+import { openOrders, shelfHeld } from "@/lib/shelf";
 import { cleanTag } from "@/lib/media-rules";
 import { offerTotal } from "@/lib/offer";
 import { changeStock, StockError } from "@/lib/stock";
@@ -1323,115 +1323,215 @@ export async function deletePurchase(purchaseId: string): Promise<ActionState> {
   return { ok: left ? `Batch deleted. ${left[0].toUpperCase()}${left.slice(1)}.` : "Batch deleted." };
 }
 
-/* ---------- Fresh counts (snapshots) ---------- */
+/* ---------- Fresh counts ---------- */
 
-// A size whose stock is below zero with nothing waiting to go out (more of
-// it was sent out than the system had) should simply be empty: it is read
-// as zero here. Using the count as stock still puts its number right.
-const tally = (all: { counted: number; system: number }[]) => {
-  const lines = all.map((line) => ({ ...line, system: Math.max(0, line.system) }));
+// A fresh count is of the shelf, as it is: whatever the system had, the
+// shelf holds what was counted. An Owner's count sets the stock to it at
+// once; a count by Staff is kept for an Owner to do that.
+//
+// The stock number is what is free to sell: the shelf, less the pieces on it
+// that belong to orders not sent out yet. So a count is set against "what
+// the system had on the shelf" (the stock plus those pieces), and the
+// stock moves by the difference. Pieces already packed in parcels are not
+// on the shelf and not in the count.
+
+// What a count found, in words: "27 on the shelf (1 more and 2 fewer than
+// the system had)".
+const tally = (lines: { counted: number; system: number }[]) => {
   const counted = lines.reduce((sum, line) => sum + line.counted, 0);
-  const system = lines.reduce((sum, line) => sum + line.system, 0);
-  const missing = lines.reduce((sum, line) => sum + Math.max(0, line.system - line.counted), 0);
-  const extra = lines.reduce((sum, line) => sum + Math.max(0, line.counted - line.system), 0);
-  const gap =
-    [missing ? `${missing} missing` : null, extra ? `${extra} extra` : null]
-      .filter(Boolean)
-      .join(" and ") || "all match";
-  return `the shelf should hold ${system}, you counted ${counted} (${gap})`;
+  const more = lines.reduce((sum, line) => sum + Math.max(0, line.counted - line.system), 0);
+  const fewer = lines.reduce((sum, line) => sum + Math.max(0, line.system - line.counted), 0);
+  const gap = [more ? `${more} more` : null, fewer ? `${fewer} fewer` : null].filter(Boolean).join(" and ");
+  return `${counted} on the shelf (${gap ? `${gap} than the system had` : "the same as the system had"})`;
 };
 
 // A count older than this is no longer a fair picture of the shelf.
 const COUNT_DAYS = 3;
+const tooOld = (createdAt: Date) => Date.now() - createdAt.getTime() > COUNT_DAYS * 24 * 60 * 60 * 1000;
 
-// Saves a fresh count as a snapshot, or updates one that is being edited.
-// Stock itself is not touched.
+// Makes the stock follow a count: each size and color moves by what the
+// count found (counted, less what the system had on the shelf then), so
+// what was sold or received since the count stays counted. Answers how many
+// sizes and colors changed.
+async function setStockFrom(
+  tx: Tx,
+  lines: { variantId: string; counted: number; expected: number; stock: number }[],
+  heldNow: Map<string, number>,
+  userId: string,
+) {
+  let changed = 0;
+  for (const line of lines) {
+    const change = line.counted - line.expected;
+    if (change === 0) continue;
+    // Stock may be below zero (orders taken for pieces that are not there),
+    // so a count that found fewer may take it further below. What it may
+    // not do is leave the shelf itself (the stock plus the pieces waiting to
+    // be sent out) below zero: then too much was sold and sent out since
+    // the count.
+    if (change < 0 && line.stock + (heldNow.get(line.variantId) ?? 0) + change < 0) {
+      throw new StockError(
+        "Too much of this product was sold since the count was taken. Count again and use the new count.",
+      );
+    }
+    await changeStock(tx, {
+      variantId: line.variantId,
+      change,
+      reason: "adjustment",
+      note: `Fresh count: ${line.counted} on the shelf`,
+      userId,
+      short: true,
+    });
+    changed++;
+  }
+  return changed;
+}
+
+// Saves a fresh count, or the changes to one that is waiting. An Owner's
+// count sets the stock in the same step.
+//
+// The form says which orders not sent out yet are packed in parcels (their
+// pieces are not on the shelf, so not in the count); when it does not, the
+// "Packed" tick of each order says it.
 export async function saveCount(
   productId: string,
   _state: ActionState,
   form: FormData,
 ): Promise<ActionState> {
   const user = await requireUser();
+  const sets = user.role !== "staff";
   const countId = text(form, "countId");
   const note = optional(form, "note")?.slice(0, 500) ?? null;
   if (!isUuid(productId) || (countId && !isUuid(countId))) {
     return { error: "Product not found." };
   }
+  const parcelsSaid = form.get("parcelsSaid") === "1";
+  const parcels = new Set(text(form, "parcels").split(",").filter(isUuid));
 
-  const rows = await db
-    .select({ id: variants.id, stock: variants.stock })
-    .from(variants)
-    .where(eq(variants.productId, productId));
-  const typed: { variantId: string; counted: number; stock: number }[] = [];
-  for (const row of rows) {
-    if (text(form, `qty:${row.id}`) === "") continue;
-    const counted = wholeNumber(form, `qty:${row.id}`);
-    if (!(counted >= 0) || counted > 1_000_000) {
-      return { error: "Use whole numbers, 0 or more." };
-    }
-    typed.push({ variantId: row.id, counted, stock: row.stock });
-  }
-  if (typed.length === 0) return { error: "Type what you counted in at least one box." };
-  // What the shelf should hold: the stock, plus pieces waiting to be sent out.
-  const held = await shelfHeld({ variantIds: typed.map((entry) => entry.variantId) });
-  for (const entry of typed) entry.stock += held.get(entry.variantId) ?? 0;
-
-  const result = await db.transaction(async (tx) => {
-    // When editing, each item keeps the system number it was first compared with.
-    const before = new Map<string, number>();
-    let id = countId;
-    if (id) {
-      const [existing] = await tx
-        .select({ appliedAt: stockCounts.appliedAt, createdBy: stockCounts.createdBy })
-        .from(stockCounts)
-        .where(and(eq(stockCounts.id, id), eq(stockCounts.productId, productId)))
+  let result: { lines: { counted: number; systemStock: number }[]; changed: number };
+  try {
+    result = await db.transaction(async (tx) => {
+      const rows = await tx
+        .select({ id: variants.id, stock: variants.stock })
+        .from(variants)
+        .where(eq(variants.productId, productId))
+        .orderBy(variants.id)
         .for("update");
-      if (!existing) return { error: "That count no longer exists." };
-      // A count keeps the name of who made it: staff can only change their own.
-      if (user.role === "staff" && existing.createdBy !== user.id) {
-        return { error: "This count was saved by someone else. Save a new count of your own instead." };
+      const typed: { variantId: string; counted: number; stock: number }[] = [];
+      for (const row of rows) {
+        if (text(form, `qty:${row.id}`) === "") continue;
+        const counted = wholeNumber(form, `qty:${row.id}`);
+        if (!(counted >= 0) || counted > 1_000_000) throw new StockError("Use whole numbers, 0 or more.");
+        typed.push({ variantId: row.id, counted, stock: row.stock });
       }
-      if (existing.appliedAt) {
-        return { error: "That count was already used as the stock, so it can't be changed." };
-      }
-      const old = await tx
-        .select({ variantId: stockCountLines.variantId, systemStock: stockCountLines.systemStock })
-        .from(stockCountLines)
-        .where(eq(stockCountLines.countId, id));
-      for (const line of old) before.set(line.variantId, line.systemStock);
-      await tx.update(stockCounts).set({ note }).where(eq(stockCounts.id, id));
-      await tx.delete(stockCountLines).where(eq(stockCountLines.countId, id));
-    } else {
-      const [created] = await tx
-        .insert(stockCounts)
-        .values({ productId, note, createdBy: user.id })
-        .returning({ id: stockCounts.id });
-      id = created.id;
-    }
-    const lines = typed.map((entry) => ({
-      countId: id,
-      variantId: entry.variantId,
-      counted: entry.counted,
-      systemStock: before.get(entry.variantId) ?? entry.stock,
-    }));
-    await tx.insert(stockCountLines).values(lines);
-    return { lines };
-  });
-  if ("error" in result) return { error: result.error };
+      if (typed.length === 0) throw new StockError("Type what you counted in at least one box.");
 
+      // The pieces of orders not sent out yet: still on the shelf (in the
+      // count), or packed in a parcel.
+      const onShelf = new Map<string, number>();
+      const packed = new Map<string, number>();
+      for (const order of await openOrders(productId, tx)) {
+        const into = (parcelsSaid ? parcels.has(order.orderId) : order.packed) ? packed : onShelf;
+        for (const line of order.lines) into.set(line.variantId, (into.get(line.variantId) ?? 0) + line.quantity);
+      }
+
+      // When editing, each item keeps what it was first compared with.
+      const before = new Map<string, { systemStock: number; packed: number }>();
+      let id = countId;
+      if (id) {
+        const [existing] = await tx
+          .select({
+            appliedAt: stockCounts.appliedAt,
+            createdBy: stockCounts.createdBy,
+            createdAt: stockCounts.createdAt,
+          })
+          .from(stockCounts)
+          .where(and(eq(stockCounts.id, id), eq(stockCounts.productId, productId)))
+          .for("update");
+        if (!existing) throw new StockError("That count no longer exists.");
+        // A count keeps the name of who made it: staff can only change their own.
+        if (user.role === "staff" && existing.createdBy !== user.id) {
+          throw new StockError("This count was saved by someone else. Save a new count of your own instead.");
+        }
+        if (existing.appliedAt) {
+          throw new StockError("The stock was already set from that count, so it can't be changed. Undo it first, or count again.");
+        }
+        if (sets && tooOld(existing.createdAt)) {
+          throw new StockError(`This count is more than ${COUNT_DAYS} days old. Count again instead.`);
+        }
+        const old = await tx
+          .select({
+            variantId: stockCountLines.variantId,
+            systemStock: stockCountLines.systemStock,
+            packed: stockCountLines.packed,
+          })
+          .from(stockCountLines)
+          .where(eq(stockCountLines.countId, id));
+        for (const line of old) before.set(line.variantId, line);
+        await tx.update(stockCounts).set({ note }).where(eq(stockCounts.id, id));
+        await tx.delete(stockCountLines).where(eq(stockCountLines.countId, id));
+      } else {
+        const [created] = await tx
+          .insert(stockCounts)
+          .values({ productId, note, createdBy: user.id })
+          .returning({ id: stockCounts.id });
+        id = created.id;
+      }
+      const lines = typed.map((entry) => ({
+        countId: id,
+        variantId: entry.variantId,
+        counted: entry.counted,
+        systemStock: before.get(entry.variantId)?.systemStock ?? entry.stock + (onShelf.get(entry.variantId) ?? 0),
+        packed: before.get(entry.variantId)?.packed ?? packed.get(entry.variantId) ?? 0,
+      }));
+      await tx.insert(stockCountLines).values(lines);
+
+      let changed = 0;
+      if (sets) {
+        const heldNow = new Map(
+          typed.map((entry) => [
+            entry.variantId,
+            (onShelf.get(entry.variantId) ?? 0) + (packed.get(entry.variantId) ?? 0),
+          ]),
+        );
+        changed = await setStockFrom(
+          tx,
+          lines.map((line, index) => ({
+            variantId: line.variantId,
+            counted: line.counted,
+            expected: line.systemStock,
+            stock: typed[index].stock,
+          })),
+          heldNow,
+          user.id,
+        );
+        await tx.update(stockCounts).set({ appliedAt: new Date() }).where(eq(stockCounts.id, id));
+      }
+      return { lines, changed };
+    });
+  } catch (err) {
+    if (err instanceof StockError) return { error: err.message };
+    throw err;
+  }
+
+  const summary = tally(result.lines.map((line) => ({ counted: line.counted, system: line.systemStock })));
   await audit(user, {
     area: "stock",
-    action: countId ? "stock.count_changed" : "stock.count_saved",
+    action: sets ? "stock.count_applied" : countId ? "stock.count_changed" : "stock.count_saved",
     subject: await productSubject(productId),
-    summary: (countId ? "Changed a stock count" : "Saved a stock count") + (note ? ` (${note})` : ""),
+    summary:
+      (sets ? "Counted the shelf and set the stock to the count" : countId ? "Changed a stock count" : "Saved a stock count") +
+      `: ${summary}` +
+      (sets ? `; ${result.changed} sizes and colors changed` : "") +
+      (note ? ` (${note})` : ""),
     productId,
   });
   pagesChanged();
-  const summary = tally(
-    result.lines.map((line) => ({ counted: line.counted, system: line.systemStock })),
-  );
   return {
-    ok: `Count ${countId ? "updated" : "saved"} as a snapshot: ${summary}. Stock was not changed.`,
+    ok: !sets
+      ? `Count saved: ${summary}. The stock changes when an Owner sets it from this count.`
+      : result.changed === 0
+        ? `Your count is what the system had: ${summary}. Nothing needed changing.`
+        : `Stock set to your count: ${summary}.`,
   };
 }
 
@@ -1456,88 +1556,63 @@ export async function deleteCount(countId: string): Promise<ActionState> {
   return { ok: "Count deleted. Stock was not changed." };
 }
 
-// Only when asked: makes the real stock match what was counted.
+// The lines of a count with each piece's stock, the pieces held still.
+async function countLines(tx: Tx, countId: string) {
+  return tx
+    .select({
+      variantId: stockCountLines.variantId,
+      counted: stockCountLines.counted,
+      expected: stockCountLines.systemStock,
+      stock: variants.stock,
+    })
+    .from(stockCountLines)
+    .innerJoin(variants, eq(variants.id, stockCountLines.variantId))
+    .where(eq(stockCountLines.countId, countId))
+    .orderBy(variants.id)
+    .for("update", { of: variants });
+}
+
+// A count saved by Staff: an Owner makes the stock follow it.
 export async function applyCount(countId: string): Promise<ActionState> {
   const user = await requireUser();
   if (user.role === "staff") return NOT_FOR_STAFF;
   if (!isUuid(String(countId))) return { error: "That count no longer exists." };
 
   try {
-    const changed = await db.transaction(async (tx) => {
+    const done = await db.transaction(async (tx) => {
       const [count] = await tx
-        .select({ appliedAt: stockCounts.appliedAt, createdAt: stockCounts.createdAt })
+        .select({
+          appliedAt: stockCounts.appliedAt,
+          createdAt: stockCounts.createdAt,
+          productId: stockCounts.productId,
+        })
         .from(stockCounts)
         .where(eq(stockCounts.id, countId))
         .for("update");
       if (!count) throw new StockError("That count no longer exists.");
-      if (count.appliedAt) throw new StockError("That count was already used as the stock.");
-      if (Date.now() - count.createdAt.getTime() > COUNT_DAYS * 24 * 60 * 60 * 1000) {
-        throw new StockError(
-          `This count is more than ${COUNT_DAYS} days old. Count again and use the new count.`,
-        );
+      if (count.appliedAt) throw new StockError("The stock was already set from that count.");
+      if (tooOld(count.createdAt)) {
+        throw new StockError(`This count is more than ${COUNT_DAYS} days old. Count again and use the new count.`);
       }
-
-      const lines = await tx
-        .select({
-          variantId: stockCountLines.variantId,
-          counted: stockCountLines.counted,
-          expected: stockCountLines.systemStock,
-          stock: variants.stock,
-        })
-        .from(stockCountLines)
-        .innerJoin(variants, eq(variants.id, stockCountLines.variantId))
-        .where(eq(stockCountLines.countId, countId))
-        .orderBy(variants.id)
-        .for("update", { of: variants });
+      const lines = await countLines(tx, countId);
       const heldNow = await shelfHeld({ variantIds: lines.map((line) => line.variantId) });
-      let total = 0;
-      for (const line of lines) {
-        // The difference the count found, added to today's stock: what was
-        // sold or received since the count stays counted.
-        const change = line.counted - line.expected;
-        if (change === 0) continue;
-        // Stock may be below zero (orders taken for pieces that are not
-        // there), so a count that found fewer may take it further below.
-        // What it may not do is leave the shelf itself (the stock plus the
-        // pieces waiting to be sent out) below zero: then too much was
-        // sold and sent out since the count.
-        if (change < 0 && line.stock + (heldNow.get(line.variantId) ?? 0) + change < 0) {
-          throw new StockError(
-            "Too much of this product was sold since the count was taken. Count again and use the new count.",
-          );
-        }
-        await changeStock(tx, {
-          variantId: line.variantId,
-          change,
-          reason: "adjustment",
-          note: "Stock corrected from a fresh count",
-          userId: user.id,
-          short: true,
-        });
-        total++;
-      }
+      const changed = await setStockFrom(tx, lines, heldNow, user.id);
       await tx.update(stockCounts).set({ appliedAt: new Date() }).where(eq(stockCounts.id, countId));
-      return total;
+      return { changed, productId: count.productId };
     });
-    const [counted] = await db
-      .select({ productId: stockCounts.productId })
-      .from(stockCounts)
-      .where(eq(stockCounts.id, countId));
-    if (counted) {
-      await audit(user, {
-        area: "stock",
-        action: "stock.count_applied",
-        subject: await productSubject(counted.productId),
-        summary: `Corrected the stock from a count (${changed} sizes and colors changed)`,
-        productId: counted.productId,
-      });
-    }
+    await audit(user, {
+      area: "stock",
+      action: "stock.count_applied",
+      subject: await productSubject(done.productId),
+      summary: `Set the stock from a count (${done.changed} sizes and colors changed)`,
+      productId: done.productId,
+    });
     pagesChanged();
     return {
       ok:
-        changed === 0
-          ? "Stock already matched this count, so nothing changed."
-          : "Stock corrected by what this count found.",
+        done.changed === 0
+          ? "The stock already matched this count, so nothing changed."
+          : "Stock set from this count.",
     };
   } catch (err) {
     if (err instanceof StockError) return { error: err.message };
@@ -1545,42 +1620,101 @@ export async function applyCount(countId: string): Promise<ActionState> {
   }
 }
 
-// A fresh count set against one purchase batch, for when that batch was
-// counted wrong on the day it came in: the batch's numbers move by what the
-// count found, and the stock moves with them (as a correction of what was
-// bought, not as pieces lost or found). What one piece cost stays as it
-// was, so the batch's total follows its pieces.
+// "Undo" on the last count the stock was set from (a number was typed
+// wrong, say): the stock moves back by what the count changed, and the
+// count waits again, to be put right or deleted.
+export async function undoCount(countId: string): Promise<ActionState> {
+  const user = await requireUser();
+  if (user.role === "staff") return NOT_FOR_STAFF;
+  if (!isUuid(String(countId))) return { error: "That count no longer exists." };
+  try {
+    const productId = await db.transaction(async (tx) => {
+      const [count] = await tx
+        .select({
+          appliedAt: stockCounts.appliedAt,
+          appliedBatch: stockCounts.appliedBatch,
+          productId: stockCounts.productId,
+        })
+        .from(stockCounts)
+        .where(eq(stockCounts.id, countId))
+        .for("update");
+      if (!count) throw new StockError("That count no longer exists.");
+      if (!count.appliedAt) throw new StockError("The stock was not set from that count.");
+      if (count.appliedBatch) {
+        throw new StockError("That count was put into a purchase batch. Change the batch itself instead.");
+      }
+      const [later] = await tx
+        .select({ id: stockCounts.id })
+        .from(stockCounts)
+        .where(
+          and(
+            eq(stockCounts.productId, count.productId),
+            sql`${stockCounts.id} <> ${countId}`,
+            sql`${stockCounts.appliedAt} > ${count.appliedAt.toISOString()}::timestamptz`,
+          ),
+        )
+        .limit(1);
+      if (later) {
+        throw new StockError("The stock was set from a later count since. Only the last count can be undone: count again instead.");
+      }
+      for (const line of await countLines(tx, countId)) {
+        const change = line.counted - line.expected;
+        if (change === 0) continue;
+        await changeStock(tx, {
+          variantId: line.variantId,
+          change: -change,
+          reason: "adjustment",
+          note: "Fresh count undone",
+          userId: user.id,
+          short: true,
+        });
+      }
+      await tx.update(stockCounts).set({ appliedAt: null }).where(eq(stockCounts.id, countId));
+      return count.productId;
+    });
+    await audit(user, {
+      area: "stock",
+      action: "stock.count_undone",
+      subject: await productSubject(productId),
+      summary: "Undid a count: the stock is back to what it was before it",
+      productId,
+    });
+    pagesChanged();
+    return { ok: "Count undone: the stock is back to what it was before it. Edit the count, or delete it." };
+  } catch (err) {
+    if (err instanceof StockError) return { error: err.message };
+    throw err;
+  }
+}
+
+// A count set against one purchase batch, for when that batch was counted
+// wrong on the day it came in: the batch's numbers move by what the count
+// found, as a correction of what was bought, not as pieces lost or found.
+// What one piece cost stays as it was, so the batch's total follows its
+// pieces.
 //
-// The count is either typed just now (`counted`), or a snapshot saved
-// earlier (`countId` alone). Either way it is kept in the list of counts,
-// marked with the batch it corrected.
+// Where the stock was already set from the count, the stock stays as it
+// is: what the count changed is no longer a correction, but part of the
+// batch. Where it was not (a count by Staff), the stock moves with the
+// batch.
 //
 // `shown` is the difference the pop-up showed for each size and color. If
-// the stock moved in the meantime the two no longer agree, and nothing is
-// changed: what was confirmed is what is done.
+// they no longer agree, nothing is changed: what was confirmed is what is
+// done.
 export async function fixBatchFromCount(
   productId: string,
   batchId: string,
-  input: {
-    countId: string | null;
-    note: string | null;
-    counted: Record<string, number> | null;
-    shown: Record<string, number>;
-  },
+  input: { countId: string; shown: Record<string, number> },
 ): Promise<ActionState> {
   const user = await requireUser();
   if (user.role === "staff") return NOT_FOR_STAFF;
-  const countId = input?.countId ?? null;
-  if (!isUuid(String(productId)) || !isUuid(String(batchId)) || (countId !== null && !isUuid(String(countId)))) {
+  const countId = input?.countId;
+  if (!isUuid(String(productId)) || !isUuid(String(batchId)) || !isUuid(String(countId))) {
     return { error: "That record no longer exists." };
   }
-  const typed =
-    input?.counted && typeof input.counted === "object" ? new Map(Object.entries(input.counted)) : null;
   const shown = input?.shown && typeof input.shown === "object" ? input.shown : {};
-  const note = typeof input?.note === "string" ? input.note.trim().slice(0, 500) || null : null;
-  if (!typed && !countId) return { error: "Type what you counted in at least one box." };
 
-  let done: { name: string; from: number; to: number };
+  let done: { name: string; from: number; to: number; stockWasSet: boolean };
   try {
     done = await db.transaction(async (tx) => {
       const items = await tx
@@ -1612,70 +1746,64 @@ export async function fixBatchFromCount(
         throw new StockError("This batch has no sizes and colors recorded, so a count can't be set against it.");
       }
 
-      // The count: what was found, and what the shelf should have held.
-      const first = new Map<string, number>();
-      let saved: { variantId: string; counted: number; expected: number }[] = [];
-      if (countId) {
-        const [count] = await tx
-          .select({ appliedAt: stockCounts.appliedAt, createdAt: stockCounts.createdAt })
-          .from(stockCounts)
-          .where(and(eq(stockCounts.id, countId), eq(stockCounts.productId, productId)))
-          .for("update");
-        if (!count) throw new StockError("That count no longer exists.");
-        if (count.appliedAt) throw new StockError("That count was already used.");
-        if (Date.now() - count.createdAt.getTime() > COUNT_DAYS * 24 * 60 * 60 * 1000) {
-          throw new StockError(
-            `This count is more than ${COUNT_DAYS} days old. Count again and use the new count.`,
-          );
-        }
-        saved = (
-          await tx
-            .select({
-              variantId: stockCountLines.variantId,
-              counted: stockCountLines.counted,
-              expected: stockCountLines.systemStock,
-            })
-            .from(stockCountLines)
-            .where(eq(stockCountLines.countId, countId))
-        ).map((line) => ({ ...line }));
-        for (const line of saved) first.set(line.variantId, line.expected);
+      const [count] = await tx
+        .select({
+          appliedAt: stockCounts.appliedAt,
+          appliedBatch: stockCounts.appliedBatch,
+          createdAt: stockCounts.createdAt,
+        })
+        .from(stockCounts)
+        .where(and(eq(stockCounts.id, countId), eq(stockCounts.productId, productId)))
+        .for("update");
+      if (!count) throw new StockError("That count no longer exists.");
+      if (count.appliedBatch) throw new StockError("That count was already put into a batch.");
+      const stockWasSet = count.appliedAt !== null;
+      if (!stockWasSet && tooOld(count.createdAt)) {
+        throw new StockError(`This count is more than ${COUNT_DAYS} days old. Count again and use the new count.`);
       }
+      const lines = await tx
+        .select({
+          variantId: stockCountLines.variantId,
+          counted: stockCountLines.counted,
+          expected: stockCountLines.systemStock,
+        })
+        .from(stockCountLines)
+        .where(eq(stockCountLines.countId, countId));
       const held = await shelfHeld({ variantIds: items.map((item) => item.id) });
-      const lines = typed
-        ? items
-            .filter((item) => typed.has(item.id))
-            .map((item) => ({
-              variantId: item.id,
-              counted: Number(typed.get(item.id)),
-              // When a snapshot is being changed, each piece keeps the number it was first compared with.
-              expected: first.get(item.id) ?? item.stock + (held.get(item.id) ?? 0),
-            }))
-        : saved;
-      if (lines.length === 0) throw new StockError("Type what you counted in at least one box.");
+      const name = batch.note ?? "Stock received";
 
       let moved = 0;
       for (const line of lines) {
-        if (!Number.isInteger(line.counted) || line.counted < 0 || line.counted > 1_000_000) {
-          throw new StockError("Use whole numbers, 0 or more.");
-        }
         const item = items.find((one) => one.id === line.variantId);
         if (!item) throw new StockError("One of the sizes or colors no longer exists. Count again.");
         const change = line.counted - line.expected;
         if (Number(shown[line.variantId] ?? 0) !== change) {
           throw new StockError(
-            "The stock of this product changed while the pop-up was open. Nothing was changed: look at the numbers again.",
+            "This count changed while the pop-up was open. Nothing was changed: look at the numbers again.",
           );
         }
         if (change === 0) continue;
         const had = inBatch.get(line.variantId) ?? 0;
         if (had + change < 0) {
           throw new StockError(
-            `This batch only had ${had} of ${variantLabel(item)}, and the count found ${-change} fewer. Pick another batch, or use the count as stock.`,
+            `This batch only had ${had} of ${variantLabel(item)}, and the count found ${-change} fewer. Pick another batch.`,
           );
         }
-        // As with a count used as stock: the shelf itself (the stock plus
-        // the pieces waiting to be sent out) can't be left below zero.
-        if (change < 0 && item.stock + (held.get(item.id) ?? 0) + change < 0) {
+        if (stockWasSet) {
+          // What the count changed leaves the corrections, and comes back
+          // as part of the batch: the stock itself stays.
+          await changeStock(tx, {
+            variantId: line.variantId,
+            change: -change,
+            reason: "adjustment",
+            note: `Fresh count put into the batch: ${name}`,
+            userId: user.id,
+            short: true,
+          });
+        } else if (change < 0 && item.stock + (held.get(item.id) ?? 0) + change < 0) {
+          // As with a count the stock is set from: the shelf itself (the
+          // stock plus the pieces waiting to be sent out) can't be left
+          // below zero.
           throw new StockError(
             "Too much of this product was sold since the count was taken. Count again and use the new count.",
           );
@@ -1692,7 +1820,7 @@ export async function fixBatchFromCount(
         moved++;
       }
       if (moved === 0) {
-        throw new StockError("This count matches the stock, so there is nothing to correct in a batch.");
+        throw new StockError("This count found what the system had, so there is nothing to correct in a batch.");
       }
       const kept = [...inBatch].filter(([, quantity]) => quantity > 0);
       const units = kept.reduce((sum, [, quantity]) => sum + quantity, 0);
@@ -1712,32 +1840,11 @@ export async function fixBatchFromCount(
       await recost(tx, productId);
 
       // The count is kept, marked with the batch it put right.
-      const name = batch.note ?? "Stock received";
-      let id = countId;
-      if (id) {
-        await tx
-          .update(stockCounts)
-          .set({ appliedAt: new Date(), appliedBatch: name, ...(typed ? { note } : {}) })
-          .where(eq(stockCounts.id, id));
-        if (typed) await tx.delete(stockCountLines).where(eq(stockCountLines.countId, id));
-      } else {
-        const [created] = await tx
-          .insert(stockCounts)
-          .values({ productId, note, createdBy: user.id, appliedAt: new Date(), appliedBatch: name })
-          .returning({ id: stockCounts.id });
-        id = created.id;
-      }
-      if (typed) {
-        await tx.insert(stockCountLines).values(
-          lines.map((line) => ({
-            countId: id!,
-            variantId: line.variantId,
-            counted: line.counted,
-            systemStock: line.expected,
-          })),
-        );
-      }
-      return { name, from: batch.units, to: units };
+      await tx
+        .update(stockCounts)
+        .set({ appliedAt: count.appliedAt ?? new Date(), appliedBatch: name })
+        .where(eq(stockCounts.id, countId));
+      return { name, from: batch.units, to: units, stockWasSet };
     });
   } catch (err) {
     if (err instanceof StockError) return { error: err.message };
@@ -1752,7 +1859,9 @@ export async function fixBatchFromCount(
   });
   pagesChanged();
   return {
-    ok: `Batch "${done.name}" corrected by what the count found: ${done.from} → ${done.to} pieces. The stock was corrected with it.`,
+    ok:
+      `Batch "${done.name}" corrected by what the count found: ${done.from} → ${done.to} pieces. ` +
+      (done.stockWasSet ? "The stock stays as it was counted." : "The stock was corrected with it."),
   };
 }
 

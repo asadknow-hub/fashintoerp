@@ -81,3 +81,58 @@ export async function waitingForStock() {
   }
   return byOrder;
 }
+
+// The orders not sent out yet that hold pieces of a product, each with its
+// pieces. A fresh count is of the shelf: the pieces of an order that is
+// packed are in a parcel (in the building, not on the shelf), the others
+// are still on the shelf.
+export type OpenOrder = {
+  orderId: string;
+  number: number;
+  ref: string | null;
+  // Ticked "Packed" on the order.
+  packed: boolean;
+  // Airway bill printed, booked with a delivery company or given to a rider.
+  printed: boolean;
+  lines: { variantId: string; quantity: number }[];
+};
+
+export async function openOrders(productId: string, tx: Pick<typeof db, "select"> = db) {
+  const rows = await tx
+    .select({
+      orderId: orders.id,
+      number: orders.number,
+      ref: orders.trackingNumber,
+      packed: sql<boolean>`${orders.packedAt} is not null`,
+      printed: sql<boolean>`(${orders.status} <> 'new' or ${orders.awbExportedAt} is not null or ${orders.ownAwbAt} is not null)`,
+      variantId: orderItems.variantId,
+      quantity: sql<number>`sum(${orderItems.quantity})::int`,
+    })
+    .from(orderItems)
+    .innerJoin(orders, eq(orders.id, orderItems.orderId))
+    .innerJoin(variants, eq(variants.id, orderItems.variantId))
+    .where(
+      and(
+        eq(variants.productId, productId),
+        inArray(orders.status, ["new", "confirmed", "packed"]),
+        isNull(orders.dispatchedAt),
+        isNull(orderItems.backState),
+      ),
+    )
+    .groupBy(orders.id, orderItems.variantId)
+    .orderBy(orders.createdAt, orders.number);
+  const found = new Map<string, OpenOrder>();
+  for (const row of rows) {
+    const order = found.get(row.orderId) ?? {
+      orderId: row.orderId,
+      number: row.number,
+      ref: row.ref,
+      packed: row.packed === true,
+      printed: row.printed === true,
+      lines: [],
+    };
+    order.lines.push({ variantId: row.variantId, quantity: Number(row.quantity) });
+    found.set(row.orderId, order);
+  }
+  return [...found.values()];
+}

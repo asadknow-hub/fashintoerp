@@ -2526,6 +2526,72 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await grid.locator("[data-sold-view]").click();
     await grid.locator("[data-sold-note]").waitFor({ state: "detached" });
     check("variants: the icon again goes back to stock", (await sees()) === "6 6 7 9 28", await sees());
+
+    // The table can also show what is on the shelf: the stock free to sell,
+    // plus the pieces of orders not sent out yet.
+    await grid.locator("[data-shelf-view]").click();
+    await grid.locator("[data-shelf-note]").waitFor();
+    const asShelf = await sees();
+    const shelfSaid = await flat(grid.locator("[data-shelf-note]"));
+    check("variants: 'On the shelf' adds the pieces of orders not sent out yet to the stock", asShelf === "8 6 7 10 31" && shelfSaid.includes("3 of these pieces belong to orders not sent out yet, so 28 are free to sell"), asShelf + " | " + shelfSaid);
+    // Any number opens everything behind it: the batches, the orders sent out, the orders waiting.
+    const storyRow = async (key) => ((await pop.locator(`[data-story-row="${key}"]`).count()) ? flat(pop.locator(`[data-story-row="${key}"]`)) : "");
+    const lastNumber = (text) => (text ? Number(text.replace("−", "-").match(/[-+]?\d+$/)[0]) : 0);
+    await grid.locator('[data-story-open="All sizes and colors"]').click();
+    await pop.locator("[data-story-sum]").waitFor();
+    const whole = { in: await storyRow("in"), gone: await storyRow("gone"), lost: await storyRow("lost"), fixed: await storyRow("corrected"), shelf: await storyRow("shelf"), waiting: await storyRow("waiting"), stock: await storyRow("stock") };
+    const sentOut = await linesOf("gone");
+    const notSent = await linesOf("waiting");
+    check("variants: a stock number opens where it comes from, and the lines add up to it", (await flat(pop.locator("h2"))) === "Where this number comes from: All sizes and colors" && lastNumber(whole.in) + lastNumber(whole.gone) + lastNumber(whole.lost) + lastNumber(whole.fixed) === 31 && whole.gone === "Sold and gone (orders Dispatched or Delivered) −7" && whole.shelf === "= Should be on the shelf 31" && whole.waiting === "For orders not sent out yet −3" && whole.stock === "= Free to sell (the stock number) 28", JSON.stringify(whole));
+    check("variants: behind the number are the batches, the orders sent out and the orders waiting", (await flat(pop.locator('[data-story-moves="in"]'))).includes("Batch 03") && sentOut.includes("FO981") && sentOut.includes("FO984") && notSent.includes("FO982") && notSent.includes("FO983") && (await totalOf("gone")) === "7" && (await totalOf("waiting")) === "3", sentOut + " || " + notSent);
+    await boss.keyboard.press("Escape");
+    await pop.waitFor({ state: "detached" });
+    await grid.locator('[data-story-open="Black · S"]').click();
+    await pop.locator("[data-story-sum]").waitFor();
+    check("variants: one size and color opens its own batches and orders", (await storyRow("shelf")) === "= Should be on the shelf 8" && (await storyRow("waiting")) === "For orders not sent out yet −2" && (await storyRow("stock")) === "= Free to sell (the stock number) 6" && (await linesOf("waiting")).includes("FO983") && (await pop.locator('[data-sold-lines="gone"]').count()) === 0, await flat(pop.locator("[data-story-sum]")));
+    await pop.locator('button[aria-label="Close"]').click();
+    await pop.waitFor({ state: "detached" });
+
+    // A fresh count is of the shelf. The pieces of orders not sent out yet are on it,
+    // unless the order is said to be packed in a parcel.
+    const hintOf = (name) => flat(grid.locator(`[data-count-why="${name}"]`));
+    await grid.locator("[data-count-start]").click();
+    const ordersSaid = await flat(grid.locator("[data-count-orders]"));
+    const onShelfFirst = [await hintOf("Black S"), await hintOf("Navy M")].join(" | ");
+    await grid.locator('[data-count-order="FO983"] input').check();
+    const inParcel = await hintOf("Black S");
+    check("count: orders not sent out yet are listed; their pieces count as on the shelf until one is said to be in a parcel", ordersSaid.includes("3 pieces of this product are for 2 orders not sent out yet") && ordersSaid.includes("FO982 · 1 piece · on the shelf") && ordersSaid.includes("FO983 · 2 pieces · on the shelf") && (await flat(grid.locator('[data-count-order="FO983"]'))) === "FO983 · 2 pieces · in a parcel" && onShelfFirst === "system: 8 | system: 10" && inParcel === "system: 6", ordersSaid + " | " + onShelfFirst + " | " + inParcel);
+    await grid.locator('input[aria-label="Black S"]').fill("5");
+    await grid.locator('input[aria-label="Navy M"]').fill("10");
+    const typedHints = [await hintOf("Black S"), await hintOf("Navy M")].join(" | ");
+    await grid.locator("[data-count-save]").click();
+    await grid.locator('[role=status]:has-text("Stock set to your count: 15 on the shelf (1 fewer than the system had).")').waitFor();
+    const kept = sql(`select string_agg(l.counted || '/' || l.system_stock || '/' || l.packed, ', ' order by l.counted) from stock_count_lines l join stock_counts c on c.id = l.count_id where c.product_id = '${tee}'`);
+    check("count: saving sets the stock free to sell to the count, less the pieces of orders still on the shelf", typedHints === "system: 6 · 1 fewer | system: 10 ✓" && stock() === "Black M 6, Black S 5, Navy M 9, Navy S 7" && kept === "5/6/2, 10/10/0" && (await sees()) === "5 6 7 10 28" && (await grid.locator("[data-shelf-view]").getAttribute("aria-pressed")) === "true", typedHints + " | " + stock() + " | " + kept + " | " + (await sees()));
+    const counts = grid.locator("[data-count]");
+    await counts.first().locator("[data-count-undo]").click();
+    await boss.locator("[data-ask-yes]").click();
+    await grid.locator('[role=status]:has-text("Count undone")').waitFor();
+    check("count: undo puts the stock back", stock() === "Black M 6, Black S 6, Navy M 9, Navy S 7" && (await flat(counts.first().locator("[data-count-state]"))) === "Waiting for an Owner to set the stock", stock());
+    // A count that waits (one by Staff, say) is set by an Owner, and keeps what was sold since.
+    sell("FO985", "shipped", blackS, 1);
+    await boss.reload();
+    await counts.first().locator("[data-count-apply]").waitFor();
+    await counts.first().locator("[data-count-apply]").click();
+    const setAsked = await flat(boss.locator("[role=alertdialog] [data-ask-text]"));
+    await boss.locator("[data-ask-yes]").click();
+    await grid.locator('[role=status]:has-text("Stock set from this count.")').waitFor();
+    check("count: an Owner sets the stock from a count that waits; what was sold since stays counted", setAsked.includes("This sets the stock from this count (1 fewer than the system had)") && stock() === "Black M 6, Black S 4, Navy M 9, Navy S 7" && sql(`select count(*) from stock_counts where product_id = '${tee}' and applied_at is not null`) === "1", setAsked + " | " + stock());
+    // Staff can't set, undo or delete; a count too old is refused.
+    sql(`update stock_counts set applied_at = null, created_at = now() - interval '4 days' where product_id = '${tee}'`);
+    sql(`with m as (insert into stock_movements (variant_id, change, reason) values ('${blackS}', 1, 'adjustment')) update variants set stock = stock + 1 where id = '${blackS}'`);
+    await boss.reload();
+    await counts.first().locator("[data-count-apply]").waitFor();
+    await counts.first().locator("[data-count-apply]").click();
+    await boss.locator("[data-ask-yes]").click();
+    await grid.locator('[role=alert]:has-text("This count is more than 3 days old. Count again and use the new count.")').waitFor();
+    check("count: a count more than 3 days old can't set the stock", stock() === "Black M 6, Black S 5, Navy M 9, Navy S 7", stock());
+    sql(`delete from stock_counts where product_id = '${tee}'`);
   }
 
   /* ---------- Create AWB: our own airway bills ---------- */

@@ -269,9 +269,9 @@ export const stockPurchaseLines = pgTable(
   ],
 ).enableRLS();
 
-// A fresh count is saved as a snapshot: what was counted next to what the
-// system had at that moment. It is for reference only and never changes
-// stock by itself, so it can be edited or deleted freely.
+// A fresh count of the shelf: what was counted, next to what the system had
+// at that moment. An Owner's count sets the stock to what was counted, at
+// once; a count by Staff waits for an Owner to do that.
 export const stockCounts = pgTable(
   "stock_counts",
   {
@@ -303,8 +303,13 @@ export const stockCountLines = pgTable(
       .notNull()
       .references(() => variants.id, { onDelete: "cascade" }),
     counted: integer("counted").notNull(),
-    // What the system had for this item when it was counted.
+    // What the system had on the shelf for this item when it was counted:
+    // its stock, plus the pieces of orders not sent out yet that were still
+    // on the shelf.
     systemStock: integer("system_stock").notNull(),
+    // Pieces of it that were packed in parcels then (for orders not sent
+    // out yet): in the building, but not on the shelf and not in the count.
+    packed: integer("packed").notNull().default(0),
   },
   (t) => [uniqueIndex("stock_count_lines_unique_idx").on(t.countId, t.variantId)],
 ).enableRLS();

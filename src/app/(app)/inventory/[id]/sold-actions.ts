@@ -1,8 +1,8 @@
 "use server";
 
-import { and, eq, lt } from "drizzle-orm";
+import { and, eq, inArray, lt, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { variants } from "@/db/schema";
+import { stockMovements, users, variants } from "@/db/schema";
 import { requireUser } from "@/lib/auth";
 import { isUuid, orderName, sortSizes } from "@/lib/format";
 import { getPrefs } from "@/lib/settings";
@@ -72,6 +72,117 @@ export async function soldReport(productId: string, variantIds: string[]): Promi
   const waiting = rows.filter((row) => row.waiting).map(line);
   const pieces = (list: SoldLine[]) => list.reduce((sum, line) => sum + line.pieces, 0);
   return { gone, gonePieces: pieces(gone), waiting, waitingPieces: pieces(waiting) };
+}
+
+// "Where this number comes from": everything behind the stock of some sizes
+// and colors. What came in (each batch), the orders the pieces left on, the
+// orders not sent out yet, and what was taken off or corrected by hand.
+// They add up to the stock number:
+//
+//   came in − sold and gone − damaged or lost ± corrected = on the shelf
+//   on the shelf − for orders not sent out yet = free to sell (the stock)
+export type StoryMove = {
+  key: string;
+  day: string;
+  what: string;
+  by: string | null;
+  pieces: number;
+};
+export type StockStory = SoldReport & {
+  cameIn: StoryMove[];
+  cameInPieces: number;
+  lost: StoryMove[];
+  lostPieces: number;
+  corrected: StoryMove[];
+  correctedPieces: number;
+  stock: number;
+};
+
+export async function stockStory(productId: string, variantIds: string[]): Promise<StockStory> {
+  await requireUser();
+  const wanted = (Array.isArray(variantIds) ? variantIds : []).filter(isUuid).slice(0, 500);
+  const none: StockStory = {
+    gone: [],
+    gonePieces: 0,
+    waiting: [],
+    waitingPieces: 0,
+    cameIn: [],
+    cameInPieces: 0,
+    lost: [],
+    lostPieces: 0,
+    corrected: [],
+    correctedPieces: 0,
+    stock: 0,
+  };
+  if (!isUuid(productId) || wanted.length === 0) return none;
+  const { timezone } = await getPrefs();
+  // One line for each thing that was done: a batch that came in is one
+  // line, however many sizes it had.
+  const at = sql`date_trunc('minute', ${stockMovements.createdAt})`;
+  const [orders, moves, [held]] = await Promise.all([
+    goneOrders(productId, wanted, timezone),
+    db
+      .select({
+        reason: stockMovements.reason,
+        note: stockMovements.note,
+        day: sql<string>`to_char(${at} at time zone ${timezone}, 'Mon FMDD, YYYY')`,
+        stamp: sql<string>`${at}::text`,
+        by: users.name,
+        pieces: sql<number>`sum(${stockMovements.change})::int`,
+      })
+      .from(stockMovements)
+      .innerJoin(variants, eq(variants.id, stockMovements.variantId))
+      .leftJoin(users, eq(users.id, stockMovements.userId))
+      .where(
+        and(
+          eq(variants.productId, productId),
+          inArray(stockMovements.variantId, wanted),
+          inArray(stockMovements.reason, ["opening", "purchase", "damage", "adjustment"]),
+        ),
+      )
+      .groupBy(stockMovements.reason, stockMovements.note, at, users.name)
+      .having(sql`sum(${stockMovements.change}) <> 0`)
+      .orderBy(sql`${at} desc`, stockMovements.reason),
+    db
+      .select({ stock: sql<number>`coalesce(sum(${variants.stock}), 0)::int` })
+      .from(variants)
+      .where(and(eq(variants.productId, productId), inArray(variants.id, wanted))),
+  ]);
+  const gone = orders.filter((row) => !row.waiting).map(line);
+  const waiting = orders.filter((row) => row.waiting).map(line);
+  const names = {
+    opening: "Opening stock",
+    purchase: "Stock received",
+    damage: "Damaged / lost",
+    adjustment: "Stock corrected",
+  } as const;
+  const of = (reasons: string[]): StoryMove[] =>
+    moves
+      .filter((move) => reasons.includes(move.reason))
+      .map((move, index) => ({
+        key: `${move.reason}:${move.stamp}:${index}`,
+        day: move.day,
+        what: move.note ?? names[move.reason as keyof typeof names],
+        by: move.by,
+        pieces: Number(move.pieces),
+      }));
+  const pieces = (list: { pieces: number }[]) => list.reduce((sum, one) => sum + one.pieces, 0);
+  const cameIn = of(["opening", "purchase"]);
+  const lost = of(["damage"]);
+  const corrected = of(["adjustment"]);
+  return {
+    gone,
+    gonePieces: pieces(gone),
+    waiting,
+    waitingPieces: pieces(waiting),
+    cameIn,
+    cameInPieces: pieces(cameIn),
+    lost,
+    lostPieces: pieces(lost),
+    corrected,
+    correctedPieces: pieces(corrected),
+    stock: Number(held?.stock ?? 0),
+  };
 }
 
 // "N pieces pending allocation": which sizes and colors they are, and the

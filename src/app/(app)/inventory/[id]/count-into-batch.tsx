@@ -13,7 +13,7 @@ export type FixBatch = {
   lines: { variantId: string; quantity: number }[];
 };
 
-// What was counted of one size and color, and what the shelf should hold.
+// What was counted of one size and color, and what the system had on the shelf.
 export type CountedLine = { variantId: string; counted: number; expected: number };
 
 const signed = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : "0");
@@ -21,11 +21,13 @@ const signed = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : "0");
 // "Fix a batch": a fresh count set side by side with one purchase batch,
 // for when that batch was counted wrong on the day it came in. Pick the
 // batch; the table shows what the count found and what the batch would
-// become. Confirming corrects the batch and the stock by the same pieces.
+// become. Confirming corrects the batch by those pieces. The stock was
+// already set from the count (or, for a count that waits, moves with it).
 export function CountIntoBatch({
   batches,
   variants,
   lines,
+  stockSet,
   currency,
   busy,
   error,
@@ -36,6 +38,8 @@ export function CountIntoBatch({
   // In the order of the grid, to name each line.
   variants: { id: string; size: string | null; color: string | null }[];
   lines: CountedLine[];
+  // The stock was already set from this count: it stays as it is.
+  stockSet: boolean;
   currency: string;
   busy: boolean;
   error: string | null;
@@ -62,9 +66,9 @@ export function CountIntoBatch({
   const unitCost = batch && batch.totalCost !== null && batch.units > 0 ? batch.totalCost / batch.units : null;
   const problem =
     changed.length === 0
-      ? "This count matches the stock, so there is nothing to correct in a batch."
+      ? "This count found what the system had, so there is nothing to correct in a batch."
       : short.length > 0
-        ? `This batch only had ${short[0].had} of ${short[0].label}, and the count found ${-short[0].change} fewer. Pick another batch, or use the count as stock.`
+        ? `This batch only had ${short[0].had} of ${short[0].label}, and the count found ${-short[0].change} fewer. Pick another batch.`
         : batch && units <= 0
           ? "That would leave the batch with no pieces at all. Delete the batch instead."
           : null;
@@ -72,7 +76,7 @@ export function CountIntoBatch({
   return (
     <Modal
       title="Fix a batch with this count"
-      subtitle="For a batch that was counted wrong when it came in. The batch and the stock are corrected by what the count found."
+      subtitle="For a batch that was counted wrong when it came in: what the count found goes into that batch, as pieces bought."
       onClose={onClose}
       wide
     >
@@ -110,7 +114,7 @@ export function CountIntoBatch({
                 </th>
               </tr>
               <tr className="bg-brand-50 text-stone-600">
-                <th className="border-l border-stone-200 px-2.5 py-1 text-center font-semibold">Should be</th>
+                <th className="border-l border-stone-200 px-2.5 py-1 text-center font-semibold">System had</th>
                 <th className="px-2.5 py-1 text-center font-semibold">Counted</th>
                 <th className="px-2.5 py-1 text-center font-semibold">Difference</th>
                 <th className="border-l border-stone-200 px-2.5 py-1 text-center font-semibold">Says now</th>
@@ -135,7 +139,7 @@ export function CountIntoBatch({
                       (row.change < 0 ? "text-rose-700" : row.change > 0 ? "text-emerald-700" : "")
                     }
                   >
-                    {row.change === 0 ? "matches" : signed(row.change)}
+                    {row.change === 0 ? "same" : signed(row.change)}
                   </td>
                   <td className="border-l border-stone-100 px-2.5 py-1.5 text-center">{batch ? row.had : "—"}</td>
                   <td
@@ -153,7 +157,7 @@ export function CountIntoBatch({
                 <th className="px-2.5 py-1.5 text-left">Total</th>
                 <td className="border-l border-stone-200 px-2.5 py-1.5 text-center">{total((row) => row.expected)}</td>
                 <td className="px-2.5 py-1.5 text-center">{total((row) => row.counted)}</td>
-                <td className="px-2.5 py-1.5 text-center">{net === 0 && changed.length === 0 ? "matches" : signed(net)}</td>
+                <td className="px-2.5 py-1.5 text-center">{net === 0 && changed.length === 0 ? "same" : signed(net)}</td>
                 <td className="border-l border-stone-200 px-2.5 py-1.5 text-center">{batch ? batch.units : "—"}</td>
                 <td className="px-2.5 py-1.5 text-center">{batch ? units : "—"}</td>
               </tr>
@@ -163,14 +167,20 @@ export function CountIntoBatch({
 
         {rows.some((row) => row.expected < 0) && (
           <p className="text-xs text-stone-600" data-below-zero-note>
-            A minus under “Should be” means more of that size were sent out than the system had. Those
+            A minus under “System had” means more of that size were sent out than the system had. Those
             pieces came in with a batch too, so they are added.
           </p>
         )}
         {batch && !problem && (
           <p className="rounded-lg bg-stone-100 px-3 py-2 text-xs text-stone-700" data-batch-after>
-            The batch goes from <b>{batch.units}</b> to <b>{units}</b> pieces, and the stock moves by the same{" "}
-            <b>{signed(net)}</b>.
+            The batch goes from <b>{batch.units}</b> to <b>{units}</b> pieces.{" "}
+            {stockSet ? (
+              "The stock stays as you counted it."
+            ) : (
+              <>
+                The stock moves by the same <b>{signed(net)}</b>.
+              </>
+            )}
             {unitCost !== null && batch.totalCost !== null && (
               <>
                 {" "}

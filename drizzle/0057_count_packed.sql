@@ -1,0 +1,1 @@
+ALTER TABLE "stock_count_lines" ADD COLUMN "packed" integer DEFAULT 0 NOT NULL;

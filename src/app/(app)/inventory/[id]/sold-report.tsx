@@ -13,7 +13,7 @@ import { type PendingReport, pendingReport, type SoldLine, type SoldReport, sold
 type Piece = { id: string; size: string | null; color: string | null };
 
 // A list of orders with the pieces each one has, and their total.
-function OrderLines({
+export function OrderLines({
   lines,
   total,
   kind,
