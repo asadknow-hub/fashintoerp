@@ -1,7 +1,7 @@
 "use client";
 
 import { askText, confirmBox } from "@/components/ask";
-import { Pencil, Shirt, Truck, Warehouse } from "lucide-react";
+import { Ban, Pencil, Shirt, Truck, Warehouse } from "lucide-react";
 import {
   startTransition,
   useActionState,
@@ -19,6 +19,7 @@ import {
   fixBatchFromCount,
   renameOption,
   saveCount,
+  setStopAtZero,
   undoCount,
 } from "../actions";
 import { type CountedLine, CountIntoBatch, type FixBatch } from "./count-into-batch";
@@ -118,6 +119,7 @@ const gap = (more: number, fewer: number) =>
 // cells, and every number opens the batches and orders behind it.
 export function StockGrid({
   productId,
+  stopAtZero,
   variants,
   sizes,
   colors,
@@ -131,6 +133,9 @@ export function StockGrid({
   // Taking stock off is for Owners and the System Admin.
   canEdit: boolean;
   productId: string;
+  // "Stop orders at zero" is on for this product: Staff can't take orders
+  // for a size or color that is out of stock.
+  stopAtZero: boolean;
   variants: GridVariant[];
   sizes: (string | null)[];
   colors: (string | null)[];
@@ -161,6 +166,8 @@ export function StockGrid({
   // While counting: the orders not sent out yet that are packed in parcels
   // (their pieces are not on the shelf, so not in the count).
   const [parcels, setParcels] = useState<string[]>([]);
+  // The tick on a count: from it on, orders stop when a size is out of stock.
+  const [stopTick, setStopTick] = useState(stopAtZero);
   // What was said of them at the last count saved here: the shelf is shown
   // by that, rather than by each order's Packed tick.
   const [said, setSaid] = useState<string[] | null>(null);
@@ -202,6 +209,7 @@ export function StockGrid({
     setNote(snapshot?.note ?? "");
     setEditing(snapshot);
     setParcels(orders.filter((order) => order.packed).map((order) => order.id));
+    setStopTick(stopAtZero);
     setError(null);
     setNotice(null);
     setMode(next);
@@ -311,6 +319,7 @@ export function StockGrid({
     data.set("kind", mode);
     data.set("note", note);
     if (editing) data.set("countId", editing.id);
+    if (mode === "count" && canEdit) data.set("stopAtZero", stopTick ? "1" : "0");
     if (mode === "count" && !editing) {
       data.set("parcelsSaid", "1");
       data.set("parcels", parcels.join(","));
@@ -409,6 +418,39 @@ export function StockGrid({
                 <Truck className="size-4" />
                 {view === "gone" && "Sold & gone"}
               </button>
+              {canEdit ? (
+                <button
+                  type="button"
+                  data-stop-zero
+                  aria-pressed={stopAtZero}
+                  disabled={working}
+                  title={
+                    stopAtZero
+                      ? "On: Staff can't take orders for a size or color that is out of stock. Click to switch off."
+                      : "Stop orders when out of stock: Staff then can't take or change orders for a size or color that is at zero"
+                  }
+                  onClick={() => act(() => setStopAtZero(productId, !stopAtZero))}
+                  className={
+                    viewButton +
+                    (stopAtZero
+                      ? "bg-rose-600 text-white hover:bg-rose-700"
+                      : "text-stone-600 hover:bg-stone-100 hover:text-brand")
+                  }
+                >
+                  <Ban className="size-4" />
+                  {stopAtZero ? "Orders stop at zero: ON" : "Stop orders at zero"}
+                </button>
+              ) : (
+                stopAtZero && (
+                  <span
+                    data-stop-zero-on
+                    className="flex items-center gap-1 rounded-md bg-rose-50 px-2 py-1 text-xs font-semibold text-rose-700"
+                  >
+                    <Ban className="size-4" />
+                    Orders stop at zero
+                  </span>
+                )
+              )}
               <button
                 type="button"
                 data-count-start
@@ -723,6 +765,23 @@ export function StockGrid({
               ))}
             </div>
           </div>
+        )}
+        {mode === "count" && canEdit && (
+          <label
+            data-count-stop
+            className="flex cursor-pointer items-start gap-2 border-t border-stone-200 px-4 py-2.5 text-xs text-stone-700"
+          >
+            <input
+              type="checkbox"
+              checked={stopTick}
+              onChange={(event) => setStopTick(event.target.checked)}
+              className="mt-0.5"
+            />
+            <span>
+              <b>Take orders on this count only.</b> Staff can&apos;t take or change an order for a size or
+              color of this product once it is out of stock.
+            </span>
+          </label>
         )}
         {mode && (
           <div className="flex flex-wrap items-center gap-2 border-t border-stone-200 px-4 py-3">

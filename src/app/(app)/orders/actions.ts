@@ -21,6 +21,7 @@ import {
 import { audit, orderSubject } from "@/lib/audit";
 import { riderColours, ridersToChoose } from "@/lib/riders";
 import { requireDesk, requireUser } from "@/lib/auth";
+import { manages } from "@/lib/roles";
 import {
   amount,
   cleanPhone,
@@ -67,6 +68,12 @@ import { changeStock, piecesShort, StockError } from "@/lib/stock";
 import type { Tx } from "@/db";
 
 // A pop-up was saved after someone else had changed the order under it.
+// "Stop orders at zero" is on for the product: what Staff are told when an
+// order asks for more of a size and color than there is.
+const outOfStock = (item: { name: string; size: string | null; color: string | null }, left: number) =>
+  `Out of stock: ${item.name} · ${variantLabel(item)} has ${left > 0 ? `only ${left}` : "none"} left. ` +
+  "Orders for this product stop at zero: lower the quantity, pick another size or color, or ask an Owner.";
+
 class StaleError extends StockError {
   constructor(message?: string) {
     super(
@@ -420,6 +427,7 @@ export async function createOrder(
           price4: products.price4,
           name: products.name,
           archived: products.archived,
+          stopAtZero: products.stopAtZero,
         })
         .from(variants)
         .innerJoin(products, eq(products.id, variants.productId))
@@ -518,6 +526,7 @@ export async function createOrder(
         const missing = piecesShort(line.quantity, after);
         if (missing > 0) {
           const item = found.find((one) => one.id === line.variantId)!;
+          if (item.stopAtZero && !manages(user.role)) throw new StockError(outOfStock(item, line.quantity - missing));
           notInStock.push(`${missing} × ${item.name} · ${variantLabel(item)}`);
         }
       }
@@ -2584,6 +2593,7 @@ export async function editOrderItems(
           price3: products.price3,
           price4: products.price4,
           name: products.name,
+          stopAtZero: products.stopAtZero,
         })
         .from(variants)
         .innerJoin(products, eq(products.id, variants.productId))
@@ -2610,6 +2620,9 @@ export async function editOrderItems(
           short: true,
         });
         const lacking = more > 0 ? piecesShort(more, after) : 0;
+        if (lacking > 0 && item.stopAtZero && !manages(user.role)) {
+          throw new StockError(outOfStock(item, more - lacking));
+        }
         if (lacking > 0) notThere.push(`${lacking} × ${item.name} · ${variantLabel(item)}`);
       }
 

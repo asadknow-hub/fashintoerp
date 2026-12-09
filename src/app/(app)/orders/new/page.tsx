@@ -12,6 +12,7 @@ import {
   variants,
 } from "@/db/schema";
 import { requireUser } from "@/lib/auth";
+import { manages } from "@/lib/roles";
 import { isUuid, orderName, sortSizes } from "@/lib/format";
 import { heldPieces } from "@/lib/held-pieces";
 import { nextRefNumber } from "@/lib/order-ref";
@@ -43,6 +44,7 @@ export default async function NewOrderPage({
         color: variants.color,
         price: variants.price,
         stock: variants.stock,
+        stopAtZero: products.stopAtZero,
         photo: sql<string | null>`(
           select coalesce(${productMedia.thumbUrl}, ${productMedia.url}) from ${productMedia}
           where ${productMedia.productId} = ${products.id}
@@ -94,6 +96,8 @@ export default async function NewOrderPage({
       price2: row.price2 === null ? null : Number(row.price2),
       price3: row.price3 === null ? null : Number(row.price3),
       price4: row.price4 === null ? null : Number(row.price4),
+      // Orders for it stop at zero, for the one looking (not for Owners).
+      stop: row.stopAtZero && !manages(user.role),
       colors: [],
       sizes: [],
       variants: [],

@@ -440,6 +440,7 @@ export default async function ProductPage({
           <StockGrid
             canEdit={canEdit}
             productId={product.id}
+            stopAtZero={product.stopAtZero}
             variants={items.map((v) => ({
               id: v.id,
               size: v.size,

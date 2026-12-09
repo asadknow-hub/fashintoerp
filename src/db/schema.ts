@@ -151,6 +151,10 @@ export const products = pgTable("products", {
   price3: money("price_3"),
   price4: money("price_4"),
   archived: boolean("archived").notNull().default(false),
+  // "Stop orders at zero": Staff can't take an order (or add pieces to one)
+  // for a size and color of this product that is not in stock. Switched on
+  // by an Owner, usually with a fresh count, when the stock can be trusted.
+  stopAtZero: boolean("stop_at_zero").notNull().default(false),
   createdAt: createdAt(),
 }).enableRLS();
 

@@ -1,0 +1,1 @@
+ALTER TABLE "products" ADD COLUMN "stop_at_zero" boolean DEFAULT false NOT NULL;

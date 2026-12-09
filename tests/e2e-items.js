@@ -3415,6 +3415,91 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     check("journey: when the exchange was itself returned, the first order is corrected through that order, as before", refused.includes("was returned. Correct that order first.") && order(r, "status") === "delivered" && order(t, "(exchange_of_id is not null)::text") === "true", refused);
   }
 
+  /* ---------- Stop orders at zero ---------- */
+  {
+    const linen = sql("select product_id from variants where sku = 'LS-BLA-S'");
+    const stockWas = stock("LS-BLA-S");
+    const flag = () => sql(`select stop_at_zero from products where id = '${linen}'`);
+    const ordersNow = () => sql("select count(*) from orders");
+    sql("update variants set stock = 1 where sku = 'LS-BLA-S'");
+    const fill = async (page, who, phone, lines) => {
+      await page.goto(BASE + "/orders/new");
+      await page.locator('input[aria-label="Product"]:visible').first().waitFor();
+      await page.locator("[name=name]:visible").fill(who);
+      await page.locator("[name=phone]:visible").fill(phone);
+      await page.locator('select[aria-label="City"]:visible').selectOption("Dubai");
+      await page.locator('button[aria-label="Area"]:visible').click();
+      await page.locator('input[aria-label="Search area"]').fill("business");
+      await page.keyboard.press("Enter");
+      await addLines(page, lines);
+    };
+    // Off, as it always was: Staff can take an order for more than there is.
+    await fill(staff, "Zero Stop Customer", "+971501110071", [["Black", "S", 2]]);
+    const offNote = (await staff.locator("[data-no-stock]:visible").count()) === 1 && (await staff.locator("[data-stock-stop]:visible").count()) === 0;
+    // An Owner switches it on, on the product's page.
+    await boss.goto(BASE + "/inventory/" + linen);
+    const grid = boss.locator("main:visible #variants");
+    const offFirst = (await grid.locator("[data-stop-zero]").getAttribute("aria-pressed")) === "false" && flag() === "f";
+    await grid.locator("[data-stop-zero]").click();
+    await grid.locator('[role=status]:has-text("On: Staff can\'t take orders for a size or color of this product that is out of stock.")').waitFor();
+    check("stop at zero: an Owner switches it on for a product, with one button", offNote && offFirst && flag() === "t" && (await grid.locator("[data-stop-zero]").getAttribute("aria-pressed")) === "true" && (await flat(grid.locator("[data-stop-zero]"))) === "Orders stop at zero: ON", flag());
+    // Staff: the order form says it (the order being typed is still there), and the order is refused.
+    await staff.reload();
+    await staff.locator("[data-stock-stop]:visible").waitFor();
+    const said = await flat(staff.locator("[data-stock-stop]:visible"));
+    const had = ordersNow();
+    await staff.locator('button:has-text("Create order"):visible').click();
+    await staff.locator('main:visible [role=alert]:has-text("has only 1 left")').waitFor();
+    const refusal = await flat(staff.locator('main:visible [role=alert]:has-text("has only 1 left")'));
+    check("stop at zero: Staff can't take an order for more than is in stock", said.includes("Orders for it stop at zero, so this order can't be created") && (await staff.locator("[data-no-stock]:visible").count()) === 0 && refusal.startsWith("Out of stock: ") && refusal.includes("S / Black has only 1 left. Orders for this product stop at zero") && ordersNow() === had && stock("LS-BLA-S") === 1, said + " | " + refusal);
+    // What is in stock can still be ordered, down to zero.
+    await staff.locator("[data-line]:visible").first().locator('input[aria-label="Quantity"]').fill("1");
+    await staff.locator("[data-line]:visible").first().locator('input[aria-label="Quantity"]').blur();
+    await staff.locator("[data-stock-stop]:visible").waitFor({ state: "detached" });
+    const one = await create(staff);
+    check("stop at zero: what is in stock can still be ordered", stock("LS-BLA-S") === 0 && lines(one) === "LS-BLA-S:1:waiting:0.00", lines(one));
+    // Nor can Staff add pieces that are not there to an order.
+    await main(staff).locator('[data-order-items] button:has-text("Edit items")').click();
+    const editor = staff.locator("[data-items-editor]:visible");
+    await editor.waitFor();
+    await editor.locator("[data-edit-line]").first().locator('input[aria-label="Quantity"]').fill("2");
+    await editor.locator('button:has-text("Save items")').click();
+    await editor.locator('[role=alert]:has-text("has none left")').waitFor();
+    check("stop at zero: Staff can't add pieces that are not in stock to an order", stock("LS-BLA-S") === 0 && lines(one) === "LS-BLA-S:1:waiting:0.00" && (await flat(editor.locator('[role=alert]:has-text("has none left")'))).includes("Orders for this product stop at zero"), lines(one));
+    // An Owner still can.
+    const owners = await newOrder(boss, "Zero Stop Owner", "+971501110072", [["Black", "S", 1]], null);
+    check("stop at zero: an Owner can still take the order", stock("LS-BLA-S") === -1 && lines(owners) === "LS-BLA-S:1:waiting:0.00", String(stock("LS-BLA-S")));
+    // The tick on a fresh count says the same: off with one count, on with the next.
+    await boss.goto(BASE + "/inventory/" + linen);
+    await grid.locator("[data-count-start]").click();
+    const tickedFirst = await grid.locator("[data-count-stop] input").isChecked();
+    await grid.locator("[data-count-stop] input").uncheck();
+    await grid.locator('input[aria-label="Black S"]').fill("3");
+    await grid.locator("[data-count-save]").click();
+    await grid.locator('[role=status]:has-text("Stock set to your count")').waitFor();
+    const offByCount = flag() + "|" + (await flat(grid.locator("[role=status]")));
+    await grid.locator("[data-count-start]").click();
+    const untickedNow = !(await grid.locator("[data-count-stop] input").isChecked());
+    await grid.locator("[data-count-stop] input").check();
+    await grid.locator('input[aria-label="Black S"]').fill("3");
+    await grid.locator("[data-count-save]").click();
+    await grid.locator('[role=status]:has-text("Orders for this product now stop when a size is out of stock.")').waitFor();
+    check("stop at zero: the tick on a fresh count switches it on (or off) with the count", tickedFirst && offByCount.startsWith("f|") && !offByCount.includes("now stop") && untickedNow && flag() === "t" && (await grid.locator("[data-stop-zero]").getAttribute("aria-pressed")) === "true", offByCount);
+    // Staff see that it is on, and can't switch it.
+    await staff.goto(BASE + "/inventory/" + linen);
+    await staff.locator("main:visible #variants [data-stop-zero-on]").waitFor();
+    await staff.locator("main:visible #variants [data-count-start]").click();
+    check("stop at zero: Staff see it is on, with no switch and no tick of their own", (await staff.locator("main:visible #variants [data-stop-zero]").count()) === 0 && (await staff.locator("main:visible #variants [data-count-stop]").count()) === 0);
+    await staff.locator('main:visible #variants button:has-text("Cancel")').click();
+    // Back as it was.
+    await grid.locator("[data-stop-zero]").click();
+    await grid.locator('[role=status]:has-text("Off: orders can be taken for this product even when it is out of stock.")').waitFor();
+    sql(`delete from stock_counts where product_id = '${linen}'`);
+    sql(`delete from orders where id in ('${one}', '${owners}')`);
+    sql(`update variants set stock = ${stockWas} where sku = 'LS-BLA-S'`);
+    check("stop at zero: switched off again, orders are taken as before", flag() === "f");
+  }
+
   check("no problems recorded on the server", sql("select count(*) from error_log where at > now() - interval '10 minutes'") === "0", sql("select message from error_log order by at desc limit 1"));
   check("no browser errors", errors.length === 0, errors.slice(0, 4).join(" | "));
   await browser.close();

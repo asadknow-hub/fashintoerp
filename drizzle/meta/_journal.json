@@ -407,6 +407,13 @@
       "when": 1796814205557,
       "tag": "0057_count_packed",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1796819679490,
+      "tag": "0058_stop_at_zero",
+      "breakpoints": true
     }
   ]
 }

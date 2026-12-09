@@ -82,6 +82,8 @@ export type OrderProduct = {
   price2: number | null;
   price3: number | null;
   price4: number | null;
+  // Orders for it stop at zero: no order for pieces that are not in stock.
+  stop: boolean;
   colors: (string | null)[];
   sizes: (string | null)[];
   variants: OrderVariant[];
@@ -1167,6 +1169,9 @@ function Editor({
   const ready = lines.filter((line) => line.variant && !line.problem);
   // Pieces on this order that are not in stock.
   const lacking = ready.reduce((sum, line) => sum + line.lack, 0);
+  // Some of them are of a product whose orders stop at zero: the order
+  // can't be taken as it is.
+  const stopped = ready.filter((line) => line.lack > 0 && line.product?.stop);
 
   // What is in the order, written out: "Linen Shirt - 1 XL Black, 2 M White".
   // Products in the order they were added; the same piece on two lines is
@@ -2385,7 +2390,21 @@ function Editor({
               {state.error}
             </p>
           )}
-          {lacking > 0 && (
+          {stopped.length > 0 && (
+            <p
+              data-stock-stop
+              role="alert"
+              className="mt-2 flex max-w-64 items-start gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-800"
+            >
+              <TriangleAlert className="mt-px size-3.5 shrink-0" />
+              <span>
+                Out of stock: {[...new Set(stopped.map((line) => line.product!.name))].join(", ")}. Orders
+                for {stopped.length === 1 ? "it" : "these"} stop at zero, so this order can&apos;t be
+                created. Lower the quantity or pick another size or color.
+              </span>
+            </p>
+          )}
+          {lacking > 0 && stopped.length === 0 && (
             <p
               data-no-stock
               className="mt-2 flex max-w-64 items-start gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-900"

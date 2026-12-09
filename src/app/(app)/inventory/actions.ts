@@ -417,6 +417,30 @@ export async function setArchived(productId: string, archived: boolean): Promise
   return { ok: archived ? "Archived" : "Restored" };
 }
 
+// "Stop orders at zero" for a product: Staff can then only take orders for
+// pieces that are in stock.
+export async function setStopAtZero(productId: string, on: boolean): Promise<ActionState> {
+  const user = await requireUser();
+  if (user.role === "staff") return NOT_FOR_STAFF;
+  if (!isUuid(String(productId)) || typeof on !== "boolean") return { error: "Product not found." };
+  await db.update(products).set({ stopAtZero: on }).where(eq(products.id, productId));
+  await audit(user, {
+    area: "products",
+    action: on ? "product.stop_at_zero_on" : "product.stop_at_zero_off",
+    subject: await productSubject(productId),
+    summary: on
+      ? "Switched on: orders stop when a size is out of stock"
+      : "Switched off: orders stop when a size is out of stock",
+    productId,
+  });
+  pagesChanged();
+  return {
+    ok: on
+      ? "On: Staff can't take orders for a size or color of this product that is out of stock."
+      : "Off: orders can be taken for this product even when it is out of stock.",
+  };
+}
+
 // Adds sizes and/or colors. A new size is added for every existing color,
 // a new color for every existing size, and both together add just that one.
 export async function addVariants(
@@ -1404,6 +1428,10 @@ export async function saveCount(
   if (!isUuid(productId) || (countId && !isUuid(countId))) {
     return { error: "Product not found." };
   }
+  // The tick on the count: from this count on, orders are taken only for
+  // what is in stock ("1"), or as before ("0"). Only an Owner's count says it.
+  const stopSaid = sets ? form.get("stopAtZero") : null;
+  const stopAtZero = stopSaid === "1" ? true : stopSaid === "0" ? false : null;
   const parcelsSaid = form.get("parcelsSaid") === "1";
   const parcels = new Set(text(form, "parcels").split(",").filter(isUuid));
 
@@ -1505,6 +1533,9 @@ export async function saveCount(
           user.id,
         );
         await tx.update(stockCounts).set({ appliedAt: new Date() }).where(eq(stockCounts.id, id));
+        if (stopAtZero !== null) {
+          await tx.update(products).set({ stopAtZero }).where(eq(products.id, productId));
+        }
       }
       return { lines, changed };
     });
@@ -1526,12 +1557,14 @@ export async function saveCount(
     productId,
   });
   pagesChanged();
+  const stopNote =
+    stopAtZero === true ? " Orders for this product now stop when a size is out of stock." : "";
   return {
     ok: !sets
       ? `Count saved: ${summary}. The stock changes when an Owner sets it from this count.`
-      : result.changed === 0
-        ? `Your count is what the system had: ${summary}. Nothing needed changing.`
-        : `Stock set to your count: ${summary}.`,
+      : (result.changed === 0
+          ? `Your count is what the system had: ${summary}. Nothing needed changing.`
+          : `Stock set to your count: ${summary}.`) + stopNote,
   };
 }
 
