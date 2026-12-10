@@ -55,6 +55,7 @@ import { ItemCount } from "./item-count";
 import { ProductFilter } from "./product-filter";
 import { CompareSnapshot } from "./compare-snapshot";
 import { CreateAwb } from "./create-awb";
+import { ScanPack } from "./scan-pack";
 import { AwbWaiting, ExportAwb } from "./export-awb";
 import { CustomPeriod } from "./order-period";
 import { OrderSearch } from "./order-search";
@@ -855,6 +856,7 @@ export default async function OrdersPage({
             <CompareSnapshot />
             <ExportAwb waiting={awbWaiting} />
             <CreateAwb />
+            <ScanPack />
           </div>
           <div className="flex shrink-0 gap-2 max-md:flex-col md:order-2">
             <BoardFilter

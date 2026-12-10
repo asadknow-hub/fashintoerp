@@ -1,15 +1,16 @@
 import "server-only";
 import { and, asc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { customers, orderItems, orders } from "@/db/schema";
+import { customers, orderItems, orders, products, variants } from "@/db/schema";
 import { itemsInside } from "@/lib/awb";
-import { formatDateTime, formatMoney, orderName, ownAwbNumber } from "@/lib/format";
+import { formatDateTime, formatMoney, orderName, ownAwbNumber, variantLabel } from "@/lib/format";
+import { giftWords } from "@/lib/gift";
 import { getSettings } from "@/lib/settings";
 
 // "Create AWB" on the Order Board: our own airway bills, for the parcels
 // our own riders deliver. One is a label for the parcel, printed two to an
-// A4 sheet (one stays on the parcel, one is signed and comes back), laid
-// out like the delivery company's.
+// A4 sheet (one stays on the parcel, one is signed and comes back), each on
+// its own half of the sheet, so the sheet folded in two shows one label.
 //
 // The number on it is made from the order's own number, so an order has
 // one airway bill number for good and it never has to be stored.
@@ -101,8 +102,13 @@ export type OwnAwbLabel = {
   customer: string;
   mobile: string;
   area: string;
+  city: string;
   address: string;
   items: string;
+  // What is inside, piece by piece ("2 × Linen Shirt · S / Black"), and the
+  // gift that goes with it, when there is one.
+  lines: string[];
+  gift: string | null;
   instruction: string;
   day: string;
   service: string;
@@ -121,7 +127,7 @@ export async function ownAwbLabels(orderIds: string[], timezone: string): Promis
   if (ids.length === 0) return [];
   // Today's date where the business is: "2026-12-05".
   const day = new Intl.DateTimeFormat("en-CA", { timeZone: timezone }).format(new Date());
-  const [found, counts] = await Promise.all([
+  const [found, pieceRows, counts] = await Promise.all([
     db
       .select({
         id: orders.id,
@@ -137,6 +143,8 @@ export async function ownAwbLabels(orderIds: string[], timezone: string): Promis
         shippingAddress: orders.shippingAddress,
         phone2: orders.phone2,
         instruction: orders.instruction,
+        giftNote: orders.giftNote,
+        giftSize: orders.giftSize,
         riderId: orders.riderId,
         riderName: orders.riderName,
         customer: customers.name,
@@ -146,6 +154,19 @@ export async function ownAwbLabels(orderIds: string[], timezone: string): Promis
       .innerJoin(customers, eq(customers.id, orders.customerId))
       .where(and(inArray(orders.id, ids), sql`${orders.status} <> 'cancelled'`)),
     db
+      .select({
+        orderId: orderItems.orderId,
+        quantity: orderItems.quantity,
+        product: products.name,
+        size: variants.size,
+        color: variants.color,
+      })
+      .from(orderItems)
+      .innerJoin(variants, eq(variants.id, orderItems.variantId))
+      .innerJoin(products, eq(products.id, variants.productId))
+      .where(inArray(orderItems.orderId, ids))
+      .orderBy(asc(products.name), asc(variants.createdAt)),
+    db
       .select({ orderId: orderItems.orderId, pieces: sql<number>`coalesce(sum(${orderItems.quantity}), 0)::int` })
       .from(orderItems)
       .where(inArray(orderItems.orderId, ids))
@@ -153,6 +174,16 @@ export async function ownAwbLabels(orderIds: string[], timezone: string): Promis
   ]);
   const inside = await itemsInside(db, ids);
   const pieces = new Map(counts.map((row) => [row.orderId, row.pieces]));
+  // The same piece on two lines of an order is written once.
+  const linesOf = (id: string) => {
+    const said = new Map<string, number>();
+    for (const row of pieceRows) {
+      if (row.orderId !== id) continue;
+      const what = `${row.product} · ${variantLabel(row)}`;
+      said.set(what, (said.get(what) ?? 0) + row.quantity);
+    }
+    return [...said].map(([what, quantity]) => `${quantity} × ${what}`);
+  };
   const byId = new Map(found.map((order) => [order.id, order]));
   return ids.flatMap((id) => {
     const order = byId.get(id);
@@ -167,11 +198,14 @@ export async function ownAwbLabels(orderIds: string[], timezone: string): Promis
         customer: order.customer,
         mobile: [order.phone, order.phone2].filter(Boolean).join(", "),
         area: order.area?.trim() ?? "",
+        city: order.city?.trim() ?? "",
         // The street first; the one-line address when there is no street.
         address: order.street?.trim()
           ? [order.street.trim(), order.area?.trim(), order.city?.trim(), order.country?.trim()].filter(Boolean).join(", ")
           : (order.shippingAddress?.trim() ?? ""),
         items: inside.get(id) ?? "",
+        lines: linesOf(id),
+        gift: order.giftNote ? giftWords(order.giftNote, order.giftSize) : null,
         instruction: order.instruction?.trim() ?? "",
         day,
         service: order.exchangeOfId ? "Exchange Delivery" : "Home Delivery",

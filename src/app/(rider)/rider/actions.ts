@@ -7,9 +7,10 @@ import { orders, riderHandovers, users } from "@/db/schema";
 import { audit } from "@/lib/audit";
 import { requireRider } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
-import { formatMoney, isUuid, orderName, plainNumber } from "@/lib/format";
+import { formatMoney, isUuid, orderName, orderOfOwnAwb, plainNumber } from "@/lib/format";
 import { cents, endTrip, goingCommission, riderCash } from "@/lib/riders";
 import { roleLabel } from "@/lib/roles";
+import type { Scanned } from "@/lib/scan";
 import { realDay } from "@/lib/salary";
 import { getPrefs } from "@/lib/settings";
 
@@ -419,4 +420,34 @@ export async function riderSorts(orderIds: string[]): Promise<ActionState> {
     where o.id = placed.id and o.rider_id = ${rider.id}`);
   pagesChanged();
   return null;
+}
+
+// "Scan": the rider points the phone at the barcode of a parcel's airway
+// bill. A parcel of theirs that is waiting is picked up by it; one they
+// already have is shown to them; anyone else's parcel is refused.
+export async function riderScan(codeTyped: string): Promise<Scanned> {
+  const rider = await requireRider();
+  const typed = String(codeTyped ?? "").trim().slice(0, 40);
+  if (!typed) return { error: "Nothing was scanned." };
+  const number = orderOfOwnAwb(typed);
+  const found = await db
+    .select({ id: orders.id, number: orders.number, ref: orders.trackingNumber, status: orders.status })
+    .from(orders)
+    .where(
+      and(
+        eq(orders.riderId, rider.id),
+        number !== null && number <= 2_000_000_000
+          ? eq(orders.number, number)
+          : sql`lower(btrim(${orders.trackingNumber})) = ${typed.toLowerCase()}`,
+      ),
+    )
+    .limit(2);
+  if (found.length !== 1) return { error: "This parcel is not on your list." };
+  const order = found[0];
+  const name = orderName(order.ref, order.number);
+  if (order.status === "shipped") return { note: `${name} is already picked up.`, name, id: order.id };
+  if (order.status === "delivered") return { note: `${name} is already delivered.`, name, id: order.id };
+  const result = await riderPickedUp(order.id);
+  if (result?.error) return { error: `${name}: ${result.error}`, name, id: order.id };
+  return { ok: `${name} is picked up.`, name, id: order.id };
 }

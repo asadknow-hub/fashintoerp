@@ -27,6 +27,21 @@ const SYMBOLS = `
   .trim()
   .split(/\s+/);
 const STOP = "1100011101011";
+
+// The same table as widths, for reading a barcode back: each symbol's three
+// bars and three gaps in turn (they add up to eleven modules), and the stop
+// sign's seven (thirteen modules), its value 106.
+const widthsOf = (modules: string) => {
+  const widths: number[] = [];
+  for (let at = 0; at < modules.length; ) {
+    let run = 1;
+    while (modules[at + run] === modules[at]) run++;
+    widths.push(run);
+    at += run;
+  }
+  return widths;
+};
+export const CODE128_WIDTHS: number[][] = [...SYMBOLS.map(widthsOf), widthsOf(STOP)];
 const START_B = 104;
 const START_C = 105;
 const TO_B = 100;

@@ -2714,10 +2714,26 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     const other = await flat(sheet(y).locator("[data-awb-copy]").first());
     const today = sql("select to_char(now() at time zone (select timezone from settings), 'YYYY-MM-DD')");
     const cod = Number(order(x, "cod_amount")).toFixed(2);
-    const wanted = [`${business.toUpperCase()} LOGISTICS`, `${awb(x)} ${ref(x)}`, `Shipper Ref: ${ref(x)}`, `COD: ${cod}`, `Shipper: ${business}`, "Tel: 04 123 4567", "Address: Warehouse 4, Ajman, United Arab Emirates", "Receiver: Awb Rider Customer", `Mobile: ${sql(`select c.phone from customers c join orders o on o.customer_id = c.id where o.id = '${x}'`)}, 0507654321`, "Area: Business Bay", "Address: Flat 7, Palm Tower, Business Bay, Dubai", " - 1 M White", "Instructions: Call before coming", `Ship Date: ${today}`, "Service: Home Delivery", "Rider: Bilal Rider", "Payment: Cash on Delivery", "Number of Pcs: 1", "Received By: Name: Date:", "Receiver Name: Date:"];
-    const missing = wanted.filter((part) => !one.includes(part));
-    check("create awb: a label says the shipper, the receiver, what is inside, the instructions, the cash to take and the rider", missing.length === 0 && (await tab.locator("[data-awb-sheet]").count()) === 2 && (await flat(tab.locator("[data-awb-count]"))) === "2 airway bills", missing.join(" / ") + " || " + one);
-    check("create awb: each sheet has the label twice, the same; an order with no rider leaves the rider empty", one === two && (await sheet(x).locator("[data-awb-copy]").count()) === 2 && other.includes("Rider: Payment: Cash on Delivery") && other.includes("Number of Pcs: 2") && other.includes(`${awb(y)} ${ref(y)}`), other);
+    const wanted = [`${business.toUpperCase()} LOGISTICS`, `${awb(x)} ${ref(x)} COD: ${cod}`, "Awb Rider Customer", `Mobile: ${sql(`select c.phone from customers c join orders o on o.customer_id = c.id where o.id = '${x}'`)}, 0507654321`, "Area: Business Bay, Dubai", "Address: Flat 7, Palm Tower, Business Bay, Dubai", " · 1 pc", " · M / White", "Instructions: Call before coming", `Ship Date: ${today}`, "Service: Home Delivery", "Payment: Cash on Delivery", "Rider: Bilal Rider", "Number of Pcs: 1", "Received By (name): Signature: Date:", `Sent by ${business} · Tel 04 123 4567 · Warehouse 4, Ajman, United Arab Emirates`];
+    // (The small headings are printed in capitals.)
+    const missing = wanted.filter((part) => !one.toLowerCase().includes(part.toLowerCase()));
+    const parts = await sheet(x).locator("[data-awb-copy]").first().evaluate((copy) => {
+      const box = (pick) => copy.querySelector(pick).getBoundingClientRect();
+      const fo = getComputedStyle(copy.querySelector("[data-awb-fo]"));
+      return {
+        // The receiver is on the left, what is inside on the right, as a list with a dot before each line.
+        sides: box("[data-awb-receiver]").right <= box("[data-awb-items]").left + 1,
+        receiver: copy.querySelector("[data-awb-receiver]").innerText.replace(/\s+/g, " ").trim(),
+        items: [...copy.querySelectorAll("[data-awb-items] li")].map((line) => line.innerText.trim()),
+        dots: getComputedStyle(copy.querySelector("[data-awb-items] ul")).listStyleType,
+        // The order's own number: the biggest writing on the label, and bold.
+        fo: [copy.querySelector("[data-awb-fo]").innerText.trim(), parseFloat(fo.fontSize), Number(fo.fontWeight)],
+        biggest: Math.max(...[...copy.querySelectorAll("p, span, li, b")].map((el) => parseFloat(getComputedStyle(el).fontSize))),
+      };
+    });
+    check("create awb: a label says the receiver, what is inside, the instructions, the cash to take and the rider (the shipper only in one small line)", missing.length === 0 && !one.includes("Shipper") && (await tab.locator("[data-awb-sheet]").count()) === 2 && (await flat(tab.locator("[data-awb-count]"))) === "2 airway bills", missing.join(" / ") + " || " + one);
+    check("create awb: the receiver is on the left, what is inside is a list with dots on the right, and the FO number is the biggest writing, in bold", parts.sides && parts.receiver.toLowerCase().startsWith("receiver awb rider customer mobile:") && parts.items.length === 1 && /^1 × .+ · M \/ White$/.test(parts.items[0]) && parts.dots === "disc" && parts.fo[0] === ref(x) && parts.fo[1] >= 40 && parts.fo[1] === parts.biggest && parts.fo[2] >= 700, JSON.stringify(parts));
+    check("create awb: each sheet has the label twice, the same; an order with no rider leaves the rider empty", one === two && (await sheet(x).locator("[data-awb-copy]").count()) === 2 && other.includes("Rider: Number of Pcs: 2") && other.toLowerCase().includes(" · 2 pcs") && other.includes(`${awb(y)} ${ref(y)}`), other);
 
     // The barcode is read back the way a scanner reads it (Code 128).
     const CODES = "11011001100 11001101100 11001100110 10010011000 10010001100 10001001100 10011001000 10011000100 10001100100 11001001000 11001000100 11000100100 10110011100 10011011100 10011001110 10111001100 10011101100 10011100110 11001110010 11001011100 11001001110 11011100100 11001110100 11101101110 11101001100 11100101100 11100100110 11101100100 11100110100 11100110010 11011011000 11011000110 11000110110 10100011000 10001011000 10001000110 10110001000 10001101000 10001100010 11010001000 11000101000 11000100010 10110111000 10110001110 10001101110 10111011000 10111000110 10001110110 11101110110 11010001110 11000101110 11011101000 11011100010 11011101110 11101011000 11101000110 11100010110 11101101000 11101100010 11100011010 11101111010 11001000010 11110001010 10100110000 10100001100 10010110000 10010000110 10000101100 10000100110 10110010000 10110000100 10011010000 10011000010 10000110100 10000110010 11000010010 11001010000 11110111010 11000010100 10001111010 10100111100 10010111100 10010011110 10111100100 10011110100 10011110010 11110100100 11110010100 11110010010 11011011110 11011110110 11110110110 10101111000 10100011110 10001011110 10111101000 10111100010 11110101000 11110100010 10111011110 10111101110 11101011110 11110101110 11010000100 11010010000 11010011100".split(" ");
@@ -2752,41 +2768,41 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     });
     check("create awb: the barcode reads as the airway bill number", scan(bars) === awb(x) && bars.length === 112 && (await sheet(x).locator("svg[data-awb-bars]").first().getAttribute("data-awb-bars")) === awb(x), scan(bars) + " " + bars.length);
 
-    // On paper: one A4 sheet for each order, laid out to the delivery
-    // company's own measures (in points, 72 to the inch).
+    // On paper: one A4 sheet for each order, and each of its two labels
+    // keeps to its own half of the sheet, with clear paper around the line
+    // in the middle, so the sheet folded in two shows one label only (in
+    // points, 72 to the inch).
     const pdf = await tab.pdf({ preferCSSPageSize: true, printBackground: true });
     const pages = (pdf.toString("latin1").match(/\/Type\s*\/Page[^s]/g) ?? []).length;
     const size = /\/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)\s*\]/.exec(pdf.toString("latin1"));
-    const places = await sheet(x).evaluate((paper) => {
-      const pt = (px) => Math.round(px * 0.75 * 10) / 10;
-      const page = paper.getBoundingClientRect();
-      const at = (el) => {
-        const r = el.getBoundingClientRect();
-        return { left: pt(r.left - page.left), top: pt(r.top - page.top), right: pt(r.right - page.left), bottom: pt(r.bottom - page.top) };
-      };
-      const copies = [...paper.querySelectorAll("[data-awb-copy]")];
-      return {
-        paper: [pt(page.width), pt(page.height)],
-        bars: at(copies[0].querySelector("svg[data-awb-bars]")),
-        table: at(copies[0].querySelector(".awb-table")),
-        logo: at(copies[0].querySelector(".awb-logo")),
-        second: at(copies[1].querySelector(".awb-table")),
-      };
-    });
+    const measure = () =>
+      sheet(x).evaluate((paper) => {
+        const pt = (px) => Math.round(px * 0.75 * 10) / 10;
+        const page = paper.getBoundingClientRect();
+        const at = (el) => {
+          const r = el.getBoundingClientRect();
+          return { left: pt(r.left - page.left), top: pt(r.top - page.top), right: pt(r.right - page.left), bottom: pt(r.bottom - page.top) };
+        };
+        const copies = [...paper.querySelectorAll("[data-awb-copy]")];
+        // What is printed of a label: from the top of its head to the end of its last line.
+        const ink = (copy) => ({ top: at(copy.querySelector(".awb-head")).top, bottom: at(copy.querySelector("[data-awb-from]")).bottom, table: at(copy.querySelector(".awb-table")) });
+        return { paper: [pt(page.width), pt(page.height)], copies: copies.map(at), ink: copies.map(ink), bars: at(copies[0].querySelector("svg[data-awb-bars]")) };
+      });
+    const places = await measure();
     const near = (a, b) => Math.abs(a - b) <= 0.6;
-    check("create awb: it prints one A4 sheet for each order, with the delivery company's own measures", pages === 2 && size && near(Number(size[1]), 595.3) && near(Number(size[2]), 841.9) && near(places.paper[0], 595.3) && near(places.paper[1], 841.9) && near(places.bars.left, 200.9) && near(places.bars.top, 110) && near(places.bars.right, 383.7) && near(places.bars.bottom, 126.3) && near(places.table.left, 38.4) && near(places.table.top, 195.9) && near(places.table.right, 556.6) && near(places.table.bottom, 336.7) && near(places.logo.left, 38.8) && near(places.logo.top, 78) && near(places.second.top - places.table.top, 319.3), pages + " " + (size ? size[1] + "x" + size[2] : "no size") + " " + JSON.stringify(places));
+    const half = 420.9;
+    // (Each label's printing keeps at least 15 points off the fold and off the edges of the paper.)
+    const inHalves = (m) => m.ink[0].top >= 15 && m.ink[0].bottom <= half - 15 && m.ink[1].top >= half + 15 && m.ink[1].bottom <= 841.9 - 15 && m.ink[0].table.bottom < m.ink[0].bottom && m.ink[1].table.bottom < m.ink[1].bottom && m.ink.every((one) => one.table.left >= 20 && one.table.right <= 575.3);
+    check("create awb: it prints one A4 sheet for each order, and each label keeps to its own half of the sheet", pages === 2 && size && near(Number(size[1]), 595.3) && near(Number(size[2]), 841.9) && near(places.paper[0], 595.3) && near(places.paper[1], 841.9) && near(places.copies[0].top, 0) && near(places.copies[0].bottom, half) && near(places.copies[1].top, half) && near(places.copies[1].bottom, 841.9) && inHalves(places) && near(places.ink[1].top - places.ink[0].top, half), pages + " " + (size ? size[1] + "x" + size[2] : "no size") + " " + JSON.stringify(places));
+    // The barcode is big enough for a phone's camera: 224 points wide (2 for each of its 112 lines), 48 high.
+    check("create awb: the barcode is big enough to scan with a phone", near(places.bars.right - places.bars.left, 224) && near(places.bars.bottom - places.bars.top, 48), JSON.stringify(places.bars));
 
-    // Long writing is cut short before it can push the label out of shape.
+    // Long writing is cut short before it can push the label out of its half.
     sql(`update orders set instruction = '${"Ring the bell twice and wait. ".repeat(20)}', street = '${"Villa 12 behind the long street name. ".repeat(12)}' where id = '${x}'`);
     await tab.reload();
     await sheet(x).waitFor();
-    const tall = await sheet(x).evaluate((paper) => {
-      const page = paper.getBoundingClientRect();
-      const copies = [...paper.querySelectorAll("[data-awb-copy]")];
-      const pt = (px) => (px - page.top) * 0.75;
-      return [pt(copies[0].querySelector(".awb-table").getBoundingClientRect().bottom), pt(copies[1].querySelector(".awb-table").getBoundingClientRect().bottom)];
-    });
-    check("create awb: long instructions and a long address stay inside the label (above the line to cut along, and on the sheet)", tall[0] > 336 && tall[0] < 384 && tall[1] < 717, tall.join(" "));
+    const tall = await measure();
+    check("create awb: long instructions and a long address stay inside the label's own half of the sheet", inHalves(tall) && near(tall.ink[1].top - tall.ink[0].top, half), JSON.stringify(tall.ink));
     sql(`update orders set instruction = 'Call before coming', street = 'Flat 7, Palm Tower' where id = '${x}'`);
 
     // Orders that are gone, and anything that is not an order, make no label.
@@ -3250,6 +3266,113 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       sql(`update orders set rider_sort = null where id = '${pick}'`);
     }
     sql(`update orders set status = 'cancelled', cancelled_at = now(), rider_id = null, rider_name = null where id = '${w}'`);
+  }
+
+  /* ---------- Scanning the barcode of our own airway bill: packed (the office), picked up (the rider) ---------- */
+  {
+    const fs = require("fs");
+    const os = require("os");
+    const bilal = sql("select id from users where email = 'bilal.rider@example.com'");
+    const bossName = sql("select name from users where role = 'admin' order by created_at limit 1");
+    const who = sql("insert into customers (name, phone) values ('Scan Customer', '0501119001') returning id").split("\n")[0];
+    const parcel = (name, columns = "", values = "") =>
+      sql(`insert into orders (customer_id, payment, total, cod_amount, tracking_number, country, city, area, street${columns}) values ('${who}', 'cod', 99, 99, '${name}', 'United Arab Emirates', 'Dubai', 'Marina', 'Tower 1'${values}) returning id`).split("\n")[0];
+    const s1 = parcel("FOSCAN1", ", status, portal_at, rider_id, rider_name", `, 'confirmed', now(), '${bilal}', 'Bilal Rider'`);
+    const s2 = parcel("FOSCAN2");
+    const s3 = parcel("FOSCAN3", ", status, cancelled_at", ", 'cancelled', now()");
+    const s4 = parcel("FOSCAN4", ", pack_hold_at, pack_hold_by_name", ", now(), 'Someone'");
+    const all = [s1, s2, s3, s4].map((id) => `'${id}'`).join(", ");
+    const awb = (id) => "FL" + sql(`select number from orders where id = '${id}'`).padStart(8, "0");
+    const packing = (id) => order(id, "(packed_at is not null) || '|' || coalesce(packed_by_name, 'nobody')");
+    // What is typed (a hand scanner types the number and presses Enter), and what the pop-up says to it.
+    const typeIn = async (box, code) => {
+      const before = await box.locator("[data-scan-line]").count();
+      await box.locator("[data-scan-typed]").fill(code);
+      await box.locator("[data-scan-typed]").press("Enter");
+      await box.locator("[data-scan-line]").nth(before).waitFor();
+      return `${await box.locator("[data-scan-result]").getAttribute("data-scan-result")}: ${await flat(box.locator("[data-scan-result]"))}`;
+    };
+
+    // The office, with no camera: the number is typed.
+    await boss.goto(`${BASE}/orders?view=board`);
+    await boss.locator("main:visible [data-scan-pack]").click();
+    const box = dialog(boss);
+    await box.locator('[data-scanner]:not([data-scan-camera="starting"])').waitFor();
+    const noCamera = `${await box.locator("[data-scanner]").getAttribute("data-scan-camera")}: ${await flat(box.locator("[data-scanner] > div").first())}`;
+    const first = await typeIn(box, awb(s2));
+    const firstState = packing(s2);
+    const again = await typeIn(box, awb(s2).toLowerCase());
+    check("scan to pack: a scanned airway bill marks its order as packed, by the one who scanned; scanned again, it says it is already packed", (await flat(boss.locator("main:visible [data-scan-pack]"))) === "Scan to pack" && /^(none|denied): .*type the number below\.$/.test(noCamera) && first === "ok: FOSCAN2 · Scan Customer is packed." && firstState === `true|${bossName}` && again === `note: FOSCAN2 · Scan Customer is already packed (by ${bossName}).` && sql(`select string_agg(summary, ' / ') from audit_log where order_id = '${s2}' and action = 'order.packed'`) === "Marked as packed (scanned)", [noCamera, first, firstState, again].join(" | "));
+    const gone = await typeIn(box, awb(s3));
+    const held = await typeIn(box, awb(s4));
+    const nothing = await typeIn(box, "FL99999999");
+    const byName = await typeIn(box, "foscan1");
+    check("scan to pack: a cancelled parcel and one on hold are refused, an unknown number says so, and an order's name works as well", gone === "error: FOSCAN3 · Scan Customer is cancelled: do not send it." && held === "error: FOSCAN4 · Scan Customer is on hold for packing: take it off hold first." && nothing === "error: No order has the number FL99999999." && byName === "ok: FOSCAN1 · Scan Customer is packed." && packing(s3) === "false|nobody" && packing(s4) === "false|nobody" && packing(s1) === `true|${bossName}` && (await flat(box.locator("[data-scan-count]"))) === "2 packed now" && (await box.locator("[data-scan-line]").count()) === 6 && (await box.locator('[data-scan-line="error"]').count()) === 3, [gone, held, nothing, byName, await flat(box.locator("[data-scan-count]"))].join(" | "));
+    await boss.keyboard.press("Escape");
+    await box.waitFor({ state: "hidden" });
+    await boss.goto(`${BASE}/orders?view=board&q=FOSCAN2`);
+    const card = boss.locator('[data-board]:visible [data-card]:has-text("FOSCAN2")');
+    await card.waitFor();
+    check("scan to pack: the board shows the scanned order as packed", (await card.getAttribute("data-tone")) === "packed" && (await card.locator("[data-ribbon]").getAttribute("data-ribbon")) === "packed", (await card.getAttribute("data-tone")) + " " + (await flat(card)));
+
+    // With a camera: the browser's camera shows a picture of the label of
+    // s1, the way a phone held over the parcel sees it.
+    sql(`update orders set packed_at = null, packed_by_name = null where id = '${s1}'`);
+    const film = `${os.tmpdir()}/awb-film-${crypto.randomUUID()}.mjpeg`;
+    const label = await boss.context().newPage();
+    await label.goto(`${BASE}/awb?ids=${s1}`);
+    await label.locator("svg[data-awb-bars]").first().waitFor();
+    const bars = await label.locator("svg[data-awb-bars]").first().boundingBox();
+    fs.writeFileSync(film, await label.screenshot({ type: "jpeg", quality: 80, clip: { x: Math.max(0, bars.x - 170), y: Math.max(0, bars.y + bars.height / 2 - 180), width: 640, height: 360 } }));
+    await label.close();
+    const seeing = await chromium.launch({ args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", `--use-file-for-fake-video-capture=${film}`] });
+    try {
+      const desk = await seeing.newContext({ storageState: await boss.context().storageState(), viewport: { width: 1280, height: 800 } });
+      const office = await desk.newPage();
+      office.on("pageerror", (err) => errors.push(String(err)));
+      await office.goto(`${BASE}/orders?view=board`);
+      await office.locator("main:visible [data-scan-pack]").click();
+      const seen = dialog(office);
+      await seen.locator('[data-scan-result="ok"]').waitFor({ timeout: 30000 });
+      const read = await flat(seen.locator("[data-scan-result]"));
+      // The parcel stays under the camera: it is not scanned a second time.
+      await office.waitForTimeout(1500);
+      check("scan to pack: the camera reads the barcode off the label by itself, once, and the order is packed", (await seen.locator("[data-scanner]").getAttribute("data-scan-camera")) === "on" && read === "FOSCAN1 · Scan Customer is packed." && packing(s1) === `true|${bossName}` && (await seen.locator("[data-scan-line]").count()) === 1 && (await flat(seen.locator("[data-scan-line]"))).endsWith(awb(s1)), read + " | " + packing(s1) + " | " + (await flat(seen.locator("[data-scan-list]"))));
+      await desk.close();
+
+      // The rider, on a phone: the same parcel is picked up by its scan.
+      const hand = await seeing.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+      const rider = await hand.newPage();
+      rider.on("pageerror", (err) => errors.push(String(err)));
+      await rider.goto(BASE + "/login");
+      await rider.fill("[name=email]", "bilal.rider@example.com");
+      await rider.fill("[name=password]", "rider-pass-123");
+      await rider.click("button[type=submit]");
+      await rider.waitForURL(BASE + "/rider");
+      await rider.locator('[data-rider-list="waiting"] [data-rider-order="FOSCAN1"]').waitFor();
+      const button = await flat(rider.locator("[data-rider-scan]"));
+      await rider.locator("[data-rider-scan]").click();
+      const pop = dialog(rider);
+      await pop.locator('[data-scan-result="ok"]').waitFor({ timeout: 30000 });
+      const picked = await flat(pop.locator('[data-scan-result="ok"] span').first());
+      const state = order(s1, "status || '|' || (dispatched_at is not null)");
+      check("rider scan: the rider's camera reads a parcel of theirs, and it is picked up", button === "Scan a parcel to pick it up" && picked === "FOSCAN1 is picked up." && state === "shipped|true" && sql(`select summary from audit_log where order_id = '${s1}' and action = 'order.dispatched'`) === "Picked up by the rider Bilal Rider", [button, picked, state].join(" | "));
+      const notMine = await typeIn(pop, awb(s2));
+      const already = await typeIn(pop, awb(s1));
+      check("rider scan: a parcel that is not the rider's is refused, and one already picked up says so", notMine === "error: This parcel is not on your list." && already.startsWith("note: FOSCAN1 is already picked up.") && order(s2, "status || '|' || coalesce(rider_name, 'no rider')") === "new|no rider", notMine + " | " + already);
+      // "Show" closes the pop-up on the order's card, now among those on the way.
+      await pop.locator("[data-scan-show]").click();
+      await pop.waitFor({ state: "hidden" });
+      await rider.locator('[data-rider-list="out"] [data-rider-order="FOSCAN1"]').waitFor();
+      check("rider scan: Show closes the pop-up, and the order is in the rider's list of parcels on the way", (await rider.locator('[data-rider-list="waiting"] [data-rider-order="FOSCAN1"]').count()) === 0);
+      await hand.close();
+    } finally {
+      await seeing.close();
+      fs.rmSync(film, { force: true });
+    }
+    sql(`delete from audit_log where order_id in (${all})`);
+    sql(`delete from orders where id in (${all})`);
+    sql(`delete from customers where id = '${who}'`);
   }
 
   /* ---------- The rider's map: a street map with a numbered pin for each place, in the order to go ---------- */

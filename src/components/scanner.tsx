@@ -1,0 +1,333 @@
+"use client";
+
+import { CameraOff, Check, CircleAlert, Info, LoaderCircle } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { readCode128 } from "@/lib/barcode-read";
+import type { Scanned } from "@/lib/scan";
+
+// Scanning the barcode of our own airway bills: with the camera of a phone
+// or a laptop held over the label, with a hand scanner (it types the number
+// and presses Enter), or by typing the number. Each scan is given to
+// `onScan`, and what came of it is said aloud by a sound, in colour, and in
+// the list of what was scanned since the pop-up opened.
+
+type Line = Scanned & { code: string; key: number };
+
+// What the browser's own barcode reader looks like, where there is one
+// (Android phones have it; iPhones read with ours).
+type Detector = { detect: (image: CanvasImageSource) => Promise<{ rawValue: string }[]> };
+type DetectorMaker = { new (options: { formats: string[] }): Detector; getSupportedFormats?: () => Promise<string[]> };
+
+// What our labels say: "FL" and the order's number.
+const OURS = /^FL\d{1,10}$/;
+// A parcel still under the camera is not scanned again: only once it has
+// been away this long.
+const AWAY = 3000;
+
+const tones = {
+  ok: "border-emerald-300 bg-emerald-50 text-emerald-900",
+  note: "border-amber-300 bg-amber-50 text-amber-900",
+  error: "border-rose-300 bg-rose-50 text-rose-900",
+};
+const kindOf = (line: Scanned) => (line.ok ? "ok" : line.note ? "note" : "error");
+
+export function Scanner({
+  onScan,
+  onShow,
+  doneWord,
+}: {
+  onScan: (code: string) => Promise<Scanned>;
+  // Shows an order that was scanned on the screen behind (its "Show" button).
+  onShow?: (id: string) => void;
+  // What a good scan counts as, in the line above the list ("packed").
+  doneWord: string;
+}) {
+  const video = useRef<HTMLVideoElement>(null);
+  const field = useRef<HTMLInputElement>(null);
+  const [camera, setCamera] = useState<"starting" | "on" | "denied" | "none">("starting");
+  const [lines, setLines] = useState<Line[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [typed, setTyped] = useState("");
+  // A mouse and keys (a laptop, where a hand scanner types): the box to
+  // type in keeps the cursor. On a phone it would bring up the keyboard.
+  const [desk] = useState(() => typeof window !== "undefined" && window.matchMedia("(pointer: fine)").matches);
+  const working = useRef(false);
+  const sound = useRef<AudioContext | null>(null);
+  const scan = useRef(onScan);
+  useEffect(() => {
+    scan.current = onScan;
+  });
+
+  // A short sound for each scan: high for done, two low ones for refused.
+  const beep = (kind: "ok" | "note" | "error") => {
+    try {
+      const context = (sound.current ??= new AudioContext());
+      const play = (pitch: number, from: number, long: number) => {
+        const tone = context.createOscillator();
+        const loud = context.createGain();
+        tone.frequency.value = pitch;
+        loud.gain.value = 0.12;
+        tone.connect(loud).connect(context.destination);
+        tone.start(context.currentTime + from);
+        tone.stop(context.currentTime + from + long);
+      };
+      if (kind === "ok") play(1040, 0, 0.12);
+      else if (kind === "note") play(520, 0, 0.18);
+      else {
+        play(240, 0, 0.18);
+        play(240, 0.25, 0.25);
+      }
+      navigator.vibrate?.(kind === "ok" ? 60 : [120, 80, 120]);
+    } catch {
+      // No sound on this device: the colours say it too.
+    }
+  };
+
+  const send = async (code: string) => {
+    if (working.current) return;
+    working.current = true;
+    setBusy(true);
+    let result: Scanned;
+    try {
+      result = await scan.current(code);
+    } catch {
+      result = { error: "Not saved. Check the connection and scan it again." };
+    }
+    beep(kindOf(result));
+    setLines((was) => [{ ...result, code, key: (was[0]?.key ?? 0) + 1 }, ...was].slice(0, 40));
+    working.current = false;
+    setBusy(false);
+    if (desk) field.current?.focus();
+  };
+  const sendNow = useRef(send);
+  useEffect(() => {
+    sendNow.current = send;
+  });
+
+  // The camera, and the look at its picture a few times a second.
+  useEffect(() => {
+    let gone = false;
+    let stream: MediaStream | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const canvas = document.createElement("canvas");
+    // The number seen in the last look (one is taken as read only when two
+    // looks in a row agree), and when each parcel was last under the camera.
+    let last = "";
+    const seen = new Map<string, number>();
+    let detector: Detector | null = null;
+
+    const look = async () => {
+      const film = video.current;
+      if (gone || !film) return;
+      if (!working.current && film.readyState >= 2 && film.videoWidth > 0) {
+        // The middle half of the picture, where the red line is.
+        const band = Math.round(film.videoHeight * 0.5);
+        const scale = Math.min(1, 1280 / film.videoWidth);
+        canvas.width = Math.round(film.videoWidth * scale);
+        canvas.height = Math.round(band * scale);
+        const paper = canvas.getContext("2d", { willReadFrequently: true });
+        if (paper) {
+          paper.drawImage(
+            film,
+            0,
+            (film.videoHeight - band) / 2,
+            film.videoWidth,
+            band,
+            0,
+            0,
+            canvas.width,
+            canvas.height,
+          );
+          let text: string | null = null;
+          if (detector) {
+            try {
+              text = (await detector.detect(canvas)).map((one) => one.rawValue).find((one) => OURS.test(one)) ?? null;
+            } catch {
+              detector = null;
+            }
+          }
+          text ??= readCode128(paper.getImageData(0, 0, canvas.width, canvas.height));
+          const code = text?.trim().toUpperCase() ?? "";
+          if (gone) return;
+          if (code && OURS.test(code)) {
+            const now = Date.now();
+            const before = seen.get(code);
+            if (before !== undefined && now - before < AWAY) seen.set(code, now);
+            else if (code === last) {
+              seen.set(code, now);
+              void sendNow.current(code);
+            }
+            last = code;
+          } else last = "";
+        }
+      }
+      timer = setTimeout(look, 140);
+    };
+
+    const start = async () => {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setCamera("none");
+        return;
+      }
+      try {
+        const Maker = (window as unknown as { BarcodeDetector?: DetectorMaker }).BarcodeDetector;
+        if (Maker && ((await Maker.getSupportedFormats?.()) ?? []).includes("code_128")) {
+          detector = new Maker({ formats: ["code_128"] });
+        }
+      } catch {
+        detector = null;
+      }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+        });
+      } catch (err) {
+        if (!gone) setCamera(err instanceof DOMException && err.name === "NotAllowedError" ? "denied" : "none");
+        return;
+      }
+      const film = video.current;
+      if (gone || !film) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      film.srcObject = stream;
+      try {
+        await film.play();
+      } catch {
+        // (It plays once the picture is there.)
+      }
+      if (gone) return;
+      setCamera("on");
+      void look();
+    };
+    void start();
+    return () => {
+      gone = true;
+      if (timer) clearTimeout(timer);
+      stream?.getTracks().forEach((track) => track.stop());
+      void sound.current?.close().catch(() => {});
+      sound.current = null;
+    };
+  }, []);
+
+  const latest = lines[0];
+  const count = lines.filter((line) => line.ok).length;
+  return (
+    <div className="space-y-3 p-4" data-scanner data-scan-camera={camera}>
+      <div className="relative aspect-[4/3] max-h-[42dvh] w-full overflow-hidden rounded-xl bg-stone-900">
+        <video ref={video} playsInline muted className="size-full object-cover" />
+        {camera === "on" ? (
+          <>
+            <span className="pointer-events-none absolute inset-x-[6%] top-1/2 h-0.5 -translate-y-1/2 bg-rose-500/90 shadow-[0_0_8px_rgba(244,63,94,.9)]" />
+            <span className="pointer-events-none absolute inset-x-[4%] top-[28%] bottom-[28%] rounded-xl border-2 border-white/80 shadow-[0_0_0_1px_rgba(0,0,0,.35)]" />
+            <p className="pointer-events-none absolute inset-x-0 bottom-2 text-center">
+              <span className="rounded-full bg-black/60 px-2.5 py-1 text-xs font-bold text-white">
+                Hold the barcode on the red line
+              </span>
+            </p>
+          </>
+        ) : (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center text-sm font-semibold text-stone-200">
+            {camera === "starting" ? (
+              <>
+                <LoaderCircle className="size-6 animate-spin" />
+                Turning the camera on…
+              </>
+            ) : (
+              <>
+                <CameraOff className="size-6" />
+                {camera === "denied"
+                  ? "The camera is not allowed here. Allow it for this site in the browser's settings, or type the number below."
+                  : "No camera here. Use a hand scanner, or type the number below."}
+              </>
+            )}
+          </div>
+        )}
+        {busy && (
+          <span className="absolute top-2 right-2 rounded-full bg-white/90 p-1.5">
+            <LoaderCircle className="size-4 animate-spin text-brand" />
+          </span>
+        )}
+      </div>
+
+      {latest && (
+        <p
+          key={latest.key}
+          role="status"
+          data-scan-result={kindOf(latest)}
+          className={"flex items-center gap-2.5 rounded-xl border px-3 py-3 text-base font-extrabold " + tones[kindOf(latest)]}
+        >
+          {latest.ok ? (
+            <Check className="size-6 shrink-0" />
+          ) : latest.note ? (
+            <Info className="size-6 shrink-0" />
+          ) : (
+            <CircleAlert className="size-6 shrink-0" />
+          )}
+          <span className="min-w-0 flex-1">{latest.ok ?? latest.note ?? latest.error}</span>
+          {onShow && latest.id && (
+            <button
+              type="button"
+              data-scan-show
+              onClick={() => onShow(latest.id!)}
+              className="shrink-0 cursor-pointer rounded-lg bg-white px-2.5 py-1.5 text-xs font-bold text-stone-900 shadow-sm"
+            >
+              Show
+            </button>
+          )}
+        </p>
+      )}
+
+      <form
+        className="flex gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const code = typed.trim();
+          if (!code || busy) return;
+          setTyped("");
+          void send(code);
+        }}
+      >
+        <input
+          ref={field}
+          {...(desk ? { "data-autofocus": true } : {})}
+          data-scan-typed
+          value={typed}
+          onChange={(event) => setTyped(event.target.value)}
+          placeholder="Or type the AWB number (FL…) or the order's number"
+          aria-label="AWB number"
+          autoComplete="off"
+          autoCapitalize="characters"
+          enterKeyHint="go"
+          className="input min-w-0 flex-1"
+        />
+        <button type="submit" disabled={busy || !typed.trim()} className="btn shrink-0" data-scan-go>
+          Go
+        </button>
+      </form>
+
+      {lines.length > 0 && (
+        <div>
+          <p className="mb-1 text-xs font-bold text-stone-600" data-scan-count>
+            {count} {doneWord} now
+          </p>
+          <ul className="max-h-40 divide-y divide-stone-100 overflow-y-auto rounded-xl border border-stone-200 text-sm" data-scan-list>
+            {lines.map((line) => (
+              <li key={line.key} className="flex items-center gap-2 px-3 py-1.5" data-scan-line={kindOf(line)}>
+                <span
+                  className={
+                    "size-2 shrink-0 rounded-full " +
+                    (line.ok ? "bg-emerald-500" : line.note ? "bg-amber-500" : "bg-rose-500")
+                  }
+                />
+                <span className="min-w-0 flex-1 truncate">{line.ok ?? line.note ?? line.error}</span>
+                <span className="shrink-0 text-xs text-stone-500 tabular-nums">{line.code.toUpperCase()}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}

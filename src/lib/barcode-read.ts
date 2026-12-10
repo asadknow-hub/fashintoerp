@@ -1,0 +1,225 @@
+import { CODE128_WIDTHS } from "@/lib/barcode";
+
+// Reads a Code 128 barcode out of a picture (a frame of a phone's camera),
+// worked out here so that no outside service ever sees a parcel. It looks
+// along a number of straight lines across the picture, the way a laser
+// scanner does: wherever a line crosses the whole barcode, the bars are
+// measured, matched to the standard's table and checked with the barcode's
+// own check sign.
+
+export type Picture = { data: Uint8ClampedArray | Uint8Array; width: number; height: number };
+
+const STOP = 106;
+const START_A = 103;
+const START_B = 104;
+const START_C = 105;
+
+// How far the widths of a sign are from one of the table (0 is the same),
+// or Infinity when it cannot be that one. A camera makes every bar a little
+// fatter or thinner than it is, and every gap the other way: a bar and the
+// gap next to it together stay right, so it is mostly those that are held
+// against the table, and each width alone only loosely.
+function distance(runs: number[], from: number, pattern: number[], modules: number) {
+  let total = 0;
+  for (let n = 0; n < pattern.length; n++) total += runs[from + n];
+  const unit = total / modules;
+  let pairs = 0;
+  let alone = 0;
+  for (let n = 0; n < pattern.length; n++) {
+    const miss = Math.abs(runs[from + n] - pattern[n] * unit) / unit;
+    if (miss > 1.1) return Infinity;
+    alone += miss;
+    if (n + 1 < pattern.length) {
+      const both = Math.abs(runs[from + n] + runs[from + n + 1] - (pattern[n] + pattern[n + 1]) * unit) / unit;
+      if (both > 0.6) return Infinity;
+      pairs += both;
+    }
+  }
+  return pairs / (pattern.length - 1) + (alone / pattern.length) * 0.3;
+}
+
+// The sign that six widths are, if they are close enough to one.
+function signAt(runs: number[], from: number, choices?: number[]) {
+  let best = -1;
+  let least = 0.4;
+  const among = choices ?? null;
+  for (let value = 0; value < 106; value++) {
+    if (among && !among.includes(value)) continue;
+    const off = distance(runs, from, CODE128_WIDTHS[value], 11);
+    if (off < least) {
+      least = off;
+      best = value;
+    }
+  }
+  return best;
+}
+
+// The values of a barcode as text: letters and signs (sets A and B), digits
+// two by two (set C), and the changes between them.
+function written(values: number[]) {
+  let set = values[0] === START_C ? "C" : values[0] === START_A ? "A" : "B";
+  let text = "";
+  let once: string | null = null;
+  for (const value of values.slice(1)) {
+    const now: string = once ?? set;
+    once = null;
+    if (now === "C") {
+      if (value < 100) text += String(value).padStart(2, "0");
+      else if (value === 100) set = "B";
+      else if (value === 101) set = "A";
+      continue;
+    }
+    if (value < 96) {
+      // (Set A's lower half is the control signs: not something we print.)
+      if (now === "A" && value >= 64) return null;
+      text += String.fromCharCode(value + 32);
+    } else if (value === 98) once = now === "A" ? "B" : "A";
+    else if (value === 99) set = "C";
+    else if (value === 100 && now === "A") set = "B";
+    else if (value === 101 && now === "B") set = "A";
+  }
+  return text;
+}
+
+// The barcode along one line of bars and gaps (their widths in turn, the
+// first one a gap), if there is a whole one on it.
+function readRuns(runs: number[]): string | null {
+  // (Bars are at the odd places.)
+  for (let at = 1; at + 12 < runs.length; at += 2) {
+    const start = signAt(runs, at, [START_A, START_B, START_C]);
+    if (start < 0) continue;
+    // Clear paper before it: at least five modules of it.
+    const first = runs.slice(at, at + 6).reduce((sum, run) => sum + run, 0);
+    if (runs[at - 1] < (first / 11) * 5) continue;
+    const values = [start];
+    let from = at + 6;
+    let ended = false;
+    while (from + 6 < runs.length && values.length < 60) {
+      if (distance(runs, from, CODE128_WIDTHS[STOP], 13) < 0.4) {
+        ended = true;
+        break;
+      }
+      const value = signAt(runs, from);
+      if (value < 0) break;
+      values.push(value);
+      from += 6;
+    }
+    if (!ended || values.length < 3) continue;
+    const check = values.pop()!;
+    if (values.reduce((sum, value, place) => sum + value * Math.max(place, 1), 0) % 103 !== check) continue;
+    const text = written(values);
+    if (text) return text;
+  }
+  return null;
+}
+
+// How light the picture is at a point between its dots (0 black to 255
+// white).
+function lightAt(picture: Picture, x: number, y: number) {
+  const { data, width, height } = picture;
+  const left = Math.min(width - 1, Math.max(0, Math.floor(x)));
+  const top = Math.min(height - 1, Math.max(0, Math.floor(y)));
+  const right = Math.min(width - 1, left + 1);
+  const bottom = Math.min(height - 1, top + 1);
+  const fx = Math.min(1, Math.max(0, x - left));
+  const fy = Math.min(1, Math.max(0, y - top));
+  const grey = (px: number, py: number) => {
+    const at = (py * width + px) * 4;
+    return data[at] * 0.3 + data[at + 1] * 0.59 + data[at + 2] * 0.11;
+  };
+  return (
+    (grey(left, top) * (1 - fx) + grey(right, top) * fx) * (1 - fy) +
+    (grey(left, bottom) * (1 - fx) + grey(right, bottom) * fx) * fy
+  );
+}
+
+// How light each point of a line across the picture is, from (x0, y0) to
+// (x1, y1): two points to every dot of the picture (thin bars keep their
+// width that way), each the middle of three side by side.
+function lightAlong(picture: Picture, x0: number, y0: number, x1: number, y1: number) {
+  const reach = Math.hypot(x1 - x0, y1 - y0);
+  const length = Math.max(1, Math.round(reach * 2));
+  const light = new Float32Array(length);
+  // (One step to the side of the line.)
+  const sideX = -(y1 - y0) / reach;
+  const sideY = (x1 - x0) / reach;
+  for (let n = 0; n < length; n++) {
+    const x = x0 + ((x1 - x0) * n) / length;
+    const y = y0 + ((y1 - y0) * n) / length;
+    light[n] =
+      (lightAt(picture, x - sideX, y - sideY) + lightAt(picture, x, y) + lightAt(picture, x + sideX, y + sideY)) / 3;
+  }
+  return light;
+}
+
+// The bars and gaps along a line: each point is dark or light by the
+// lightest and the darkest near it (so a shadow across the label does not
+// matter), and the widths of the stretches are counted. The first is a gap.
+function runsOf(light: Float32Array) {
+  const length = light.length;
+  const reach = Math.max(12, Math.round(length / 14));
+  const runs: number[] = [];
+  let dark = false;
+  let run = 0;
+  // The lowest and the highest within reach, kept as the window moves.
+  const low: number[] = [];
+  const high: number[] = [];
+  let next = 0;
+  for (let n = 0; n < length; n++) {
+    while (next < length && next <= n + reach) {
+      while (low.length && light[low[low.length - 1]] >= light[next]) low.pop();
+      low.push(next);
+      while (high.length && light[high[high.length - 1]] <= light[next]) high.pop();
+      high.push(next);
+      next++;
+    }
+    while (low[0] < n - reach) low.shift();
+    while (high[0] < n - reach) high.shift();
+    const least = light[low[0]];
+    const most = light[high[0]];
+    // Too little between them: plain paper (or plain dark), no bars here.
+    const isDark = most - least > 48 && light[n] < (least + most) / 2;
+    if (isDark === dark) run++;
+    else {
+      runs.push(run);
+      dark = isDark;
+      run = 1;
+    }
+  }
+  runs.push(run);
+  return runs;
+}
+
+// The barcode in the picture, or nothing when none can be read. `also`
+// looks up and down the picture too (a label held sideways).
+export function readCode128(picture: Picture, also: { sideways?: boolean } = {}): string | null {
+  const { width, height } = picture;
+  if (width < 40 || height < 20) return null;
+  const lines: [number, number, number, number][] = [];
+  // Across, from the middle outwards, level and a little tilted.
+  for (const part of [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.18, 0.82]) {
+    const y = height * part;
+    lines.push([0, y, width, y]);
+  }
+  for (const part of [0.5, 0.38, 0.62]) {
+    for (const tilt of [0.06, -0.06, 0.12, -0.12]) {
+      const y = height * part;
+      lines.push([0, y - (width * tilt) / 2, width, y + (width * tilt) / 2]);
+    }
+  }
+  if (also.sideways) {
+    for (const part of [0.5, 0.4, 0.6, 0.3, 0.7]) lines.push([width * part, 0, width * part, height]);
+  }
+  for (const [x0, y0, x1, y1] of lines) {
+    const runs = runsOf(lightAlong(picture, x0, y0, x1, y1));
+    if (runs.length < 20) continue;
+    const text = readRuns(runs);
+    if (text) return text;
+    // The label upside down: the same line read from its other end. (It
+    // then has to start on a gap as well.)
+    const back = [...runs].reverse();
+    const turned = readRuns(back.length % 2 === 0 ? [0, ...back] : back);
+    if (turned) return turned;
+  }
+  return null;
+}

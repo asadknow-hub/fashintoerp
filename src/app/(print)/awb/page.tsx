@@ -11,19 +11,16 @@ export const metadata = { title: "Airway bills" };
 
 // Our own airway bills, ready to print: one A4 sheet for each order, with
 // the label on it twice (one stays on the parcel, one is signed and comes
-// back) and a line to cut along under each.
+// back). Each copy fills one half of the sheet and nothing of it crosses the
+// middle, so the sheet folded in two (as it goes into the flyer's pocket)
+// shows one whole label and nothing of the other.
 //
-// The sheet copies the delivery company's own label point for point (their
-// sizes are in points, 72 to the inch, and so are these), so a parcel of
-// ours looks like every other parcel the customer has had.
+// A copy reads from the top: whose parcel it is (the order's number, large)
+// and its barcode; who gets it, beside what is inside; the instructions;
+// then the small print. Sizes are in points, 72 to the inch.
 
-// (The table's lines are one pixel, three quarters of a point: a browser
-// draws nothing thinner, and the sizes below allow for it.)
-
-// How far down the sheet the second copy starts, and where the two lines
-// to cut along are.
-const SECOND = 319.3;
-const CUTS = [386.7, 719.6];
+// At most this many lines of what is inside; the rest is counted.
+const MOST_LINES = 12;
 
 const css = `
 @page { size: A4 portrait; margin: 0; }
@@ -35,35 +32,41 @@ const css = `
   font-family: Arial, "Liberation Sans", Helvetica, sans-serif; font-weight: 400; letter-spacing: 0;
   -webkit-print-color-adjust: exact; print-color-adjust: exact;
 }
-.awb-copy { position: absolute; left: 0; width: 100%; height: 0; }
-.awb-copy > * { position: absolute; }
-.awb-logo {
-  left: 38.8pt; top: 78pt; width: 90pt; height: 70pt; color: #0e2e2b;
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
+.awb-copy {
+  position: absolute; left: 0; width: 100%; height: 50%; box-sizing: border-box; overflow: hidden;
+  padding: 24pt 28pt 20pt; display: flex; flex-direction: column; gap: 8pt;
 }
-.awb-logo svg { height: 39pt; width: auto; display: block; }
+.awb-copy p { margin: 0; }
+.awb-head { flex: none; height: 76pt; display: grid; grid-template-columns: 96pt 1fr auto; align-items: center; column-gap: 14pt; }
+.awb-logo { color: #0e2e2b; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.awb-logo svg { height: 36pt; width: auto; display: block; }
 .awb-brand { margin-top: 4.5pt; font-size: 8.4pt; line-height: 8.4pt; font-weight: 700; letter-spacing: 1.7pt; margin-right: -1.7pt; white-space: nowrap; }
 .awb-brand2 { margin-top: 3pt; font-size: 4.8pt; line-height: 4.8pt; letter-spacing: 2.6pt; margin-right: -2.6pt; white-space: nowrap; }
-.awb-bars { left: 200.9pt; top: 110pt; width: 182.8pt; height: 16.3pt; }
-.awb-no { left: 170.1pt; width: 244.8pt; text-align: center; font-size: 11pt; line-height: 11pt; white-space: nowrap; }
-.awb-ref, .awb-cod { top: 183.2pt; font-size: 11pt; line-height: 11pt; white-space: nowrap; }
-.awb-ref { left: 40.8pt; }
-.awb-cod { right: 41.1pt; }
-.awb-table { left: 38.425pt; top: 195.925pt; width: 518.15pt; border: 1px solid #000; box-sizing: border-box; }
-.awb-row { box-sizing: border-box; display: grid; }
-.awb-row + .awb-row { border-top: 1px solid #000; }
-.awb-row > div { box-sizing: border-box; min-width: 0; padding-left: 4.6pt; padding-right: 5pt; }
-.awb-row > div + div { border-left: 1px solid #000; }
-.awb-two { grid-template-columns: 257.95pt 1fr; min-height: 71.25pt; font-size: 9pt; line-height: 9pt; }
-.awb-two > div { padding-top: 6.65pt; padding-bottom: 2pt; }
-.awb-two p { margin: 0 0 4pt; }
-.awb-two p:last-child, .awb-four p:last-child { margin-bottom: 0; }
-.awb-one { min-height: 16pt; font-size: 9pt; line-height: 9pt; }
-.awb-one > div { padding-top: 3.7pt; padding-bottom: 2.5pt; }
-.awb-one p { margin: 0; }
-.awb-four { grid-template-columns: 128.55pt 129.4pt 129.4pt 1fr; min-height: 36pt; font-size: 7pt; line-height: 7pt; }
-.awb-four > div { padding-top: 3.5pt; }
-.awb-four p { margin: 0 0 4pt; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.awb-code { display: flex; flex-direction: column; align-items: center; min-width: 0; }
+.awb-bars { display: block; width: 224pt; height: 48pt; }
+.awb-no { margin-top: 4pt; font-size: 10pt; line-height: 10pt; font-weight: 700; letter-spacing: 2pt; margin-right: -2pt; white-space: nowrap; }
+.awb-id { text-align: right; max-width: 190pt; }
+.awb-fo { font-size: 34pt; line-height: 34pt; font-weight: 800; letter-spacing: -0.5pt; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.awb-fo.awb-long { font-size: 22pt; line-height: 34pt; }
+.awb-cod { display: inline-block; margin-top: 7pt; border: 1.5pt solid #000; padding: 3.5pt 7pt; font-size: 15pt; line-height: 15pt; font-weight: 700; white-space: nowrap; }
+.awb-table { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; border: 1pt solid #000; box-sizing: border-box; }
+.awb-main { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; }
+.awb-main > div { box-sizing: border-box; min-width: 0; min-height: 0; overflow: hidden; padding: 7pt 9pt; }
+.awb-main > div + div { border-left: 1pt solid #000; }
+.awb-tag { font-size: 7pt; line-height: 7pt; font-weight: 700; letter-spacing: 1.2pt; text-transform: uppercase; margin-bottom: 6pt !important; }
+.awb-name { font-size: 16pt; line-height: 18pt; font-weight: 700; }
+.awb-big { margin-top: 3pt !important; font-size: 12pt; line-height: 14.5pt; font-weight: 700; }
+.awb-addr { margin-top: 4pt !important; font-size: 10.5pt; line-height: 12.5pt; }
+.awb-items { margin: 0; padding: 0 0 0 13pt; list-style: disc outside; font-size: 11pt; line-height: 14pt; }
+.awb-items.awb-many { font-size: 9.5pt; line-height: 12pt; }
+.awb-items li { overflow-wrap: anywhere; }
+.awb-items li.awb-gift, .awb-items li.awb-more { font-weight: 700; }
+.awb-instr { flex: none; box-sizing: border-box; min-height: 23pt; border-top: 1pt solid #000; padding: 5pt 9pt; font-size: 10.5pt; line-height: 12.5pt; }
+.awb-foot { flex: none; display: grid; grid-template-columns: 1fr 1fr 1.25fr; border-top: 1pt solid #000; font-size: 8pt; line-height: 8pt; }
+.awb-foot > div { box-sizing: border-box; min-width: 0; padding: 5.5pt 9pt 1.5pt; }
+.awb-foot > div + div { border-left: 1pt solid #000; }
+.awb-foot p { margin: 0 0 5pt; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.awb-from { flex: none; font-size: 7pt; line-height: 8pt; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .awb-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .awb-wrap { overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
 .awb-cut { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; }
@@ -77,7 +80,8 @@ const css = `
 }
 `;
 
-// The barcode of an airway bill number, as wide and as tall as theirs.
+// The barcode of an airway bill number (Code 128): wide and tall enough for
+// a hand scanner and for a phone's camera.
 function Bars({ text }: { text: string }) {
   const code = code128Bars(text);
   if (!code) return null;
@@ -98,80 +102,96 @@ function Bars({ text }: { text: string }) {
   );
 }
 
-// One copy of the label, `down` points from the top of the sheet.
-function Copy({ label, from, down }: { label: OwnAwbLabel; from: Shipper; down: number }) {
+// One copy of the label: the top half of the sheet, or the bottom one.
+function Copy({ label, from, half }: { label: OwnAwbLabel; from: Shipper; half: 0 | 1 }) {
+  const cash = Number(label.cod) > 0;
+  // What is inside, as a list: the first lines of it, then how many more.
+  const lines = [...label.lines, ...(label.gift ? [`Gift: ${label.gift}`] : [])];
+  const shown = lines.length > MOST_LINES ? lines.slice(0, MOST_LINES - 1) : lines;
+  const more = lines.length - shown.length;
   return (
-    <div className="awb-copy" style={{ top: `${down}pt` }} data-awb-copy>
-      <div className="awb-logo">
-        <Logo />
-        <span className="awb-brand">{(from.name || "Fashinto").toUpperCase()}</span>
-        <span className="awb-brand2">LOGISTICS</span>
-      </div>
-      <Bars text={label.awb} />
-      <div className="awb-no" style={{ top: "133.6pt" }} data-awb-number>
-        {label.awb}
-      </div>
-      <div className="awb-no" style={{ top: "148.6pt" }}>
-        {label.name}
-      </div>
-      <div className="awb-ref">Shipper Ref: {label.name}</div>
-      <div className="awb-cod" data-awb-cod>
-        COD: {label.cod}
+    <div className="awb-copy" style={{ top: half ? "50%" : 0 }} data-awb-copy>
+      <div className="awb-head">
+        <div className="awb-logo">
+          <Logo />
+          <span className="awb-brand">{(from.name || "Fashinto").toUpperCase()}</span>
+          <span className="awb-brand2">LOGISTICS</span>
+        </div>
+        <div className="awb-code">
+          <Bars text={label.awb} />
+          <span className="awb-no" data-awb-number>
+            {label.awb}
+          </span>
+        </div>
+        <div className="awb-id">
+          <p className={"awb-fo" + (label.name.length > 8 ? " awb-long" : "")} data-awb-fo>
+            {label.name}
+          </p>
+          <span className="awb-cod" data-awb-cod>
+            {cash ? `COD: ${label.cod}` : "PAID · COD: 0.00"}
+          </span>
+        </div>
       </div>
       <div className="awb-table">
-        <div className="awb-row awb-two">
-          <div data-awb-shipper>
-            <p className="awb-line">Shipper: {from.name}</p>
-            <p className="awb-line">Tel: {from.phone}</p>
-            <p className="awb-wrap" style={{ WebkitLineClamp: 3 }}>
-              Address: {from.address}
-            </p>
-          </div>
+        <div className="awb-main">
           <div data-awb-receiver>
-            <p className="awb-line">Receiver: {label.customer}</p>
-            <p className="awb-line">Mobile: {label.mobile}</p>
-            <p className="awb-line">Area: {label.area}</p>
-            <p className="awb-wrap" style={{ WebkitLineClamp: 3 }}>
+            <p className="awb-tag">Receiver</p>
+            <p className="awb-name awb-wrap" style={{ WebkitLineClamp: 2 }}>
+              {label.customer}
+            </p>
+            <p className="awb-big awb-line">Mobile: {label.mobile}</p>
+            <p className="awb-big awb-wrap" style={{ WebkitLineClamp: 2 }}>
+              Area: {[label.area, label.city].filter(Boolean).join(", ")}
+            </p>
+            <p className="awb-addr awb-wrap" style={{ WebkitLineClamp: 4 }}>
               Address: {label.address}
             </p>
           </div>
-        </div>
-        <div className="awb-row awb-one">
           <div data-awb-items>
-            <p className="awb-wrap" style={{ WebkitLineClamp: 3 }}>
-              Description: {label.items}
+            <p className="awb-tag">
+              Description · {label.pieces} {label.pieces === 1 ? "pc" : "pcs"}
             </p>
+            <ul className={"awb-items" + (lines.length > 5 ? " awb-many" : "")}>
+              {shown.map((line, index) => (
+                <li key={index} className={label.gift && index === lines.length - 1 ? "awb-gift" : undefined}>
+                  {line}
+                </li>
+              ))}
+              {more > 0 && (
+                <li className="awb-more">
+                  and {more} more {more === 1 ? "line" : "lines"}: see the order
+                </li>
+              )}
+            </ul>
           </div>
         </div>
-        <div className="awb-row awb-one">
-          <div data-awb-instruction>
-            <p className="awb-wrap" style={{ WebkitLineClamp: 2 }}>
-              Instructions: {label.instruction}
-            </p>
-          </div>
+        <div className="awb-instr" data-awb-instruction>
+          <p className="awb-wrap" style={{ WebkitLineClamp: 2 }}>
+            <b>Instructions:</b> {label.instruction}
+          </p>
         </div>
-        <div className="awb-row awb-four">
+        <div className="awb-foot">
           <div>
             <p>Ship Date: {label.day}</p>
             <p>Service: {label.service}</p>
-            <p>COD: {label.cod}</p>
+            <p>Payment: {label.payment}</p>
           </div>
           <div>
             <p>Rider: {label.rider}</p>
-            <p>Payment: {label.payment}</p>
             <p>Number of Pcs: {label.pieces}</p>
+            <p>COD: {label.cod}</p>
           </div>
           <div>
-            <p>Received By:</p>
-            <p>Name:</p>
-            <p>Date:</p>
-          </div>
-          <div>
-            <p>Receiver Name:</p>
+            <p>Received By (name):</p>
+            <p>Signature:</p>
             <p>Date:</p>
           </div>
         </div>
       </div>
+      <p className="awb-from" data-awb-from>
+        Sent by {from.name}
+        {from.phone ? ` · Tel ${from.phone}` : ""} · {from.address}
+      </p>
     </div>
   );
 }
@@ -194,8 +214,8 @@ export default async function AwbPage({ searchParams }: PageProps<"/awb">) {
           </h1>
           {labels.length > 0 && (
             <p className="text-xs text-stone-600">
-              One A4 sheet for each order, with the label on it twice. In the print window keep the paper on A4 and
-              the scale on 100%.
+              One A4 sheet for each order, with the label on it twice: one on each half, so the sheet folds in two
+              along the dotted line. In the print window keep the paper on A4 and the scale on 100%.
             </p>
           )}
         </div>
@@ -212,12 +232,11 @@ export default async function AwbPage({ searchParams }: PageProps<"/awb">) {
         <div className="awb-sheets">
           {labels.map((label) => (
             <section key={label.id} className="awb-sheet" data-awb-sheet={label.name}>
-              <Copy label={label} from={from} down={0} />
-              <Copy label={label} from={from} down={SECOND} />
+              <Copy label={label} from={from} half={0} />
+              <Copy label={label} from={from} half={1} />
+              {/* The middle of the sheet: where it is folded, or cut. */}
               <svg className="awb-cut" viewBox="0 0 595.28 841.89" preserveAspectRatio="none" aria-hidden>
-                {CUTS.map((y) => (
-                  <line key={y} x1={43.8} x2={549.1} y1={y} y2={y} stroke="#000" strokeWidth={0.5} strokeDasharray="3.9 1.95" />
-                ))}
+                <line x1={14} x2={581.28} y1={420.945} y2={420.945} stroke="#000" strokeWidth={0.5} strokeDasharray="3.9 2.9" />
               </svg>
             </section>
           ))}

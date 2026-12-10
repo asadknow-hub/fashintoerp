@@ -9,6 +9,7 @@ import {
   MessageCircle,
   PackageCheck,
   Phone,
+  ScanBarcode,
   Star,
   Truck,
   Undo2,
@@ -16,6 +17,8 @@ import {
 } from "lucide-react";
 import { useActionState, useOptimistic, useState, useTransition } from "react";
 import { confirmBox } from "@/components/ask";
+import { Modal } from "@/components/modal";
+import { Scanner } from "@/components/scanner";
 import { formatMoney } from "@/lib/format";
 import {
   riderCouldNot,
@@ -23,6 +26,7 @@ import {
   riderHandsOver,
   riderMessaged,
   riderPickedUp,
+  riderScan,
   riderSchedules,
   riderSorts,
   riderTakesBack,
@@ -538,6 +542,8 @@ export function RiderHome({
 }) {
   const [, start] = useTransition();
   const [errors, setErrors] = useState<Record<string, string>>({});
+  // The pop-up that reads a parcel's barcode with the camera.
+  const [scanning, setScanning] = useState(false);
   const [now, show] = useOptimistic({ cards, extra: 0 }, (was, one: Change | Moved) => {
     // The rider moved an order up or down: the cards follow at once.
     if ("order" in one) {
@@ -618,6 +624,35 @@ export function RiderHome({
         people={people}
         handovers={handovers}
       />
+      <button
+        type="button"
+        data-rider-scan
+        onClick={() => setScanning(true)}
+        className="mt-3 flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-brand px-4 py-3 text-sm font-extrabold text-white shadow-sm active:opacity-90"
+      >
+        <ScanBarcode className="size-5" />
+        Scan a parcel to pick it up
+      </button>
+      {scanning && (
+        <Modal
+          title="Scan a parcel"
+          subtitle="Point the camera at the barcode on the parcel's AWB: it is marked as picked up."
+          onClose={() => setScanning(false)}
+        >
+          <Scanner
+            onScan={riderScan}
+            doneWord="picked up"
+            onShow={(id) => {
+              setScanning(false);
+              // (Once the pop-up is gone and the page can move again.)
+              setTimeout(() => {
+                const card = document.querySelector<HTMLElement>(`main [data-rider-card="${id}"]`);
+                card?.scrollIntoView({ behavior: "smooth", block: "center" });
+              }, 80);
+            }}
+          />
+        </Modal>
+      )}
       <RiderLocation />
       <RiderMap cards={shown} />
       {lists.map((list) => {
