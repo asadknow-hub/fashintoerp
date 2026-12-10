@@ -190,35 +190,58 @@ function runsOf(light: Float32Array) {
   return runs;
 }
 
-// The barcode in the picture, or nothing when none can be read. `also`
-// looks up and down the picture too (a label held sideways).
-export function readCode128(picture: Picture, also: { sideways?: boolean } = {}): string | null {
+// The barcode in the picture, or nothing when none can be read. `sideways`
+// looks up and down the picture too (a label held sideways); `all` looks
+// along many more lines (a photo, where the barcode can be anywhere).
+export function readCode128(picture: Picture, also: { sideways?: boolean; all?: boolean } = {}): string | null {
   const { width, height } = picture;
   if (width < 40 || height < 20) return null;
   const lines: [number, number, number, number][] = [];
-  // Across, from the middle outwards, level and a little tilted.
-  for (const part of [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.18, 0.82]) {
+  // From the middle outwards.
+  const parts = also.all
+    ? Array.from({ length: 31 }, (_, n) => 0.5 + (n % 2 ? 1 : -1) * Math.ceil(n / 2) * 0.03)
+    : [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.18, 0.82];
+  const tilted = also.all ? [0.5, 0.38, 0.62, 0.26, 0.74, 0.14, 0.86] : [0.5, 0.38, 0.62];
+  // Across, level and a little tilted.
+  for (const part of parts) {
     const y = height * part;
     lines.push([0, y, width, y]);
   }
-  for (const part of [0.5, 0.38, 0.62]) {
+  for (const part of tilted) {
     for (const tilt of [0.06, -0.06, 0.12, -0.12]) {
       const y = height * part;
       lines.push([0, y - (width * tilt) / 2, width, y + (width * tilt) / 2]);
     }
   }
   if (also.sideways) {
-    for (const part of [0.5, 0.4, 0.6, 0.3, 0.7]) lines.push([width * part, 0, width * part, height]);
+    for (const part of also.all ? parts : [0.5, 0.4, 0.6, 0.3, 0.7]) lines.push([width * part, 0, width * part, height]);
+    if (also.all) {
+      for (const part of tilted) {
+        for (const tilt of [0.06, -0.06, 0.12, -0.12]) {
+          const x = width * part;
+          lines.push([x - (height * tilt) / 2, 0, x + (height * tilt) / 2, height]);
+        }
+      }
+    }
   }
+  // A photo has no second look to agree with, so there a number counts
+  // only when two of the lines read the same.
+  const read = new Set<string>();
+  const taken = (text: string | null) => {
+    if (!text) return null;
+    if (!also.all || read.has(text)) return text;
+    read.add(text);
+    return null;
+  };
   for (const [x0, y0, x1, y1] of lines) {
     const runs = runsOf(lightAlong(picture, x0, y0, x1, y1));
     if (runs.length < 20) continue;
-    const text = readRuns(runs);
+    const text = taken(readRuns(runs));
     if (text) return text;
     // The label upside down: the same line read from its other end. (It
     // then has to start on a gap as well.)
     const back = [...runs].reverse();
-    const turned = readRuns(back.length % 2 === 0 ? [0, ...back] : back);
+    const turned = taken(readRuns(back.length % 2 === 0 ? [0, ...back] : back));
     if (turned) return turned;
   }
   return null;

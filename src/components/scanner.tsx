@@ -1,6 +1,6 @@
 "use client";
 
-import { CameraOff, Check, CircleAlert, Info, LoaderCircle } from "lucide-react";
+import { Camera, CameraOff, Check, CircleAlert, Info, LoaderCircle, RotateCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { readCode128 } from "@/lib/barcode-read";
 import type { Scanned } from "@/lib/scan";
@@ -24,6 +24,35 @@ const OURS = /^FL\d{1,10}$/;
 // been away this long.
 const AWAY = 3000;
 
+// What a promise comes to, or nothing when it takes longer than this. (A
+// phone's own barcode reader can hang where its parts are not installed.)
+const within = <T,>(work: Promise<T>, ms: number) =>
+  Promise.race([work, new Promise<undefined>((done) => setTimeout(() => done(undefined), ms))]);
+
+// The phone's own barcode reader, where it has one that reads our kind.
+async function ownReader(): Promise<Detector | null> {
+  try {
+    const Maker = (window as unknown as { BarcodeDetector?: DetectorMaker }).BarcodeDetector;
+    if (!Maker) return null;
+    const formats = await within(Maker.getSupportedFormats?.() ?? Promise.resolve([]), 1500);
+    return formats?.includes("code_128") ? new Maker({ formats: ["code_128"] }) : null;
+  } catch {
+    return null;
+  }
+}
+
+// Whether this page may use the camera at all. (A page that was opened
+// before the camera was allowed for the site has to be loaded again.)
+function pageMayUseCamera() {
+  try {
+    const policy = (document as unknown as { featurePolicy?: { allowsFeature?: (name: string) => boolean } })
+      .featurePolicy;
+    return policy?.allowsFeature ? policy.allowsFeature("camera") : true;
+  } catch {
+    return true;
+  }
+}
+
 const tones = {
   ok: "border-emerald-300 bg-emerald-50 text-emerald-900",
   note: "border-amber-300 bg-amber-50 text-amber-900",
@@ -44,7 +73,11 @@ export function Scanner({
 }) {
   const video = useRef<HTMLVideoElement>(null);
   const field = useRef<HTMLInputElement>(null);
-  const [camera, setCamera] = useState<"starting" | "on" | "denied" | "none">("starting");
+  const [camera, setCamera] = useState<"starting" | "on" | "denied" | "none" | "stale">("starting");
+  // Raised to try the camera again.
+  const [tries, setTries] = useState(0);
+  // A photo of the barcode is being read.
+  const [reading, setReading] = useState(false);
   const [lines, setLines] = useState<Line[]>([]);
   const [busy, setBusy] = useState(false);
   const [typed, setTyped] = useState("");
@@ -115,6 +148,7 @@ export function Scanner({
     let last = "";
     const seen = new Map<string, number>();
     let detector: Detector | null = null;
+    let silent = 0;
 
     const look = async () => {
       const film = video.current;
@@ -141,7 +175,10 @@ export function Scanner({
           let text: string | null = null;
           if (detector) {
             try {
-              text = (await detector.detect(canvas)).map((one) => one.rawValue).find((one) => OURS.test(one)) ?? null;
+              const found = await within(detector.detect(canvas), 800);
+              // No answer twice: it is left alone, and ours reads instead.
+              if (found === undefined && ++silent >= 2) detector = null;
+              text = found?.map((one) => one.rawValue.trim().toUpperCase()).find((one) => OURS.test(one)) ?? null;
             } catch {
               detector = null;
             }
@@ -169,21 +206,30 @@ export function Scanner({
         setCamera("none");
         return;
       }
-      try {
-        const Maker = (window as unknown as { BarcodeDetector?: DetectorMaker }).BarcodeDetector;
-        if (Maker && ((await Maker.getSupportedFormats?.()) ?? []).includes("code_128")) {
-          detector = new Maker({ formats: ["code_128"] });
-        }
-      } catch {
-        detector = null;
+      if (!pageMayUseCamera()) {
+        setCamera("stale");
+        return;
       }
+      // The camera is asked for first: this is what makes the phone ask
+      // "Allow the camera?". The back camera, or any camera there is.
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: false,
-          video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } },
-        });
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+          });
+        } catch (err) {
+          if (err instanceof DOMException && (err.name === "NotAllowedError" || err.name === "SecurityError")) throw err;
+          stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
+        }
       } catch (err) {
-        if (!gone) setCamera(err instanceof DOMException && err.name === "NotAllowedError" ? "denied" : "none");
+        if (!gone) {
+          setCamera(
+            err instanceof DOMException && (err.name === "NotAllowedError" || err.name === "SecurityError")
+              ? "denied"
+              : "none",
+          );
+        }
         return;
       }
       const film = video.current;
@@ -200,16 +246,76 @@ export function Scanner({
       if (gone) return;
       setCamera("on");
       void look();
+      // (The phone's own reader joins in when it is ready; ours reads meanwhile.)
+      void ownReader().then((reader) => {
+        if (!gone) detector = reader;
+      });
     };
     void start();
     return () => {
       gone = true;
       if (timer) clearTimeout(timer);
       stream?.getTracks().forEach((track) => track.stop());
+    };
+  }, [tries]);
+  // (The sounds end with the pop-up.)
+  useEffect(
+    () => () => {
       void sound.current?.close().catch(() => {});
       sound.current = null;
-    };
-  }, []);
+    },
+    [],
+  );
+
+  // A photo of the barcode, taken with the phone's own camera app: it needs
+  // no permission, so it works where the camera can't be turned on here.
+  const readPhoto = async (file: File) => {
+    if (working.current) return;
+    setReading(true);
+    let code: string | null = null;
+    try {
+      const photo = await createImageBitmap(file);
+      const canvas = document.createElement("canvas");
+      const paper = canvas.getContext("2d", { willReadFrequently: true });
+      const reader = await ownReader();
+      // At full size first, then smaller (a small picture reads a blurred one better).
+      for (const most of [2200, 1100, 640]) {
+        if (!paper || code) break;
+        const scale = Math.min(1, most / Math.max(photo.width, photo.height));
+        canvas.width = Math.max(1, Math.round(photo.width * scale));
+        canvas.height = Math.max(1, Math.round(photo.height * scale));
+        paper.drawImage(photo, 0, 0, canvas.width, canvas.height);
+        if (reader) {
+          try {
+            const found = await within(reader.detect(canvas), 2500);
+            code = found?.map((one) => one.rawValue.trim().toUpperCase()).find((one) => OURS.test(one)) ?? null;
+          } catch {
+            // (Ours reads it.)
+          }
+        }
+        const read: string | null = code ?? readCode128(paper.getImageData(0, 0, canvas.width, canvas.height), { sideways: true, all: true });
+        code = read && OURS.test(read.trim().toUpperCase()) ? read.trim().toUpperCase() : null;
+      }
+      photo.close();
+    } catch {
+      code = null;
+    }
+    setReading(false);
+    if (code) void send(code);
+    else {
+      beep("error");
+      setLines((was) =>
+        [
+          {
+            error: "No barcode found in that photo. Take it closer, with the whole barcode sharp and flat.",
+            code: "Photo",
+            key: (was[0]?.key ?? 0) + 1,
+          },
+          ...was,
+        ].slice(0, 40),
+      );
+    }
+  };
 
   const latest = lines[0];
   const count = lines.filter((line) => line.ok).length;
@@ -228,7 +334,7 @@ export function Scanner({
             </p>
           </>
         ) : (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center text-sm font-semibold text-stone-200">
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 overflow-y-auto px-5 py-2 text-center text-xs font-semibold text-stone-200 sm:text-sm">
             {camera === "starting" ? (
               <>
                 <LoaderCircle className="size-6 animate-spin" />
@@ -237,9 +343,28 @@ export function Scanner({
             ) : (
               <>
                 <CameraOff className="size-6" />
-                {camera === "denied"
-                  ? "The camera is not allowed here. Allow it for this site in the browser's settings, or type the number below."
-                  : "No camera here. Use a hand scanner, or type the number below."}
+                <span data-scan-why>
+                  {camera === "denied"
+                    ? "The camera is not allowed for this app yet. Press Turn the camera on and choose Allow. If nothing asks, take a photo of the barcode instead, or type the number below."
+                    : camera === "stale"
+                      ? "This screen was opened before the camera was added. Press Refresh, then scan again."
+                      : "No camera could be turned on here. Take a photo of the barcode instead, use a hand scanner, or type the number below."}
+                </span>
+                <button
+                  type="button"
+                  data-scan-retry
+                  onClick={() => {
+                    if (camera === "stale") window.location.reload();
+                    else {
+                      setCamera("starting");
+                      setTries((was) => was + 1);
+                    }
+                  }}
+                  className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-white px-3 py-2 text-sm font-bold text-stone-900"
+                >
+                  <RotateCw className="size-4" />
+                  {camera === "stale" ? "Refresh" : "Turn the camera on"}
+                </button>
               </>
             )}
           </div>
@@ -278,6 +403,29 @@ export function Scanner({
           )}
         </p>
       )}
+
+      <label
+        className={
+          "flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm font-bold text-stone-800 hover:bg-stone-50 " +
+          (reading ? "pointer-events-none opacity-60" : "")
+        }
+      >
+        {reading ? <LoaderCircle className="size-4 animate-spin" /> : <Camera className="size-4" />}
+        {reading ? "Reading the photo…" : "Take a photo of the barcode instead"}
+        <input
+          type="file"
+          accept="image/*"
+          capture="environment"
+          className="sr-only"
+          data-scan-photo
+          disabled={reading}
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (file) void readPhoto(file);
+          }}
+        />
+      </label>
 
       <form
         className="flex gap-2"

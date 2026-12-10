@@ -1,3 +1,4 @@
+import { Gift } from "lucide-react";
 import Link from "next/link";
 import { Logo } from "@/components/logo";
 import { requireDesk } from "@/lib/auth";
@@ -61,6 +62,9 @@ const css = `
 .awb-items.awb-many { font-size: 9.5pt; line-height: 12pt; }
 .awb-items li { overflow-wrap: anywhere; }
 .awb-items li.awb-gift, .awb-items li.awb-more { font-weight: 700; }
+.awb-giftmark { float: right; margin: 3pt 4pt 4pt 10pt; display: flex; flex-direction: column; align-items: center; transform: rotate(-14deg); }
+.awb-giftmark svg { display: block; width: 32pt; height: 32pt; }
+.awb-giftmark b { margin-top: 1.5pt; font-size: 7.5pt; line-height: 7.5pt; letter-spacing: 1.4pt; margin-right: -1.4pt; }
 .awb-instr { flex: none; box-sizing: border-box; min-height: 23pt; border-top: 1pt solid #000; padding: 5pt 9pt; font-size: 10.5pt; line-height: 12.5pt; }
 .awb-foot { flex: none; display: grid; grid-template-columns: 1fr 1fr 1.25fr; border-top: 1pt solid #000; font-size: 8pt; line-height: 8pt; }
 .awb-foot > div { box-sizing: border-box; min-width: 0; padding: 5.5pt 9pt 1.5pt; }
@@ -148,6 +152,13 @@ function Copy({ label, from, half }: { label: OwnAwbLabel; from: Shipper; half: 
             </p>
           </div>
           <div data-awb-items>
+            {label.gift && (
+              // A gift goes with this order: its sign, at a tilt, so the packer can't miss it.
+              <span className="awb-giftmark" data-awb-gift>
+                <Gift strokeWidth={2} />
+                <b>GIFT</b>
+              </span>
+            )}
             <p className="awb-tag">
               Description · {label.pieces} {label.pieces === 1 ? "pc" : "pcs"}
             </p>

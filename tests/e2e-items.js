@@ -2798,12 +2798,22 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     check("create awb: the barcode is big enough to scan with a phone", near(places.bars.right - places.bars.left, 224) && near(places.bars.bottom - places.bars.top, 48), JSON.stringify(places.bars));
 
     // Long writing is cut short before it can push the label out of its half.
-    sql(`update orders set instruction = '${"Ring the bell twice and wait. ".repeat(20)}', street = '${"Villa 12 behind the long street name. ".repeat(12)}' where id = '${x}'`);
+    const plain = await sheet(x).locator("[data-awb-gift]").count();
+    sql(`update orders set instruction = '${"Ring the bell twice and wait. ".repeat(20)}', street = '${"Villa 12 behind the long street name. ".repeat(12)}', gift_note = 'Silk scarf' where id = '${x}'`);
     await tab.reload();
     await sheet(x).waitFor();
+    // An order with a gift has a gift sign on its label, at a tilt, beside what is inside.
+    const gift = await sheet(x).locator("[data-awb-copy]").first().evaluate((copy) => {
+      const mark = copy.querySelector("[data-awb-items] [data-awb-gift]");
+      if (!mark) return null;
+      const box = mark.getBoundingClientRect();
+      const within = copy.querySelector("[data-awb-items]").getBoundingClientRect();
+      return { tilt: getComputedStyle(mark).transform, drawn: mark.querySelectorAll("svg").length, says: mark.innerText.trim(), inside: box.left >= within.left && box.right <= within.right && box.top >= within.top && box.bottom <= within.bottom, list: [...copy.querySelectorAll("[data-awb-items] li")].map((line) => line.innerText.trim()).join(" / ") };
+    });
+    check("create awb: an order with a gift has a tilted gift sign on its label (both copies), and the gift in the list; one without has none", plain === 0 && gift && gift.tilt.startsWith("matrix(") && gift.tilt !== "matrix(1, 0, 0, 1, 0, 0)" && gift.drawn === 1 && gift.says === "GIFT" && gift.inside && gift.list.endsWith("/ Gift: Silk scarf") && (await sheet(x).locator("[data-awb-gift]").count()) === 2 && (await sheet(y).locator("[data-awb-gift]").count()) === 0, plain + " " + JSON.stringify(gift));
     const tall = await measure();
     check("create awb: long instructions and a long address stay inside the label's own half of the sheet", inHalves(tall) && near(tall.ink[1].top - tall.ink[0].top, half), JSON.stringify(tall.ink));
-    sql(`update orders set instruction = 'Call before coming', street = 'Flat 7, Palm Tower' where id = '${x}'`);
+    sql(`update orders set instruction = 'Call before coming', street = 'Flat 7, Palm Tower', gift_note = null where id = '${x}'`);
 
     // Orders that are gone, and anything that is not an order, make no label.
     await tab.goto(`${BASE}/awb?ids=${z},nonsense,${crypto.randomUUID()}`);
@@ -3298,11 +3308,12 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await boss.locator("main:visible [data-scan-pack]").click();
     const box = dialog(boss);
     await box.locator('[data-scanner]:not([data-scan-camera="starting"])').waitFor();
-    const noCamera = `${await box.locator("[data-scanner]").getAttribute("data-scan-camera")}: ${await flat(box.locator("[data-scanner] > div").first())}`;
+    const noCamera = `${await box.locator("[data-scanner]").getAttribute("data-scan-camera")}: ${await flat(box.locator("[data-scan-why]"))}`;
+    const retry = await flat(box.locator("[data-scan-retry]"));
     const first = await typeIn(box, awb(s2));
     const firstState = packing(s2);
     const again = await typeIn(box, awb(s2).toLowerCase());
-    check("scan to pack: a scanned airway bill marks its order as packed, by the one who scanned; scanned again, it says it is already packed", (await flat(boss.locator("main:visible [data-scan-pack]"))) === "Scan to pack" && /^(none|denied): .*type the number below\.$/.test(noCamera) && first === "ok: FOSCAN2 · Scan Customer is packed." && firstState === `true|${bossName}` && again === `note: FOSCAN2 · Scan Customer is already packed (by ${bossName}).` && sql(`select string_agg(summary, ' / ') from audit_log where order_id = '${s2}' and action = 'order.packed'`) === "Marked as packed (scanned)", [noCamera, first, firstState, again].join(" | "));
+    check("scan to pack: a scanned airway bill marks its order as packed, by the one who scanned; scanned again, it says it is already packed", (await flat(boss.locator("main:visible [data-scan-pack]"))) === "Scan to pack" && /^(none|denied): .*type the number below\.$/.test(noCamera) && retry === "Turn the camera on" && first === "ok: FOSCAN2 · Scan Customer is packed." && firstState === `true|${bossName}` && again === `note: FOSCAN2 · Scan Customer is already packed (by ${bossName}).` && sql(`select string_agg(summary, ' / ') from audit_log where order_id = '${s2}' and action = 'order.packed'`) === "Marked as packed (scanned)", [noCamera, first, firstState, again].join(" | "));
     const gone = await typeIn(box, awb(s3));
     const held = await typeIn(box, awb(s4));
     const nothing = await typeIn(box, "FL99999999");
@@ -3325,6 +3336,35 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     const bars = await label.locator("svg[data-awb-bars]").first().boundingBox();
     fs.writeFileSync(film, await label.screenshot({ type: "jpeg", quality: 80, clip: { x: Math.max(0, bars.x - 170), y: Math.max(0, bars.y + bars.height / 2 - 180), width: 640, height: 360 } }));
     await label.close();
+    // Without the camera turned on here: a photo of the label, as the
+    // phone's own camera app takes it (the whole label, the barcode at its top).
+    {
+      const photo = `${os.tmpdir()}/awb-photo-${crypto.randomUUID()}.jpg`;
+      const blank = `${os.tmpdir()}/awb-blank-${crypto.randomUUID()}.jpg`;
+      const paper = await boss.context().newPage();
+      await paper.goto(`${BASE}/awb?ids=${s2}`);
+      await paper.locator("svg[data-awb-bars]").first().waitFor();
+      fs.writeFileSync(photo, await paper.locator("[data-awb-copy]").first().screenshot({ type: "jpeg", quality: 80 }));
+      fs.writeFileSync(blank, await paper.locator("[data-awb-receiver]").first().screenshot({ type: "jpeg", quality: 80 }));
+      await paper.close();
+      await boss.goto(`${BASE}/orders?view=board`);
+      await boss.locator("main:visible [data-scan-pack]").click();
+      const pop = dialog(boss);
+      await pop.locator('[data-scanner]:not([data-scan-camera="starting"])').waitFor();
+      const give = async (file) => {
+        const before = await pop.locator("[data-scan-line]").count();
+        await pop.locator("[data-scan-photo]").setInputFiles(file);
+        await pop.locator("[data-scan-line]").nth(before).waitFor();
+        return `${await pop.locator("[data-scan-result]").getAttribute("data-scan-result")}: ${await flat(pop.locator("[data-scan-result]"))}`;
+      };
+      const fromPhoto = await give(photo);
+      const fromBlank = await give(blank);
+      check("scan to pack: with no camera here, a photo of the label is read instead; a photo with no barcode says so", (await flat(pop.locator("label:has([data-scan-photo])"))) === "Take a photo of the barcode instead" && fromPhoto === `note: FOSCAN2 · Scan Customer is already packed (by ${bossName}).` && fromBlank.startsWith("error: No barcode found in that photo."), fromPhoto + " | " + fromBlank);
+      await boss.keyboard.press("Escape");
+      await pop.waitFor({ state: "hidden" });
+      fs.rmSync(photo, { force: true });
+      fs.rmSync(blank, { force: true });
+    }
     const seeing = await chromium.launch({ args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", `--use-file-for-fake-video-capture=${film}`] });
     try {
       const desk = await seeing.newContext({ storageState: await boss.context().storageState(), viewport: { width: 1280, height: 800 } });
