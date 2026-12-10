@@ -30,6 +30,7 @@ import { expected, owedWhere, parcelsNotBack, settled } from "@/lib/receipts";
 import { type ReportRange, reportHref } from "@/lib/report-range";
 import { seriesPlan } from "@/lib/report-series";
 import { waitingForStock } from "@/lib/shelf";
+import { OrdersBoard } from "./orders-board";
 import { few, How, PairBars, SumLine } from "./report-ui";
 
 // The first tab: the business at a glance. What sold and what it brought
@@ -74,6 +75,7 @@ export async function Overview({
     [now],
     waiting,
     notBack,
+    board,
   ] = await Promise.all([
     db
       .select({
@@ -213,6 +215,8 @@ export async function Overview({
       .from(orders),
     waitingForStock(),
     parcelsNotBack(),
+    // The board at the top: every order of the period, and what became of it.
+    OrdersBoard({ range, currency, timezone, today }),
   ]);
 
   const goodsCost = Number(goods.out) - Number(goods.back);
@@ -318,6 +322,7 @@ export async function Overview({
 
   return (
     <>
+      {board}
       <div className="mb-3 grid grid-cols-2 gap-3 lg:grid-cols-5" data-report-cards>
         {cards.map((card) => (
           <Link
