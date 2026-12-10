@@ -65,7 +65,7 @@ module.exports = async function reportChecks({ page, BASE, check, sql, label }) 
       const [id, status, of, worth, charge] = text.split(":");
       return { id, status, of, worth: Number(worth), charge: Number(charge) };
     });
-    const sums = { total: [0, 0], delivered: [0, 0], exchanged: [0, 0], returned: [0, 0], cancelled: [0, 0], out: [0, 0], waiting: [0, 0] };
+    const sums = { total: [0, 0], delivered: [0, 0], exchanged: [0, 0], both: [0, 0], returned: [0, 0], cancelled: [0, 0], out: [0, 0], waiting: [0, 0] };
     const clean = [];
     for (const first of all.filter((one) => !one.of)) {
       const chain = [];
@@ -74,7 +74,8 @@ module.exports = async function reportChecks({ page, BASE, check, sql, label }) 
         chain.push(...next);
         layer = next.map((one) => one.id);
       }
-      const fate = first.status === "cancelled" ? "cancelled" : first.status === "returned" || chain.some((one) => one.status === "returned") ? "returned" : chain.length ? "exchanged" : first.status === "delivered" ? "delivered" : first.status === "shipped" ? "out" : "waiting";
+      const back = first.status === "returned" || chain.some((one) => one.status === "returned");
+      const fate = first.status === "cancelled" ? "cancelled" : back && chain.length ? "both" : back ? "returned" : chain.length ? "exchanged" : first.status === "delivered" ? "delivered" : first.status === "shipped" ? "out" : "waiting";
       for (const key of ["total", fate]) {
         sums[key][0]++;
         sums[key][1] += first.worth;
@@ -87,13 +88,22 @@ module.exports = async function reportChecks({ page, BASE, check, sql, label }) 
     const shown = { total: await cardOf("total"), cancelled: await cardOf("cancelled"), exchanged: await cardOf("exchanged"), returned: await cardOf("returned") };
     const exchanges = all.filter((one) => one.of).length;
     say("board: Total Orders is every order a customer placed, with no exchange order among them", same(shown.total, sums.total) && shown.total[0] === all.length - exchanges, `${JSON.stringify(shown.total)} / ${JSON.stringify(sums.total)} of ${all.length} with ${exchanges} exchange orders`);
-    say("board: cancelled, exchanged and returned orders are what the database holds", same(shown.cancelled, sums.cancelled) && same(shown.exchanged, sums.exchanged) && same(shown.returned, sums.returned), JSON.stringify(shown) + " / " + JSON.stringify(sums));
+    say("board: cancelled, exchanged and returned orders are what the database holds", same(shown.cancelled, sums.cancelled) && same(shown.exchanged, sums.exchanged) && same(shown.returned, [sums.returned[0] + sums.both[0], sums.returned[1] + sums.both[1]]), JSON.stringify(shown) + " / " + JSON.stringify(sums));
+    // The picture of sets: every order is in one place only, and the
+    // places add up to the total, to the order.
+    const places = ["delivered", "exchanged", "both", "returned", "cancelled", "out", "waiting"];
+    const drawing = board.locator('[data-venn-drawing="wide"]');
+    const drawn = {};
+    for (const key of [...places, "total"]) drawn[key] = Number((await drawing.locator(`[data-venn="${key}"] [data-venn-n]`).textContent()).replace(/,/g, ""));
+    const reached = await drawing.locator("[data-venn-reached]").textContent();
+    const sumLine = await flat(board.locator("[data-genius-sum-line]"));
+    say("board: the picture has every order in one place only, and its places add up to Total Orders exactly", places.every((key) => drawn[key] === sums[key][0]) && drawn.total === sums.total[0] && places.reduce((total, key) => total + drawn[key], 0) === shown.total[0] && reached.trim() === `Reached the customer · ${(sums.delivered[0] + sums.exchanged[0] + sums.both[0] + sums.returned[0]).toLocaleString("en")}` && Number((await board.locator("[data-genius-sum-total]").innerText()).replace(/,/g, "")) === shown.total[0] && sumLine.startsWith(`Successful ${sums.delivered[0]} + Exchanged ${sums.exchanged[0]} + Exchanged, then returned ${sums.both[0]} + Returned ${sums.returned[0]} + Cancelled ${sums.cancelled[0]} + Being delivered ${sums.out[0]} + Not sent out yet ${sums.waiting[0]} =`) && sumLine.endsWith("Total Orders"), JSON.stringify(drawn) + " " + reached + " | " + sumLine + " / " + JSON.stringify(sums));
     const stat = async (key) => num(await board.locator(`[data-genius-stat="${key}"] [data-genius-value]`).innerText());
     const line = async (key) => num(await board.locator(`[data-genius-line="${key}"] dd`).innerText());
-    const live = { out: await stat("out"), delivered: await stat("delivered"), revenue: await stat("revenue"), stock: await line("stock"), delivery: await line("delivery"), total: await line("total") };
+    const live = { out: await stat("out"), waiting: await stat("waiting"), delivered: await stat("delivered"), revenue: await stat("revenue"), stock: await line("stock"), delivery: await line("delivery"), total: await line("total") };
     const cost = clean.length ? n(`select coalesce(sum(quantity * unit_cost), 0) from order_items where order_id in (${clean.map((one) => `'${one.id}'`).join(", ")})`) : 0;
     const charges = clean.reduce((total, one) => total + one.charge, 0);
-    say("board: being delivered, fully delivered and what those brought in", live.out === sums.out[0] && live.delivered === sums.delivered[0] && near(live.revenue, sums.delivered[1]), JSON.stringify(live) + " / " + JSON.stringify(sums));
+    say("board: being delivered, fully delivered and what those brought in", live.out === sums.out[0] && live.waiting === sums.waiting[0] && live.delivered === sums.delivered[0] && near(live.revenue, sums.delivered[1]), JSON.stringify(live) + " / " + JSON.stringify(sums));
     say("board: the cost of the delivered orders is their stock and their delivery", near(live.stock, cost) && near(live.delivery, charges) && near(live.total, cost + charges), JSON.stringify(live) + ` / ${cost} + ${charges}`);
     // The chart: each row adds up to its sum, and the rows to every order.
     const rows = {};
@@ -102,7 +112,28 @@ module.exports = async function reportChecks({ page, BASE, check, sql, label }) 
       rows[key] = [Number((await board.locator(`[data-genius-row="${key}"] [data-genius-sum]`).innerText()).replace(/,/g, "")), cells.reduce((total, value) => total + value, 0), cells.length];
     }
     const bars = await board.locator("[data-genius-bar]").count();
-    say("board: the chart's rows add up, day by day, to every order", Object.values(rows).every((row) => row[0] === row[1] && row[2] === bars) && bars > 0 && rows.delivered[0] === sums.delivered[0] && rows.exchanged[0] === sums.exchanged[0] && rows.returned[0] === sums.returned[0] && rows.cancelled[0] === sums.cancelled[0] && rows.open[0] === sums.out[0] + sums.waiting[0] && Object.values(rows).reduce((total, row) => total + row[0], 0) === sums.total[0], JSON.stringify(rows) + " " + bars + " / " + JSON.stringify(sums));
+    say("board: the chart's rows add up, day by day, to every order", Object.values(rows).every((row) => row[0] === row[1] && row[2] === bars) && bars > 0 && rows.delivered[0] === sums.delivered[0] && rows.exchanged[0] === sums.exchanged[0] && rows.returned[0] === sums.returned[0] + sums.both[0] && rows.cancelled[0] === sums.cancelled[0] && rows.open[0] === sums.out[0] + sums.waiting[0] && Object.values(rows).reduce((total, row) => total + row[0], 0) === sums.total[0], JSON.stringify(rows) + " " + bars + " / " + JSON.stringify(sums));
+  }
+
+  // The chart is cut up by day, by week or by month, over the duration chosen.
+  {
+    const board = main.locator("[data-genius]");
+    const seen = {};
+    for (const by of ["day", "week", "month"]) {
+      await board.locator(`[data-genius-by] a:has-text("${by[0].toUpperCase() + by.slice(1)}")`).click();
+      await page.waitForURL(`**/reports?*by=${by}*`);
+      await board.locator(`[data-genius-by] a[aria-current]:has-text("${by[0].toUpperCase() + by.slice(1)}")`).waitFor();
+      const cells = [];
+      for (const key of ["delivered", "exchanged", "returned", "cancelled", "open"]) cells.push(...(await board.locator(`[data-genius-row="${key}"] > span`).allInnerTexts()).slice(1).map(Number));
+      seen[by] = { title: await flat(board.locator("[data-genius-days-title]")), bars: await board.locator("[data-genius-bar]").count(), orders: cells.reduce((total, value) => total + value, 0), total: num(await board.locator('[data-genius-card="total"] [data-genius-n]').innerText()), url: page.url() };
+    }
+    say("board: the chart can be shown by day, by week or by month, and always holds every order", seen.day.title === "Orders by Day" && seen.week.title === "Orders by Week" && seen.month.title === "Orders by Month" && seen.day.bars >= seen.week.bars && seen.week.bars >= seen.month.bars && seen.month.bars >= 1 && ["day", "week", "month"].every((by) => seen[by].orders === seen[by].total && seen[by].url.includes("period=all")), JSON.stringify(seen));
+    const durations = (await board.locator("[data-genius-duration] a").allInnerTexts()).map((text) => text.trim());
+    await board.locator('[data-genius-duration] a:has-text("Last 7 days")').click();
+    await page.waitForURL("**/reports?*period=7*");
+    await board.locator('[data-genius-duration] a[aria-current]:has-text("Last 7 days")').waitFor();
+    say("board: the chart's duration changes the whole board, and keeps how the chart is cut", durations.join(",") === "Last 7 days,Last 30 days,Last 90 days,All time" && page.url().includes("by=month") && (await flat(board.locator("[data-genius-period]"))) === "Last 7 days" && (await flat(board.locator("[data-genius-days-title]"))) === "Orders by Month", durations.join(",") + " " + page.url());
+    await open("?period=all", "[data-bridge]");
   }
 
   // A tab keeps the period, a period keeps the tab.

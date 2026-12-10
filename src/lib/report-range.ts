@@ -37,6 +37,9 @@ export type ReportRange = {
   to: string;
   // How many days it covers, to work out "a day"; nothing for all time.
   days: number | null;
+  // How the board's chart is cut up, when that was chosen ("day", "week" or
+  // "month"); nothing leaves it to the length of the stretch.
+  by?: "" | "day" | "week" | "month";
 };
 
 const dayText = (day: string) =>
@@ -53,6 +56,7 @@ export function reportRange(
 ): ReportRange {
   const day = (key: string) =>
     typeof params[key] === "string" && realDay(params[key] as string) ? (params[key] as string) : "";
+  const by = params.by === "day" || params.by === "week" || params.by === "month" ? params.by : "";
   let from = day("from");
   let to = day("to");
   if (from && to && from > to) [from, to] = [to, from];
@@ -69,6 +73,7 @@ export function reportRange(
       from,
       to,
       days: span,
+      by,
     };
   }
   const period = reportPeriods.find((option) => option.key === params.period) ?? reportPeriods[1];
@@ -80,11 +85,12 @@ export function reportRange(
     from: "",
     to: "",
     days: period.days,
+    by,
   };
 }
 
 // The address of a report tab for a stretch of time.
-export function reportHref(tab: ReportTab, range: Pick<ReportRange, "key" | "from" | "to">) {
+export function reportHref(tab: ReportTab, range: Pick<ReportRange, "key" | "from" | "to" | "by">) {
   const query = new URLSearchParams();
   if (tab !== "overview") query.set("tab", tab);
   if (range.key === "custom") {
@@ -93,6 +99,7 @@ export function reportHref(tab: ReportTab, range: Pick<ReportRange, "key" | "fro
   } else if (range.key !== "30") {
     query.set("period", range.key);
   }
+  if (range.by) query.set("by", range.by);
   const text = query.toString();
   return "/reports" + (text ? `?${text}` : "");
 }
