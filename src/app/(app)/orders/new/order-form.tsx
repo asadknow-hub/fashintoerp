@@ -7,6 +7,7 @@ import {
   CalendarDays,
   Check,
   ChevronDown,
+  Clock,
   Gift,
   Globe,
   Hash,
@@ -671,6 +672,8 @@ type Draft = {
   // Empty while the COD simply follows the order total.
   cod: string;
   instruction: string;
+  // When the customer wants the parcel ("After 6 PM").
+  deliveryTime?: string;
   // "Add a gift": ticked, what it is, and its size.
   gift?: boolean;
   giftNote?: string;
@@ -872,6 +875,8 @@ function Editor({
   const [cod, setCod] = useState(draft?.cod ?? defaults.cod);
   // Empty to begin with: a saved line can be picked, or anything typed.
   const [instruction, setInstruction] = useState(draft?.instruction ?? "");
+  // When the customer wants the parcel, as they said it.
+  const [deliveryTime, setDeliveryTime] = useState(draft?.deliveryTime ?? "");
   // "Add a gift": something that goes into the parcel for free.
   const [gift, setGift] = useState(draft?.gift === true);
   const [giftNote, setGiftNote] = useState(draft?.giftNote ?? "");
@@ -897,6 +902,7 @@ function Editor({
       (shipperRef && !refAuto) ||
       (notes && !notesAuto) ||
       instruction ||
+      deliveryTime ||
       gift
     );
 
@@ -913,6 +919,7 @@ function Editor({
             shippingFee,
             cod,
             instruction,
+            deliveryTime,
             gift,
             giftNote,
             giftSize,
@@ -933,6 +940,7 @@ function Editor({
     shippingFee,
     cod,
     instruction,
+    deliveryTime,
     gift,
     giftNote,
     giftSize,
@@ -1775,7 +1783,7 @@ function Editor({
             </div>
           )}
 
-          <div className="grid gap-4 max-sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] max-sm:gap-x-2.5 max-sm:gap-y-2.5 sm:grid-cols-2 lg:grid-cols-[1fr_2fr]">
+          <div className="grid gap-4 max-sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] max-sm:gap-x-2.5 max-sm:gap-y-2.5 sm:grid-cols-2 lg:grid-cols-[1fr_1.3fr_1fr]">
             <label className="block">
               <Label required>COD</Label>
               <IconBox icon={Hash} className={codWrong ? "border-rose-500" : ""}>
@@ -1819,6 +1827,20 @@ function Editor({
                 onChange={setInstruction}
               />
             </div>
+            <label className="block max-lg:col-span-2" data-order-delivery-time-field>
+              <Label>Customer&apos;s delivery time</Label>
+              <IconBox icon={Clock}>
+                <input
+                  name="deliveryTime"
+                  value={deliveryTime}
+                  onChange={(event) => setDeliveryTime(event.target.value)}
+                  maxLength={80}
+                  autoComplete="off"
+                  placeholder="For example: After 6 PM (optional)"
+                  className={inside}
+                />
+              </IconBox>
+            </label>
           </div>
 
           <div className="grid gap-4 max-sm:grid-cols-2 max-sm:gap-x-2.5 max-sm:gap-y-2.5 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_1.4fr]">

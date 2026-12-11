@@ -479,6 +479,7 @@ export async function createOrder(
           codAmount,
           total: total.toFixed(2),
           instruction: upTo(300, text(form, "instruction")) || null,
+          deliveryTime: upTo(80, text(form, "deliveryTime").replace(/\s+/g, " ")) || null,
           giftNote: gift.note,
           giftSize: gift.size,
           // A description left as written from the items is not kept: the

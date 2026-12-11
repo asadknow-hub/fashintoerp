@@ -110,6 +110,8 @@ export type OwnAwbLabel = {
   lines: string[];
   gift: string | null;
   instruction: string;
+  // When the customer wants it ("After 6 PM"); empty when it was not said.
+  deliveryTime: string;
   day: string;
   service: string;
   payment: string;
@@ -143,6 +145,7 @@ export async function ownAwbLabels(orderIds: string[], timezone: string): Promis
         shippingAddress: orders.shippingAddress,
         phone2: orders.phone2,
         instruction: orders.instruction,
+        deliveryTime: orders.deliveryTime,
         giftNote: orders.giftNote,
         giftSize: orders.giftSize,
         riderId: orders.riderId,
@@ -207,6 +210,7 @@ export async function ownAwbLabels(orderIds: string[], timezone: string): Promis
         lines: linesOf(id),
         gift: order.giftNote ? giftWords(order.giftNote, order.giftSize) : null,
         instruction: order.instruction?.trim() ?? "",
+        deliveryTime: order.deliveryTime?.trim() ?? "",
         day,
         service: order.exchangeOfId ? "Exchange Delivery" : "Home Delivery",
         payment: cod > 0 ? "Cash on Delivery" : "Prepaid",

@@ -111,7 +111,9 @@ function Copy({ label, from, half }: { label: OwnAwbLabel; from: Shipper; half: 
   const cash = Number(label.cod) > 0;
   // What is inside, as a list: the first lines of it, then how many more.
   const lines = [...label.lines, ...(label.gift ? [`Gift: ${label.gift}`] : [])];
-  const shown = lines.length > MOST_LINES ? lines.slice(0, MOST_LINES - 1) : lines;
+  // (The line of the delivery time takes the room of one line of the list.)
+  const most = MOST_LINES - (label.deliveryTime ? 1 : 0);
+  const shown = lines.length > most ? lines.slice(0, most - 1) : lines;
   const more = lines.length - shown.length;
   return (
     <div className="awb-copy" style={{ top: half ? "50%" : 0 }} data-awb-copy>
@@ -177,6 +179,11 @@ function Copy({ label, from, half }: { label: OwnAwbLabel; from: Shipper; half: 
           </div>
         </div>
         <div className="awb-instr" data-awb-instruction>
+          {label.deliveryTime && (
+            <p className="awb-line" data-awb-delivery-time>
+              <b>Delivery time: {label.deliveryTime}</b>
+            </p>
+          )}
           <p className="awb-wrap" style={{ WebkitLineClamp: 2 }}>
             <b>Instructions:</b> {label.instruction}
           </p>

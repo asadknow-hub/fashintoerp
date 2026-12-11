@@ -2996,10 +2996,31 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
           refused = `${closed}|${await flat(page.locator('[role=alert]:visible:has-text("gift")').first())}|${(await box.locator('select[name="giftSize"] option').allInnerTexts()).join(",")}`;
           await box.locator('input[name="giftNote"]').fill("Silk scarf");
           await box.locator('select[name="giftSize"]').selectOption("M");
+          // (When the customer wants it, typed on Create Order too.)
+          await page.locator("[name=deliveryTime]:visible").fill("  After   6 PM ");
         });
         check("gift: Create Order has a tick 'Add a gift' that opens a box for the gift and a size from XS to XXL, and asks what the gift is", refused === '0|Write what the gift is, or untick "Add a gift".|No size,XS,S,M,L,XL,XXL', refused);
         const onPage = await flat(main(staff).locator("[data-order-gift]"));
         check("gift: it is saved on the order and said on its page", order(g, "gift_note || '|' || gift_size") === "Silk scarf|M" && onPage === "Gift Silk scarf (size M)", order(g, "gift_note || '|' || gift_size") + " " + onPage);
+        {
+          // The customer's delivery time typed on Create Order: on the order, and printed on its AWB.
+          const timeOnPage = await flat(main(staff).locator("[data-order-delivery-time]"));
+          const paper = await boss.context().newPage();
+          await paper.goto(`${BASE}/awb?ids=${g}`);
+          await paper.locator("[data-awb-instruction] [data-awb-delivery-time]").first().waitFor();
+          const onLabel = await flat(paper.locator("[data-awb-instruction]").first());
+          // The label stays one half of the sheet: nothing is pushed out of it.
+          const inside = await paper.locator("[data-awb-copy]").first().evaluate((copy) => {
+            const all = copy.getBoundingClientRect();
+            const foot = copy.querySelector(".awb-foot").getBoundingClientRect();
+            const line = copy.querySelector("[data-awb-delivery-time]").getBoundingClientRect();
+            return foot.bottom <= all.bottom + 1 && line.height > 8 && line.bottom <= foot.top + 1;
+          });
+          await paper.close();
+          check("delivery time: typed on Create Order, it is saved with the order, said on its page, and printed in bold on its AWB above the instructions",
+            order(g, "delivery_time") === "After 6 PM" && timeOnPage === "Customer's delivery time After 6 PM" && onLabel.startsWith("Delivery time: After 6 PM Instructions:") && inside,
+            [order(g, "delivery_time"), timeOnPage, onLabel, inside].join(" | "));
+        }
         await boss.goto(`${BASE}/orders?view=board`);
         await cardOf(g).waitFor();
         const iconOn = `${await cardOf(g).locator("[data-card-gift]").count()}|${await cardOf(g).locator("[data-card-gift]").getAttribute("title")}|${await cardOf(y).locator("[data-card-gift]").count()}`;
