@@ -41,6 +41,7 @@ import { getPrefs } from "@/lib/settings";
 import { waitingForStock } from "@/lib/shelf";
 import { addOrderNote } from "../actions";
 import { backButtonLook } from "@/components/back-button";
+import { EditDeliveryTime } from "../delivery-time-edit";
 import { BackToOrders } from "../list-place";
 import type { OrderCard } from "../order-actions";
 import {
@@ -474,6 +475,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
       cod: cod.toFixed(2),
       shippingFee: delivery.toFixed(2),
       instruction: order.instruction ?? "",
+      deliveryTime: order.deliveryTime ?? "",
       giftNote: order.giftNote ?? "",
       giftSize: order.giftSize ?? "",
     },
@@ -990,6 +992,18 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                   <dd>{order.instruction}</dd>
                 </div>
               )}
+              {/* When the customer wants it: always there, so it can be typed here. */}
+              <div className={detail} data-order-delivery-time>
+                <dt className="text-stone-500">Customer&apos;s delivery time</dt>
+                <dd>
+                  {order.deliveryTime ? (
+                    <span className="font-semibold">{order.deliveryTime}</span>
+                  ) : (
+                    <span className="text-stone-400">—</span>
+                  )}
+                  <EditDeliveryTime orderId={order.id} name={name} deliveryTime={order.deliveryTime} />
+                </dd>
+              </div>
               {order.giftNote && (
                 <div className={detail} data-order-gift>
                   <dt className="text-stone-500">Gift</dt>

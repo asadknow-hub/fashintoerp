@@ -392,6 +392,9 @@ export const orders = pgTable(
     codAmount: money("cod_amount").notNull().default("0"),
     // What the courier should know: "call before coming", "leave at reception".
     instruction: text("instruction"),
+    // When the customer wants the parcel ("After 6 PM", "Tomorrow morning"),
+    // as it was said: typed by hand, for the rider and the office to read.
+    deliveryTime: text("delivery_time"),
     // The steps after an order is taken: entered in the courier's portal
     // (with which company), handed over, and delivered. The charge is what
     // the courier billed for this delivery, confirmed when it is delivered.

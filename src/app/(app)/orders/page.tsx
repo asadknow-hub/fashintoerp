@@ -48,6 +48,7 @@ import { RememberList } from "./list-place";
 import { OrderActions, type OrderCard } from "./order-actions";
 import { BoardCities } from "./board-cities";
 import { BoardFilter } from "./board-filter";
+import { BoardMap } from "./board-map";
 import { OrderBoard } from "./order-board";
 import { EditInstruction } from "./instruction-edit";
 import { FindDuplicates } from "./find-duplicates";
@@ -354,6 +355,7 @@ export default async function OrdersPage({
         starredByName: orders.starredByName,
         ref: orders.trackingNumber,
         instruction: orders.instruction,
+        deliveryTime: orders.deliveryTime,
         // The latest note on the order.
         notes: sql<string | null>`(
           select n.body from order_notes n
@@ -677,6 +679,7 @@ export default async function OrdersPage({
     packing: packing(row),
     gift: row.giftNote ? giftWords(row.giftNote, row.giftSize) : null,
     star: starOf(row),
+    deliveryTime: row.deliveryTime,
     ...(board && { pictures: pictures(row.id) }),
     // The board's pop-up shows the rest of the order too.
     ...(board && {
@@ -689,6 +692,7 @@ export default async function OrdersPage({
         street: row.street,
         address: row.shippingAddress,
         instruction: row.instruction,
+        deliveryTime: row.deliveryTime,
         products: [...(contents.get(row.id)?.products ?? [])],
         codPlain:
           row.payment === "cod" || row.exchangeOfId ? Number(row.codAmount).toFixed(2) : null,
@@ -855,6 +859,7 @@ export default async function OrdersPage({
             <FindDuplicates />
             <CompareSnapshot />
             <ExportAwb waiting={awbWaiting} />
+            <BoardMap />
             <CreateAwb />
             <ScanPack />
           </div>

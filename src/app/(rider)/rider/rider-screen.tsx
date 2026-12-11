@@ -53,6 +53,8 @@ export type RiderOrderCard = {
   // in it). Nothing when even the city is not known.
   spot: { lat: number; lon: number; name: string; city: string; rough: boolean } | null;
   instruction: string | null;
+  // When the customer wants the parcel, as the office wrote it.
+  deliveryTime: string | null;
   // It replaces an earlier order: the old pieces come back with the rider.
   exchange: boolean;
   // Starred by the office: the highest priority, first in its list.
@@ -229,6 +231,14 @@ function RiderOrder({
             </li>
           ))}
         </ul>
+        {order.deliveryTime && (
+          <p
+            className="rounded-lg bg-sky-50 px-2.5 py-1.5 text-xs font-semibold text-sky-900"
+            data-rider-delivery-time
+          >
+            Deliver: {order.deliveryTime}
+          </p>
+        )}
         {order.instruction && (
           <p className="rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-900">
             {order.instruction}

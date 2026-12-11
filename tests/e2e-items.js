@@ -451,7 +451,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await sForm.locator('button:has-text("Save")').click();
     await sForm.waitFor({ state: "detached" });
     const sSaved = sql(`select c.phone || '|' || o.instruction from orders o join customers c on c.id = o.customer_id where o.id = '${kept}'`);
-    check("staff: can correct every detail of an order, but not delete it", sFields === "ref,orderDate,cod,shippingFee,name,phone,phone2,country,city,area,street,instruction,giftAsked,giftNote" && sDelete === 0 && sSaved === "0551230012|Call before coming" && (await main(staff).locator('button[aria-label="Edit customer and shipping details"]').count()) === 1, sFields + " / " + sDelete + " / " + sSaved);
+    check("staff: can correct every detail of an order, but not delete it", sFields === "ref,orderDate,cod,shippingFee,name,phone,phone2,country,city,area,street,instruction,deliveryTimeAsked,deliveryTime,giftAsked,giftNote" && sDelete === 0 && sSaved === "0551230012|Call before coming" && (await main(staff).locator('button[aria-label="Edit customer and shipping details"]').count()) === 1, sFields + " / " + sDelete + " / " + sSaved);
     const stockWas = Number(sql("select stock from variants where sku = 'LS-BLA-S'"));
     await main(staff).locator('[data-order-items] button:has-text("Edit items")').click();
     const sBox = staff.locator("[data-items-editor]:visible");
@@ -3291,7 +3291,8 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     const s2 = parcel("FOSCAN2");
     const s3 = parcel("FOSCAN3", ", status, cancelled_at", ", 'cancelled', now()");
     const s4 = parcel("FOSCAN4", ", pack_hold_at, pack_hold_by_name", ", now(), 'Someone'");
-    const all = [s1, s2, s3, s4].map((id) => `'${id}'`).join(", ");
+    const s5 = parcel("FOSCAN5");
+    const all = [s1, s2, s3, s4, s5].map((id) => `'${id}'`).join(", ");
     const awb = (id) => "FL" + sql(`select number from orders where id = '${id}'`).padStart(8, "0");
     const packing = (id) => order(id, "(packed_at is not null) || '|' || coalesce(packed_by_name, 'nobody')");
     // What is typed (a hand scanner types the number and presses Enter), and what the pop-up says to it.
@@ -3328,7 +3329,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
 
     // With a camera: the browser's camera shows a picture of the label of
     // s1, the way a phone held over the parcel sees it.
-    sql(`update orders set packed_at = null, packed_by_name = null where id = '${s1}'`);
+    sql(`update orders set packed_at = null, packed_by_name = null, delivery_time = 'After 6 PM' where id = '${s1}'`);
     const film = `${os.tmpdir()}/awb-film-${crypto.randomUUID()}.mjpeg`;
     const label = await boss.context().newPage();
     await label.goto(`${BASE}/awb?ids=${s1}`);
@@ -3336,34 +3337,64 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     const bars = await label.locator("svg[data-awb-bars]").first().boundingBox();
     fs.writeFileSync(film, await label.screenshot({ type: "jpeg", quality: 80, clip: { x: Math.max(0, bars.x - 170), y: Math.max(0, bars.y + bars.height / 2 - 180), width: 640, height: 360 } }));
     await label.close();
-    // Without the camera turned on here: a photo of the label, as the
-    // phone's own camera app takes it (the whole label, the barcode at its top).
+    // A photo of the label, as the phone's own camera app takes it (the
+    // whole label, the barcode at its top), and one with no barcode on it:
+    // for the rider's scan below.
+    const photo = `${os.tmpdir()}/awb-photo-${crypto.randomUUID()}.jpg`;
+    const blank = `${os.tmpdir()}/awb-blank-${crypto.randomUUID()}.jpg`;
     {
-      const photo = `${os.tmpdir()}/awb-photo-${crypto.randomUUID()}.jpg`;
-      const blank = `${os.tmpdir()}/awb-blank-${crypto.randomUUID()}.jpg`;
       const paper = await boss.context().newPage();
       await paper.goto(`${BASE}/awb?ids=${s2}`);
       await paper.locator("svg[data-awb-bars]").first().waitFor();
       fs.writeFileSync(photo, await paper.locator("[data-awb-copy]").first().screenshot({ type: "jpeg", quality: 80 }));
       fs.writeFileSync(blank, await paper.locator("[data-awb-receiver]").first().screenshot({ type: "jpeg", quality: 80 }));
       await paper.close();
+    }
+    // "This can't be packed" (where "Take a photo of the barcode instead"
+    // was): the pop-up turns red, and what is scanned goes on hold for packing.
+    {
+      const holding = (id) => order(id, "(pack_hold_at is not null) || '|' || coalesce(pack_hold_by_name, 'nobody') || '|' || (packed_at is not null)");
       await boss.goto(`${BASE}/orders?view=board`);
       await boss.locator("main:visible [data-scan-pack]").click();
       const pop = dialog(boss);
       await pop.locator('[data-scanner]:not([data-scan-camera="starting"])').waitFor();
-      const give = async (file) => {
-        const before = await pop.locator("[data-scan-line]").count();
-        await pop.locator("[data-scan-photo]").setInputFiles(file);
-        await pop.locator("[data-scan-line]").nth(before).waitFor();
-        return `${await pop.locator("[data-scan-result]").getAttribute("data-scan-result")}: ${await flat(pop.locator("[data-scan-result]"))}`;
-      };
-      const fromPhoto = await give(photo);
-      const fromBlank = await give(blank);
-      check("scan to pack: with no camera here, a photo of the label is read instead; a photo with no barcode says so", (await flat(pop.locator("label:has([data-scan-photo])"))) === "Take a photo of the barcode instead" && fromPhoto === `note: FOSCAN2 · Scan Customer is already packed (by ${bossName}).` && fromBlank.startsWith("error: No barcode found in that photo."), fromPhoto + " | " + fromBlank);
+      const glow = () => pop.locator("[data-scanner]").evaluate((box) => getComputedStyle(box).boxShadow !== "none");
+      const way = async () => `${await pop.locator("[data-scanner]").getAttribute("data-scan-way")}|${await flat(pop.locator("[data-scan-other]"))}|${await pop.locator("[data-scan-red]").count()}|${await glow()}`;
+      const plain = `${await way()}|${await pop.locator("[data-scan-photo]").count()}`;
+      await pop.locator("[data-scan-other]").click();
+      await pop.locator('[data-scanner][data-scan-way="red"]').waitFor();
+      const red = `${await way()} / ${await flat(pop.locator("[data-scan-red]"))}`;
+      check("scan to pack: This can't be packed stands where the photo button was; pressed, the pop-up glows red and says what a scan does now",
+        plain === "plain|This can't be packed|0|false|0" && red === "red|Back to packing|1|true / CAN'T BE PACKED: what you scan now goes on hold for packing.",
+        plain + " / " + red);
+      const fresh = await typeIn(pop, awb(s5));
+      const freshRed = await pop.locator("[data-scan-result][data-scan-result-red]").count();
+      const wasPacked = await typeIn(pop, awb(s4));
+      const twice = await typeIn(pop, awb(s4));
+      const cancelled = await typeIn(pop, awb(s3));
+      const counted = await flat(pop.locator("[data-scan-count]"));
+      const held = `${holding(s5)} / ${holding(s4)} / ${holding(s3)}`;
+      check("scan to pack, can't be packed: the parcel scanned goes on hold for packing, by the one who scanned (one marked as packed is no longer); one already on hold or cancelled says so",
+        fresh === "ok: FOSCAN5 · Scan Customer is on hold for packing." && freshRed === 1 && wasPacked === "ok: FOSCAN4 · Scan Customer is on hold for packing (it is no longer marked as packed)." && twice === `note: FOSCAN4 · Scan Customer is already on hold for packing (by ${bossName}).` && cancelled === "error: FOSCAN3 · Scan Customer is cancelled: nothing to hold." && counted === "0 packed · 2 on hold now" && held === `true|${bossName}|false / true|${bossName}|false / false|nobody|false` && sql(`select string_agg(summary, ' / ' order by order_id = '${s5}' desc) from audit_log where order_id in ('${s4}', '${s5}') and action = 'order.pack_hold'`) === "Put on hold for packing (scanned as can't be packed) / Put on hold for packing (scanned as can't be packed), and no longer marked as packed",
+        [fresh, wasPacked, twice, cancelled, counted, held].join(" | "));
+      // Back to packing: the red is gone, and a scan packs again.
+      await pop.locator("[data-scan-other]").click();
+      await pop.locator('[data-scanner][data-scan-way="plain"]').waitFor();
+      const back = await way();
+      const packedNow = await typeIn(pop, awb(s5));
+      const both = await flat(pop.locator("[data-scan-count]"));
       await boss.keyboard.press("Escape");
       await pop.waitFor({ state: "hidden" });
-      fs.rmSync(photo, { force: true });
-      fs.rmSync(blank, { force: true });
+      // Opened again, it starts as plain packing.
+      await pop.locator("[data-scan-red]").waitFor({ state: "detached" });
+      await boss.locator("main:visible [data-scan-pack]").click();
+      await pop.locator('[data-scanner]:not([data-scan-camera="starting"])').waitFor();
+      const opened = await pop.locator("[data-scanner]").getAttribute("data-scan-way");
+      await boss.keyboard.press("Escape");
+      await pop.waitFor({ state: "hidden" });
+      check("scan to pack: Back to packing takes the red away, and a scan packs again; opened anew, the pop-up is plain",
+        back === "plain|This can't be packed|0|false" && packedNow === "ok: FOSCAN5 · Scan Customer is packed (it was on hold for packing)." && both === "1 packed · 2 on hold now" && holding(s5) === `false|nobody|true` && opened === "plain",
+        [back, packedNow, both, holding(s5), opened].join(" | "));
     }
     const seeing = await chromium.launch({ args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", `--use-file-for-fake-video-capture=${film}`] });
     try {
@@ -3390,6 +3421,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       await rider.click("button[type=submit]");
       await rider.waitForURL(BASE + "/rider");
       await rider.locator('[data-rider-list="waiting"] [data-rider-order="FOSCAN1"]').waitFor();
+      check("delivery time: the rider sees when the customer wants the parcel, on its card", (await flat(rider.locator('[data-rider-order="FOSCAN1"] [data-rider-delivery-time]'))) === "Deliver: After 6 PM");
       const button = await flat(rider.locator("[data-rider-scan]"));
       await rider.locator("[data-rider-scan]").click();
       const pop = dialog(rider);
@@ -3397,6 +3429,16 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       const picked = await flat(pop.locator('[data-scan-result="ok"] span').first());
       const state = order(s1, "status || '|' || (dispatched_at is not null)");
       check("rider scan: the rider's camera reads a parcel of theirs, and it is picked up", button === "Scan a parcel to pick it up" && picked === "FOSCAN1 is picked up." && state === "shipped|true" && sql(`select summary from audit_log where order_id = '${s1}' and action = 'order.dispatched'`) === "Picked up by the rider Bilal Rider", [button, picked, state].join(" | "));
+      // A photo of a label, where the camera can't be turned on.
+      const give = async (file) => {
+        const before = await pop.locator("[data-scan-line]").count();
+        await pop.locator("[data-scan-photo]").setInputFiles(file);
+        await pop.locator("[data-scan-line]").nth(before).waitFor();
+        return `${await pop.locator("[data-scan-result]").getAttribute("data-scan-result")}: ${await flat(pop.locator("[data-scan-result]"))}`;
+      };
+      const fromPhoto = await give(photo);
+      const fromBlank = await give(blank);
+      check("rider scan: a photo of the label is read instead of the camera; a photo with no barcode says so", (await flat(pop.locator("label:has([data-scan-photo])"))) === "Take a photo of the barcode instead" && (await pop.locator("[data-scan-other]").count()) === 0 && fromPhoto === "error: This parcel is not on your list." && fromBlank.startsWith("error: No barcode found in that photo."), fromPhoto + " | " + fromBlank);
       const notMine = await typeIn(pop, awb(s2));
       const already = await typeIn(pop, awb(s1));
       check("rider scan: a parcel that is not the rider's is refused, and one already picked up says so", notMine === "error: This parcel is not on your list." && already.startsWith("note: FOSCAN1 is already picked up.") && order(s2, "status || '|' || coalesce(rider_name, 'no rider')") === "new|no rider", notMine + " | " + already);
@@ -3409,6 +3451,8 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     } finally {
       await seeing.close();
       fs.rmSync(film, { force: true });
+      fs.rmSync(photo, { force: true });
+      fs.rmSync(blank, { force: true });
     }
     sql(`delete from audit_log where order_id in (${all})`);
     sql(`delete from orders where id in (${all})`);
@@ -3836,6 +3880,200 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     sql(`delete from orders where id in ('${one}', '${owners}')`);
     sql(`update variants set stock = ${stockWas} where sku = 'LS-BLA-S'`);
     check("stop at zero: switched off again, orders are taken as before", flag() === "f");
+  }
+
+  /* ---------- An order's "Customer's delivery time": on the order page, in Edit Order and on the board ---------- */
+  {
+    const who = sql("insert into customers (name, phone) values ('Time Customer', '0501119601') returning id").split("\n")[0];
+    const piece = sql("select id from variants order by sku limit 1");
+    const t1 = sql(`insert into orders (customer_id, payment, total, cod_amount, tracking_number, country, city, area, street) values ('${who}', 'cod', 99, 99, 'FO996001', 'United Arab Emirates', 'Dubai', 'Dubai Marina', 'Tower 1') returning id`).split("\n")[0];
+    sql(`insert into order_items (order_id, variant_id, quantity, unit_price) values ('${t1}', '${piece}', 1, 99)`);
+    const time = () => order(t1, "coalesce(delivery_time, '-')");
+    const history = () => sql(`select string_agg(summary, ' / ' order by at) from audit_log where order_id = '${t1}' and summary like '%delivery time%'`);
+    const ask = boss.locator("[data-ask]");
+
+    // The order page: empty at first, typed with the pencil.
+    await boss.goto(`${BASE}/orders/${t1}`);
+    const row = main(boss).locator("[data-order-delivery-time]");
+    await row.waitFor();
+    const empty = await flat(row);
+    await row.locator("[data-edit-delivery-time]").click();
+    await ask.waitFor();
+    const question = await flat(ask.locator("[data-ask-text]"));
+    await ask.locator("[data-ask-input]").fill("  After   6 PM ");
+    await ask.locator("[data-ask-yes]").click();
+    await row.locator("text=After 6 PM").waitFor();
+    check("delivery time: the order page has a Customer's delivery time, empty at first and typed with its pencil; the order's history says so",
+      empty === "Customer's delivery time —" && question.startsWith("When does the customer want Order FO996001 delivered?") && time() === "After 6 PM" && history() === "Edited: customer's delivery time empty → After 6 PM",
+      [empty, question, time(), history()].join(" | "));
+
+    // Edit Order has it too.
+    await main(boss).locator('button[aria-label="Edit this order"]').click();
+    const form = boss.locator("[data-edit-order]:visible");
+    await form.waitFor();
+    const inForm = await form.locator("[name=deliveryTime]").inputValue();
+    await form.locator("[name=deliveryTime]").fill("Tomorrow morning");
+    await form.locator('button:has-text("Save")').click();
+    await form.waitFor({ state: "detached" });
+    await row.locator("text=Tomorrow morning").waitFor();
+    check("delivery time: Edit Order shows it and saves a new one",
+      inForm === "After 6 PM" && time() === "Tomorrow morning" && /customer's delivery time After 6 PM → Tomorrow morning/.test(history()),
+      [inForm, time(), history()].join(" | "));
+
+    // The board: on the card, and in the order's pop-up with a pencil.
+    await boss.goto(`${BASE}/orders?view=board&q=FO996001`);
+    const card = boss.locator('[data-board]:visible [data-card]:has-text("FO996001")');
+    await card.waitFor();
+    const onCard = await flat(card.locator("[data-card-delivery-time]"));
+    await card.locator('button[aria-label="Open order FO996001"]').click();
+    const peek = dialog(boss);
+    const fact = peek.locator("[data-facts-delivery-time]");
+    await fact.waitFor();
+    const inPopup = `${await flat(fact)}|${await fact.locator('[data-copy="delivery time"]').count()}`;
+    await fact.locator("[data-edit-delivery-time]").click();
+    await ask.waitFor();
+    await ask.locator("[data-ask-input]").fill("");
+    await ask.locator("[data-ask-yes]").click();
+    await ask.waitFor({ state: "detached" });
+    await card.locator("[data-card-delivery-time]").waitFor({ state: "detached" });
+    const emptied = `${await flat(fact)}|${time()}`;
+    await peek.locator('button:has-text("Close")').click();
+    await peek.waitFor({ state: "hidden" });
+    check("delivery time: the board shows it on the order's card and in its pop-up, where it can be changed or emptied",
+      onCard === "Tomorrow morning" && inPopup === "Customer's delivery time Tomorrow morning|1" && emptied === "Customer's delivery time —|-",
+      [onCard, inPopup, emptied].join(" | "));
+
+    sql(`delete from audit_log where order_id = '${t1}'`);
+    sql(`delete from orders where id = '${t1}'`);
+    sql(`delete from customers where id = '${who}'`);
+  }
+
+  /* ---------- Order Board: the map of the orders nobody has yet, to give them to a rider or a delivery company ---------- */
+  {
+    const bilal = sql("select id from users where email = 'bilal.rider@example.com'");
+    const company = sql("select id || '|' || name from delivery_companies where active order by name limit 1").split("|");
+    const who = sql("insert into customers (name, phone) values ('Map Pick Customer', '0501119501') returning id").split("\n")[0];
+    const piece = sql("select id from variants order by sku limit 1");
+    const made = (name, city, area, columns = "", values = "") => {
+      const id = sql(`insert into orders (customer_id, payment, total, cod_amount, tracking_number, country, city, area, street${columns}) values ('${who}', 'cod', 99, 99, '${name}', 'United Arab Emirates', '${city}', '${area}', 'Tower 1'${values}) returning id`).split("\n")[0];
+      sql(`insert into order_items (order_id, variant_id, quantity, unit_price) values ('${id}', '${piece}', 1, 99)`);
+      return id;
+    };
+    const m1 = made("FOMAP1", "Dubai", "Jumeirah Village Circle");
+    const m2 = made("FOMAP2", "Dubai", "Jumeirah Village Circle");
+    const m3 = made("FOMAP3", "Dubai", "Jumeirah Village Circle", ", pack_hold_at, pack_hold_by_name", ", now(), 'Someone'");
+    const m4 = made("FOMAP4", "Sharjah", "Al Majaz");
+    const m5 = made("FOMAP5", "Somewhere Else", "Nowhere Land");
+    // Its area says one place, its street address another far from it.
+    const m6 = made("FOMAP6", "Dubai", "Dubai Investment Park");
+    sql(`update orders set street = 'Villa 12, Mushrif', delivery_time = 'After 6 PM' where id = '${m6}'`);
+    // (Roads, squares and builders named after places far away are not a doubt.)
+    sql(`update orders set street = 'Nakheel Villas, Sheikh Zayed Road, near Baniyas Square' where id = '${m1}'`);
+    const all = [m1, m2, m3, m4, m5, m6].map((id) => `'${id}'`).join(", ");
+    const state = (id) => order(id, "status || '|' || coalesce(rider_name, '-') || '|' || coalesce(delivery_company_id::text, '-') || '|' || (pack_hold_at is not null)");
+
+    await boss.goto(`${BASE}/orders?view=board`);
+    await boss.locator("main:visible [data-board-map]").click();
+    const box = dialog(boss);
+    await box.locator("[data-map-ready]").waitFor();
+    const dot = (name) => box.locator(`[data-map-spot="${name}"]`);
+    await dot("Jumeirah Village Circle").waitFor();
+    const group = (title) => box.locator(`[data-map-group="${title}"]`);
+    const rowNames = async () => (await box.locator("[data-map-order]").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-map-order")))).join();
+    const dotSaid = async (name) => `${await dot(name).getAttribute("data-map-count")}|${await dot(name).getAttribute("data-map-ticked")}|${await dot(name).getAttribute("data-map-kind")}`;
+    const newNow = sql("select count(*) from orders where status = 'new'");
+    const listed = await box.locator("[data-map-order]").count();
+    const offGroup = await rowNames().then(() => group("Not on the map").locator('[data-map-order="FOMAP5"]').count());
+    const first = `${await dotSaid("Jumeirah Village Circle")} / ${await dotSaid("Al Majaz")} / ${await flat(box.locator("[data-map-chosen]"))} / ${await box.locator("[data-map-assign]").isDisabled()}`;
+    check("board map: the button opens a map of every order that is still New (on hold for packing too), one dot for each area with its number of orders; an order whose area is not on the map is listed apart",
+      (await flat(boss.locator("main:visible [data-board-map]"))) === "Map" && String(listed) === newNow && first === "3|0|new / 1|0|new / No order ticked yet / true" && offGroup === 1 && (await flat(group("Jumeirah Village Circle, Dubai").locator("[data-map-group-count]"))) === "0 of 3",
+      `${listed} ${newNow} | ${first} | ${offGroup}`);
+
+    // An order whose street address names a place far from its area: flagged.
+    {
+      const doubts = box.locator("[data-map-doubts]");
+      const warned = await flat(doubts);
+      const clash = await flat(box.locator('[data-map-order="FOMAP6"] [data-map-clash]'));
+      const calm = await box.locator('[data-map-order="FOMAP1"] [data-map-clash]').count();
+      const onDot = `${await dot("Dubai Investment Park").getAttribute("data-map-doubt")}|${await dot("Jumeirah Village Circle").getAttribute("data-map-doubt")}`;
+      const timeSaid = await flat(box.locator('[data-map-order="FOMAP6"] [data-map-delivery-time]'));
+      await doubts.click();
+      await box.locator('[data-map-doubts="on"]').waitFor();
+      const only = await box.locator("[data-map-order]").evaluateAll((rows) => rows.length > 0 && rows.every((row) => row.querySelector("[data-map-clash]")) && rows.some((row) => row.getAttribute("data-map-order") === "FOMAP6"));
+      await doubts.click();
+      await box.locator('[data-map-doubts="off"]').waitFor();
+      check("board map: an order whose street address names a place far from its area is flagged, on its dot and in the list, with a button that shows only those; its delivery time is on its line",
+        /the area and the street address do not match/.test(warned) && /^The area is Dubai Investment Park, but the street address \(“Villa 12, Mushrif”\) names .*Mushrif.*, about \d+ km away\. Check which one is right\.$/.test(clash) && calm === 0 && onDot === "true|null" && only === true && String(await box.locator("[data-map-order]").count()) === newNow && timeSaid === "After 6 PM",
+        [warned, clash, calm, onDot, only, timeSaid].join(" | "));
+    }
+
+    // Two dots clicked one after the other: the orders of the first stay ticked though they are no
+    // longer listed. The map says where the ticked orders are, and asks before giving out the unseen ones.
+    {
+      await dot("Jumeirah Village Circle").click();
+      await box.locator("[data-map-all]").waitFor();
+      await dot("Al Majaz").click();
+      await box.locator('[data-map-order="FOMAP4"]').waitFor();
+      const where = `${await rowNames()} / ${await flat(box.locator("[data-map-chosen]"))} / ${await flat(box.locator("[data-map-where]"))}`;
+      await box.locator("[data-map-to]").selectOption(`r:${bilal}`);
+      await box.locator("[data-map-assign]").click();
+      const ask = boss.locator("[data-ask]");
+      await ask.waitFor();
+      const asked = await flat(ask.locator("[data-ask-text]"));
+      await ask.locator("[data-ask-no]").click();
+      await ask.waitFor({ state: "detached" });
+      const untouched = `${state(m1)} / ${state(m4)} / ${await box.locator("[data-map-said]").count()}`;
+      await box.locator("[data-map-untick]").click();
+      const cleared = `${await flat(box.locator("[data-map-chosen]"))} / ${await box.locator("[data-map-where]").count()} / ${await box.locator("[data-map-untick]").count()}`;
+      check("board map: orders ticked at one dot stay ticked when another dot is clicked, and the map says so: where the ticked orders are, a question before the unseen ones are given out, and Untick all",
+        where === "FOMAP4 / 4 orders ticked / Jumeirah Village Circle 3 · Al Majaz 1" && asked.startsWith("3 ticked orders are not in the list shown now: Jumeirah Village Circle 3.") && asked.endsWith("Give all 4 ticked orders (Jumeirah Village Circle 3 · Al Majaz 1) to Bilal Rider?") && untouched === "new|-|-|false / new|-|-|false / 0" && cleared === "No order ticked yet / 0 / 0",
+        [where, asked, untouched, cleared].join(" | "));
+    }
+
+    // A click on a dot: only its orders are listed, all ticked. One is unticked, and the rest go to a rider.
+    await dot("Jumeirah Village Circle").click();
+    await box.locator("[data-map-all]").waitFor();
+    const picked = `${await rowNames()} / ${await flat(box.locator("[data-map-chosen]"))} / ${await dotSaid("Jumeirah Village Circle")} / ${await box.locator('[data-map-order="FOMAP3"] [data-map-hold]').count()}`;
+    await box.locator('[data-map-order="FOMAP3"] input').uncheck();
+    await box.locator("[data-map-to]").selectOption(`r:${bilal}`);
+    await box.locator("[data-map-assign]").click();
+    await box.locator("[data-map-said]").waitFor();
+    const said = await flat(box.locator("[data-map-said]"));
+    await box.locator('[data-map-spot="Jumeirah Village Circle"][data-map-count="1"]').waitFor();
+    const afterRider = `${state(m1)} / ${state(m2)} / ${state(m3)} / ${await dotSaid("Jumeirah Village Circle")} / ${await flat(box.locator("[data-map-chosen]"))}`;
+    check("board map: a click on a dot lists its orders, ticked; the ticked ones are given to the rider chosen, each with its line in the Activity Log, and leave the map",
+      picked === "FOMAP1,FOMAP2,FOMAP3 / 3 orders ticked / 3|3|new / 1" && said === "2 orders given to Bilal Rider." && afterRider === `confirmed|Bilal Rider|-|false / confirmed|Bilal Rider|-|false / new|-|-|true / 1|0|hold / No order ticked yet` && sql(`select count(*) from audit_log where order_id in ('${m1}', '${m2}') and action = 'order.rider_assigned' and summary = 'Assigned to the rider Bilal Rider'`) === "2",
+      [picked, said, afterRider].join(" | "));
+
+    // To a delivery company: one place ticked as a whole, and an order that is not on the map.
+    await group("Al Majaz, Sharjah").locator("[data-map-group-tick]").click();
+    await box.locator('[data-map-order="FOMAP5"] input').check();
+    const two = await flat(box.locator("[data-map-chosen]"));
+    await box.locator("[data-map-to]").selectOption(`c:${company[0]}`);
+    await box.locator("[data-map-assign]").click();
+    await box.locator(`[data-map-said]:has-text("${company[1]}")`).waitFor();
+    const saidCompany = await flat(box.locator("[data-map-said]"));
+    await dot("Al Majaz").waitFor({ state: "detached" });
+    check("board map: orders are given to a delivery company the same way, a whole place at once or one by one",
+      two === "2 orders ticked" && saidCompany === `2 orders given to ${company[1]}.` && state(m4) === `confirmed|-|${company[0]}|false` && state(m5) === `confirmed|-|${company[0]}|false` && sql(`select count(*) from audit_log where order_id in ('${m4}', '${m5}') and action = 'order.portal'`) === "2" && (await box.locator('[data-map-order="FOMAP5"]').count()) === 0,
+      [two, saidCompany, state(m4), state(m5)].join(" | "));
+
+    // Someone cancels an order while it is ticked here: it is left as it is, and said.
+    await box.locator('[data-map-order="FOMAP3"] input').check();
+    sql(`update orders set status = 'cancelled', cancelled_at = now() where id = '${m3}'`);
+    await box.locator("[data-map-to]").selectOption(`r:${bilal}`);
+    await box.locator("[data-map-assign]").click();
+    await box.locator("[data-map-problem]").waitFor();
+    const stale = `${await flat(box.locator("[data-map-said]"))} / ${state(m3)}`;
+    check("board map: an order someone else moved meanwhile is not given, and the map says which one",
+      stale.startsWith("No order was given to Bilal Rider. FOMAP3: ") && stale.endsWith("/ cancelled|-|-|true") && (await box.locator('[data-map-order="FOMAP3"]').count()) === 0,
+      stale);
+    await boss.keyboard.press("Escape");
+    await box.waitFor({ state: "hidden" });
+
+    sql(`delete from audit_log where order_id in (${all})`);
+    sql(`delete from orders where id in (${all})`);
+    sql(`delete from customers where id = '${who}'`);
   }
 
   /* ---------- Order Board: what can be packed from the shelf (the clipboard button of a list) ---------- */

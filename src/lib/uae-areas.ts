@@ -240,3 +240,172 @@ export function areaSpot(
   }
   return null;
 }
+
+// ---- An area and a street address that do not agree ----
+//
+// "Dubai Investment Park" as the area, and "Mushrif" in the street address:
+// one of the two is wrong, and the parcel goes to the wrong side of town.
+// This looks for the name of a known area written in the street address
+// that is far from the order's own area. It only speaks when it is sure:
+// a building, road, mall or school named after a place is left alone, a
+// name that is also near the area is fine, and so is a street address that
+// names the area itself or one next to it.
+
+// How far apart two places must be before they are called different.
+const CLASH_KM = 12;
+
+// What may follow a place's name when it is a building, a road or a shop
+// named after the place, not the place.
+const NAMED_AFTER =
+  /^(road|rd|street|st|avenue|ave|boulevard|blvd|lane|tower|towers|building|bldg|mall|mosque|masjid|school|hospital|clinic|hotel|residence|residences|apartments|supermarket|hypermarket|center|centre|city center|city centre|plaza|square|sq|gate|view|views|living|park|pharmacy|bank|restaurant|cafe|cafeteria|metro|station|bridge|roundabout|signal|exit|highway|grocery|salon|nursery|medical|laundry|bakery|gym|club|police|municipality|coop|cooperative|society|petrol)\b/;
+
+// A name of the list that is a road, a building or a person's name: it is
+// written in addresses everywhere, so it says nothing of where.
+const NOT_A_PLACE =
+  /\b(road|rd|street|st|mosque|masjid|highway|bridge|mall|sheikh|shaikh|sheik|hotel|hospital|school|college|stadium|grand)\b/;
+
+// Well-known names that the rules below would leave out (their words are
+// common ones, or the name is short), and that are safe to look for.
+const SURE_NAMES = new Set([
+  "business bay", "international city", "motor city", "damac hills", "dubai hills", "dubai sports city",
+  "reem island", "yas island", "tilal city", "deira", "satwa", "warqa", "quoz", "nahda", "majaz", "rolla",
+]);
+// A name of the list that is a building: looked for only when it is one
+// of the well-known areas ("Jumeirah Lake Towers").
+const A_BUILDING = /\b(tower|towers|building|buildings|residence|residences|plaza|apartments)\b/;
+
+// Names of one word that are also companies and buildings.
+const ALSO_A_BRAND = new Set(["nakheel", "emirates", "etihad", "emaar", "damac"]);
+
+// What may follow a name of one word when it is meant as the place
+// ("Mushrif 2", "Qusais industrial 3", "Mirdif villa 8", "Mushrif Dubai").
+// Anything else after it ("Jumeirah Living", "Baniyas Square") is the name
+// of something, so it is left alone.
+const MEANT_AS_PLACE =
+  /^(\d+|industrial|residential|area|villa|flat|apartment|apt|house|room|office|shop|unit|floor|near|behind|opposite|opp|beside|next|dubai|sharjah|ajman|abu dhabi|ras khaimah|fujairah|umm quwain|uae)\b/;
+
+// Words that are in the names of many places, and say nothing of where.
+const COMMON = new Set([
+  ...PLAIN,
+  "industrial", "centre", "center", "community", "green", "garden", "gardens", "park", "business",
+  "district", "zone", "free", "sector", "block", "phase", "east", "west", "north", "south", "central",
+  "residential", "commercial", "market", "souq", "souk", "hills", "heights", "island", "beach", "bay",
+  "international", "sports", "motor", "golf", "media", "internet", "academic", "studio", "city", "land",
+  "oasis", "villas", "homes", "courtyard", "square", "gate", "view", "views", "lake", "lakes", "creek",
+  "corniche", "downtown", "uptown", "main", "first", "second",
+]);
+
+type Named = { bare: string; words: number; single: boolean; places: { name: string; city: string; lat: number; lon: number }[] };
+let namedPlaces: Map<string, Named> | null = null;
+
+// Every name of the list that is sure enough to be looked for in a street
+// address, with every place that has it.
+function placesByName() {
+  if (namedPlaces) return namedPlaces;
+  const known = new Set<string>();
+  for (const city of MAP_CITIES) for (const name of UAE_AREAS[city.name] ?? []) known.add(bareKey(areaKey(name)));
+  const cities = new Set(MAP_CITIES.flatMap((city) => [areaKey(city.name), bareKey(areaKey(city.name))]));
+  const all = new Map<string, Named>();
+  for (const city of MAP_CITIES) {
+    for (const row of bookOf(city.name).rows) {
+      const bare = bareKey(areaKey(row[0]));
+      if (!bare || cities.has(bare) || NOT_A_PLACE.test(bare)) continue;
+      const words = bare.split(" ");
+      if (words.length === 1 && ALSO_A_BRAND.has(bare)) continue;
+      const telling = words.filter((word) => !COMMON.has(word) && !/^\d+$/.test(word));
+      // A name of one telling word has to be one people know, and long
+      // enough not to be a word of something else.
+      if (!SURE_NAMES.has(bare)) {
+        if (telling.length === 0) continue;
+        if (telling.length === 1 && (telling[0].length < 6 || !known.has(bare))) continue;
+        if (A_BUILDING.test(bare) && !known.has(bare)) continue;
+      }
+      const entry = all.get(bare) ?? { bare, words: words.length, single: words.length === 1, places: [] };
+      entry.places.push({ name: row[0], city: city.name, lat: row[1], lon: row[2] });
+      all.set(bare, entry);
+    }
+  }
+  namedPlaces = all;
+  return all;
+}
+
+export type AddressClash = {
+  // The area as the list has it, and the place the street address names.
+  area: string;
+  other: string;
+  km: number;
+};
+
+// The area and the street address of an order name two places that are
+// far apart. Nothing when they agree, or when it cannot be told.
+export function addressClash(
+  cityText: string | null | undefined,
+  areaText: string | null | undefined,
+  streetText: string | null | undefined,
+): AddressClash | null {
+  if (!areaText?.trim() || !streetText?.trim()) return null;
+  // Where the area is, from the area alone.
+  const here = areaSpot(cityText, areaText);
+  if (!here || here.rough) return null;
+  const areaSaid = ` ${bareKey(areaKey(areaText))} `;
+  const found: Named[] = [];
+  // Part by part, as the commas cut it ("Villa 12, Mushrif").
+  for (const part of streetText.split(/[,;|/\n\r]+|\s[-–—]\s/)) {
+    const words = areaKey(part)
+      .split(" ")
+      .map((word) => SHORT[word] ?? word)
+      .join(" ");
+    const text = ` ${bareKey(words)} `;
+    const said = new Set(text.trim().split(" "));
+    // The names written in it, the longest first: a name inside a longer
+    // one that was found ("Marina" in "Dubai Marina") is not looked at again.
+    const taken: { at: number; end: number }[] = [];
+    const names = [...placesByName().values()]
+      .filter((named) => said.has(named.bare.split(" ")[0]))
+      .sort((a, b) => b.bare.length - a.bare.length);
+    for (const named of names) {
+      const at = text.indexOf(` ${named.bare} `);
+      if (at < 0) continue;
+      const end = at + named.bare.length + 1;
+      if (taken.some((one) => at >= one.at && end <= one.end)) continue;
+      taken.push({ at, end });
+      const after = text.slice(end + 1).trim();
+      if (NAMED_AFTER.test(after)) continue;
+      if (named.single && after && !MEANT_AS_PLACE.test(after)) continue;
+      found.push(named);
+    }
+  }
+  let far: AddressClash | null = null;
+  for (const named of found) {
+    // The street address names the area itself.
+    if (areaSaid.includes(` ${named.bare} `) || ` ${named.bare} `.includes(areaSaid)) return null;
+    // The nearest place of that name.
+    let nearest = named.places[0];
+    let km = Infinity;
+    for (const place of named.places) {
+      const apart = kmBetween(place, here);
+      if (apart < km) {
+        km = apart;
+        nearest = place;
+      }
+    }
+    // It names a place that is the area or next to it: they agree.
+    if (km <= CLASH_KM) return null;
+    // A name of one word is taken as the place of this city only (many
+    // names are in more than one emirate, and on roads and squares).
+    if (named.single) {
+      const own = named.places.filter((place) => place.city === here.city);
+      if (own.length === 0) continue;
+      km = Infinity;
+      for (const place of own) {
+        const apart = kmBetween(place, here);
+        if (apart < km) {
+          km = apart;
+          nearest = place;
+        }
+      }
+    }
+    if (!far || km > far.km) far = { area: here.name, other: `${nearest.name}, ${nearest.city}`, km: Math.round(km) };
+  }
+  return far;
+}

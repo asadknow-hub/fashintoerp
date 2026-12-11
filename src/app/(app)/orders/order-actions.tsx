@@ -21,6 +21,7 @@ import {
   setOrderProgress,
   setOrderStar,
 } from "./actions";
+import { EditDeliveryTime } from "./delivery-time-edit";
 import { EditInstruction } from "./instruction-edit";
 import { deleteOwnAwb, printOwnAwb } from "./own-awb-actions";
 
@@ -111,6 +112,8 @@ export type OrderCard = {
   // Starred, the highest priority: when and by whom, written out. Nothing
   // when it has no star.
   star?: string | null;
+  // When the customer wants the parcel ("After 6 PM"), when it was said.
+  deliveryTime?: string | null;
   // The products in it, one picture each (none when a product has no photo
   // yet). Only the board shows them.
   pictures?: { name: string; src: string | null }[];
@@ -131,6 +134,8 @@ export type OrderFacts = {
   // The address as one line, for an old order saved without its parts.
   address: string | null;
   instruction: string | null;
+  // When the customer wants the parcel, as it was said.
+  deliveryTime: string | null;
   // What is in it, product by product: ["Linen Shirt", ["1 M Black", "2 S White"]].
   products: [string, string[]][];
   // The COD as a plain number ("159.00"), nothing when it was paid beforehand.
@@ -1220,6 +1225,14 @@ function Facts({ order, facts }: { order: OrderCard; facts: OrderFacts }) {
             {facts.instruction ?? <span className="font-normal text-stone-400">—</span>}
             {facts.instruction && <CopyButton text={facts.instruction} label="instruction" />}
             <EditInstruction orderId={order.id} name={order.name} instruction={facts.instruction} />
+          </dd>
+        </div>
+        <div className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-2 py-1.5" data-facts-delivery-time>
+          <dt className="text-xs leading-5 text-stone-500">Customer&apos;s delivery time</dt>
+          <dd className="min-w-0 font-semibold break-words">
+            {facts.deliveryTime ?? <span className="font-normal text-stone-400">—</span>}
+            {facts.deliveryTime && <CopyButton text={facts.deliveryTime} label="delivery time" />}
+            <EditDeliveryTime orderId={order.id} name={order.name} deliveryTime={facts.deliveryTime} />
           </dd>
         </div>
         {order.gift && (

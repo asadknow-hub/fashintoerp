@@ -4,6 +4,7 @@ import {
   ArrowDown10,
   ArrowUp01,
   Barcode,
+  Clock,
   Bike,
   CircleCheck,
   Gift,
@@ -571,6 +572,17 @@ export function OrderBoard({
                     <span className="block truncate text-xs text-stone-600">
                       {card.customer} • {card.cod === "Paid" ? "Paid" : `COD: ${card.cod}`}
                     </span>
+                    {/* When the customer wants it, until it is delivered. */}
+                    {card.deliveryTime && card.stage !== "delivered" && (
+                      <span
+                        data-card-delivery-time
+                        title={`Customer's delivery time: ${card.deliveryTime}`}
+                        className="mt-0.5 mr-1 inline-flex max-w-full items-center gap-1 rounded bg-sky-100 px-1.5 py-0.5 align-bottom text-[11px] font-semibold text-sky-900"
+                      >
+                        <Clock className="size-3 shrink-0" />
+                        <span className="truncate">{card.deliveryTime}</span>
+                      </span>
+                    )}
                     {/* With more than one delivery company: which one. */}
                     {lane.way === "company" && nameCompany && card.companyId && card.company && (
                       <span

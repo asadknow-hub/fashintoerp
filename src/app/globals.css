@@ -149,6 +149,10 @@ body {
     flex-shrink: 0;
     white-space: nowrap;
   }
+  /* (A pop-up opened by one of the tools wraps its words as usual.) */
+  .m-slide > [data-modal] {
+    white-space: normal;
+  }
 
   /* Buttons a thumb can hit. */
   .btn,

@@ -1,6 +1,6 @@
 "use client";
 
-import { Camera, CameraOff, Check, CircleAlert, Info, LoaderCircle, RotateCw } from "lucide-react";
+import { Camera, CameraOff, Check, CircleAlert, Info, LoaderCircle, PackageCheck, PackageX, RotateCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { readCode128 } from "@/lib/barcode-read";
 import type { Scanned } from "@/lib/scan";
@@ -11,7 +11,24 @@ import type { Scanned } from "@/lib/scan";
 // `onScan`, and what came of it is said aloud by a sound, in colour, and in
 // the list of what was scanned since the pop-up opened.
 
-type Line = Scanned & { code: string; key: number };
+// (`red`: it was scanned the other way, in red.)
+type Line = Scanned & { code: string; key: number; red?: boolean };
+
+// A second way of scanning, shown in red so that nobody mixes the two up
+// (Scan to pack's "This can't be packed"). Its button takes the place of
+// "Take a photo of the barcode instead".
+export type OtherWay = {
+  on: boolean;
+  set: (on: boolean) => void;
+  // On the button that turns it on, and on the one that goes back.
+  label: string;
+  back: string;
+  // Said in the red strip while it is on, and on the camera's picture.
+  title: string;
+  hint: string;
+  // What a good scan counts as this way ("on hold").
+  doneWord: string;
+};
 
 // What the browser's own barcode reader looks like, where there is one
 // (Android phones have it; iPhones read with ours).
@@ -64,12 +81,14 @@ export function Scanner({
   onScan,
   onShow,
   doneWord,
+  other,
 }: {
   onScan: (code: string) => Promise<Scanned>;
   // Shows an order that was scanned on the screen behind (its "Show" button).
   onShow?: (id: string) => void;
   // What a good scan counts as, in the line above the list ("packed").
   doneWord: string;
+  other?: OtherWay;
 }) {
   const video = useRef<HTMLVideoElement>(null);
   const field = useRef<HTMLInputElement>(null);
@@ -87,8 +106,11 @@ export function Scanner({
   const working = useRef(false);
   const sound = useRef<AudioContext | null>(null);
   const scan = useRef(onScan);
+  const red = other?.on ?? false;
+  const inRed = useRef(red);
   useEffect(() => {
     scan.current = onScan;
+    inRed.current = red;
   });
 
   // A short sound for each scan: high for done, two low ones for refused.
@@ -121,13 +143,15 @@ export function Scanner({
     working.current = true;
     setBusy(true);
     let result: Scanned;
+    // (Which way it was scanned: the one that was on when it was read.)
+    const wasRed = inRed.current;
     try {
       result = await scan.current(code);
     } catch {
       result = { error: "Not saved. Check the connection and scan it again." };
     }
     beep(kindOf(result));
-    setLines((was) => [{ ...result, code, key: (was[0]?.key ?? 0) + 1 }, ...was].slice(0, 40));
+    setLines((was) => [{ ...result, code, key: (was[0]?.key ?? 0) + 1, red: wasRed }, ...was].slice(0, 40));
     working.current = false;
     setBusy(false);
     if (desk) field.current?.focus();
@@ -318,18 +342,54 @@ export function Scanner({
   };
 
   const latest = lines[0];
-  const count = lines.filter((line) => line.ok).length;
+  const count = lines.filter((line) => line.ok && !line.red).length;
+  const redCount = lines.filter((line) => line.ok && line.red).length;
+  // Done the red way: in solid red, so it never reads as "packed".
+  const toneOf = (line: Line) =>
+    line.ok && line.red ? "border-rose-600 bg-rose-600 text-white" : tones[kindOf(line)];
   return (
-    <div className="space-y-3 p-4" data-scanner data-scan-camera={camera}>
-      <div className="relative aspect-[4/3] max-h-[42dvh] w-full overflow-hidden rounded-xl bg-stone-900">
+    <div
+      className={
+        "space-y-3 p-4 " +
+        (red ? "bg-rose-50 shadow-[inset_0_0_0_4px_#e11d48,inset_0_0_42px_rgba(225,29,72,.45)]" : "")
+      }
+      data-scanner
+      data-scan-camera={camera}
+      {...(other ? { "data-scan-way": red ? "red" : "plain" } : {})}
+    >
+      {red && other && (
+        <p
+          role="status"
+          data-scan-red
+          className="flex items-center gap-2 rounded-xl bg-rose-600 px-3 py-2.5 text-sm font-extrabold text-white shadow-[0_0_18px_rgba(225,29,72,.7)]"
+        >
+          <PackageX className="size-5 shrink-0" />
+          <span className="min-w-0 flex-1">{other.title}</span>
+        </p>
+      )}
+      <div
+        className={
+          "relative aspect-[4/3] max-h-[42dvh] w-full overflow-hidden rounded-xl bg-stone-900 " +
+          (red ? "ring-4 ring-rose-600 shadow-[0_0_26px_4px_rgba(225,29,72,.75)]" : "")
+        }
+      >
         <video ref={video} playsInline muted className="size-full object-cover" />
         {camera === "on" ? (
           <>
             <span className="pointer-events-none absolute inset-x-[6%] top-1/2 h-0.5 -translate-y-1/2 bg-rose-500/90 shadow-[0_0_8px_rgba(244,63,94,.9)]" />
-            <span className="pointer-events-none absolute inset-x-[4%] top-[28%] bottom-[28%] rounded-xl border-2 border-white/80 shadow-[0_0_0_1px_rgba(0,0,0,.35)]" />
+            <span
+              className={
+                "pointer-events-none absolute inset-x-[4%] top-[28%] bottom-[28%] rounded-xl border-2 shadow-[0_0_0_1px_rgba(0,0,0,.35)] " +
+                (red ? "border-rose-500" : "border-white/80")
+              }
+            />
             <p className="pointer-events-none absolute inset-x-0 bottom-2 text-center">
-              <span className="rounded-full bg-black/60 px-2.5 py-1 text-xs font-bold text-white">
-                Hold the barcode on the red line
+              <span
+                className={
+                  "rounded-full px-2.5 py-1 text-xs font-bold text-white " + (red ? "bg-rose-600" : "bg-black/60")
+                }
+              >
+                {red && other ? other.hint : "Hold the barcode on the red line"}
               </span>
             </p>
           </>
@@ -345,10 +405,14 @@ export function Scanner({
                 <CameraOff className="size-6" />
                 <span data-scan-why>
                   {camera === "denied"
-                    ? "The camera is not allowed for this app yet. Press Turn the camera on and choose Allow. If nothing asks, take a photo of the barcode instead, or type the number below."
+                    ? other
+                      ? "The camera is not allowed for this app yet. Press Turn the camera on and choose Allow. If nothing asks, use a hand scanner, or type the number below."
+                      : "The camera is not allowed for this app yet. Press Turn the camera on and choose Allow. If nothing asks, take a photo of the barcode instead, or type the number below."
                     : camera === "stale"
                       ? "This screen was opened before the camera was added. Press Refresh, then scan again."
-                      : "No camera could be turned on here. Take a photo of the barcode instead, use a hand scanner, or type the number below."}
+                      : other
+                        ? "No camera could be turned on here. Use a hand scanner, or type the number below."
+                        : "No camera could be turned on here. Take a photo of the barcode instead, use a hand scanner, or type the number below."}
                 </span>
                 <button
                   type="button"
@@ -381,9 +445,12 @@ export function Scanner({
           key={latest.key}
           role="status"
           data-scan-result={kindOf(latest)}
-          className={"flex items-center gap-2.5 rounded-xl border px-3 py-3 text-base font-extrabold " + tones[kindOf(latest)]}
+          {...(latest.red ? { "data-scan-result-red": true } : {})}
+          className={"flex items-center gap-2.5 rounded-xl border px-3 py-3 text-base font-extrabold " + toneOf(latest)}
         >
-          {latest.ok ? (
+          {latest.ok && latest.red ? (
+            <PackageX className="size-6 shrink-0" />
+          ) : latest.ok ? (
             <Check className="size-6 shrink-0" />
           ) : latest.note ? (
             <Info className="size-6 shrink-0" />
@@ -404,6 +471,26 @@ export function Scanner({
         </p>
       )}
 
+      {other ? (
+        <button
+          type="button"
+          data-scan-other={red ? "on" : "off"}
+          aria-pressed={red}
+          onClick={() => {
+            other.set(!red);
+            if (desk) field.current?.focus();
+          }}
+          className={
+            "flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border-2 px-3 py-2.5 text-sm font-extrabold transition " +
+            (red
+              ? "border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700"
+              : "border-rose-500 bg-white text-rose-700 hover:bg-rose-50")
+          }
+        >
+          {red ? <PackageCheck className="size-4" /> : <PackageX className="size-4" />}
+          {red ? other.back : other.label}
+        </button>
+      ) : (
       <label
         className={
           "flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm font-bold text-stone-800 hover:bg-stone-50 " +
@@ -426,6 +513,7 @@ export function Scanner({
           }}
         />
       </label>
+      )}
 
       <form
         className="flex gap-2"
@@ -458,17 +546,27 @@ export function Scanner({
       {lines.length > 0 && (
         <div>
           <p className="mb-1 text-xs font-bold text-stone-600" data-scan-count>
-            {count} {doneWord} now
+            {count} {doneWord}
+            {other && redCount > 0 ? ` · ${redCount} ${other.doneWord}` : ""} now
           </p>
           <ul className="max-h-40 divide-y divide-stone-100 overflow-y-auto rounded-xl border border-stone-200 text-sm" data-scan-list>
             {lines.map((line) => (
-              <li key={line.key} className="flex items-center gap-2 px-3 py-1.5" data-scan-line={kindOf(line)}>
-                <span
-                  className={
-                    "size-2 shrink-0 rounded-full " +
-                    (line.ok ? "bg-emerald-500" : line.note ? "bg-amber-500" : "bg-rose-500")
-                  }
-                />
+              <li
+                key={line.key}
+                className={"flex items-center gap-2 px-3 py-1.5 " + (line.ok && line.red ? "bg-rose-50 font-semibold text-rose-900" : "")}
+                data-scan-line={kindOf(line)}
+                {...(line.red ? { "data-scan-line-red": true } : {})}
+              >
+                {line.ok && line.red ? (
+                  <PackageX className="size-3.5 shrink-0 text-rose-600" />
+                ) : (
+                  <span
+                    className={
+                      "size-2 shrink-0 rounded-full " +
+                      (line.ok ? "bg-emerald-500" : line.note ? "bg-amber-500" : "bg-rose-500")
+                    }
+                  />
+                )}
                 <span className="min-w-0 flex-1 truncate">{line.ok ?? line.note ?? line.error}</span>
                 <span className="shrink-0 text-xs text-stone-500 tabular-nums">{line.code.toUpperCase()}</span>
               </li>

@@ -399,6 +399,8 @@ export type OrderDetails = {
   cod: string;
   shippingFee: string;
   instruction: string;
+  // When the customer wants the parcel ("" when it was not said).
+  deliveryTime: string;
   // The gift in the parcel ("" when there is none), and its size.
   giftNote: string;
   giftSize: string;
@@ -623,6 +625,18 @@ export function EditOrder({
               {field(
                 "Instruction",
                 <input name="instruction" defaultValue={details.instruction} className="input" />,
+                true,
+              )}
+              <input type="hidden" name="deliveryTimeAsked" value="1" />
+              {field(
+                "Customer's delivery time",
+                <input
+                  name="deliveryTime"
+                  defaultValue={details.deliveryTime}
+                  maxLength={80}
+                  placeholder="For example: After 6 PM"
+                  className="input"
+                />,
                 true,
               )}
               {/* The gift: left empty, the order has none. */}

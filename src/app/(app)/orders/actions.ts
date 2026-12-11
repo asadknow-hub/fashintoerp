@@ -704,6 +704,7 @@ export async function editOrder(
           codAmount: orders.codAmount,
           shippingFee: orders.shippingFee,
           instruction: orders.instruction,
+          deliveryTime: orders.deliveryTime,
           giftNote: orders.giftNote,
           giftSize: orders.giftSize,
         })
@@ -747,6 +748,10 @@ export async function editOrder(
         changed("COD", formatMoney(order.codAmount), formatMoney(codAmount));
         changed("delivery fee", formatMoney(order.shippingFee), formatMoney(shippingFee));
         changed("instruction", order.instruction, upTo(300, text(form, "instruction")) || null);
+        // (Only a form that has the box changes it.)
+        const timeSaid = form.get("deliveryTimeAsked") === "1";
+        const deliveryTime = timeSaid ? upTo(80, text(form, "deliveryTime").replace(/\s+/g, " ")) || null : order.deliveryTime;
+        changed("customer's delivery time", order.deliveryTime, deliveryTime);
         if (gift) {
           changed(
             "gift",
@@ -779,6 +784,7 @@ export async function editOrder(
           shippingFee,
           total: (Number(items.net) + Number(shippingFee)).toFixed(2),
           instruction: upTo(300, text(form, "instruction")) || null,
+          deliveryTime,
           ...(gift ? { giftNote: gift.note, giftSize: gift.size } : {}),
         };
         paidNow =
@@ -1155,6 +1161,31 @@ export async function setInstruction(orderId: string, typed: string): Promise<Ac
     action: "order.edited",
     subject: `Order ${orderName(order.ref, order.number)}`,
     summary: `Edited: instruction ${order.instruction || "empty"} → ${instruction || "empty"}`,
+    orderId,
+  });
+  pagesChanged();
+  return { ok: "Saved." };
+}
+
+// The pencil beside "Customer's delivery time", on the order page and in the
+// board's pop-up: when the customer wants the parcel, as it was said
+// ("After 6 PM", "Tomorrow morning"), or emptied.
+export async function setDeliveryTime(orderId: string, typed: string): Promise<ActionState> {
+  const user = await requireDesk();
+  if (!isUuid(String(orderId))) return { error: "Order not found." };
+  const deliveryTime = upTo(80, String(typed ?? "").trim().replace(/\s+/g, " ")) || null;
+  const [order] = await db
+    .select({ number: orders.number, ref: orders.trackingNumber, deliveryTime: orders.deliveryTime })
+    .from(orders)
+    .where(eq(orders.id, orderId));
+  if (!order) return { error: "Order not found." };
+  if ((order.deliveryTime ?? null) === deliveryTime) return { ok: "Saved." };
+  await db.update(orders).set({ deliveryTime }).where(eq(orders.id, orderId));
+  await audit(user, {
+    area: "orders",
+    action: "order.edited",
+    subject: `Order ${orderName(order.ref, order.number)}`,
+    summary: `Edited: customer's delivery time ${order.deliveryTime || "empty"} → ${deliveryTime || "empty"}`,
     orderId,
   });
   pagesChanged();

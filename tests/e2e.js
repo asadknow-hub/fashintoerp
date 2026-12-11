@@ -3076,7 +3076,7 @@ const waMessage = (id, text) => ({
   await staffEdit.waitFor();
   const staffFields = (await staffEdit.locator("input").evaluateAll((els) => els.map((el) => el.name))).join(",");
   const staffView = { pencil: staffTitle, fields: staffFields, del: await staffEdit.locator('button:has-text("Delete Order")').count(), role: (await page.locator("[data-role]").innerText()).trim(), nav: await page.locator('[data-sidebar] nav a:text-is("Staff")').count() };
-  check("staff: can open every detail of an order to correct it, but can't delete it", staffView.pencil === 1 && staffView.fields === "ref,orderDate,cod,shippingFee,name,phone,phone2,country,city,area,street,instruction,giftAsked,giftNote" && staffView.del === 0 && staffView.role === "Staff" && staffView.nav === 0, JSON.stringify(staffView));
+  check("staff: can open every detail of an order to correct it, but can't delete it", staffView.pencil === 1 && staffView.fields === "ref,orderDate,cod,shippingFee,name,phone,phone2,country,city,area,street,instruction,deliveryTimeAsked,deliveryTime,giftAsked,giftNote" && staffView.del === 0 && staffView.role === "Staff" && staffView.nav === 0, JSON.stringify(staffView));
   await staffEdit.locator('button:has-text("Close")').click();
 
   // a System Admin can edit every detail of an order, and delete it
@@ -3092,7 +3092,7 @@ const waMessage = (id, text) => ({
   const adminEdit = admin.locator("[data-edit-order]:visible");
   await adminEdit.waitFor();
   const adminFields = (await adminEdit.locator("input").evaluateAll((els) => els.map((el) => el.name))).join(",");
-  check("admin: the pencil opens every detail of the order", adminFields === "ref,orderDate,cod,shippingFee,name,phone,phone2,country,city,area,street,instruction,giftAsked,giftNote" && (await adminEdit.locator("[name=name]").inputValue()) === "Sara Khan" && (await adminEdit.locator("[name=cod]").inputValue()) === "69.00", adminFields);
+  check("admin: the pencil opens every detail of the order", adminFields === "ref,orderDate,cod,shippingFee,name,phone,phone2,country,city,area,street,instruction,deliveryTimeAsked,deliveryTime,giftAsked,giftNote" && (await adminEdit.locator("[name=name]").inputValue()) === "Sara Khan" && (await adminEdit.locator("[name=cod]").inputValue()) === "69.00", adminFields);
   await adminEdit.locator("[name=name]").fill("");
   await adminEdit.locator('button:has-text("Save")').click();
   await adminEdit.locator('[role=alert]:has-text("Enter the receiver\'s name.")').waitFor();
