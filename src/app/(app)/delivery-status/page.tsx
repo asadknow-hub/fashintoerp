@@ -12,16 +12,18 @@ import {
 import { Fresh } from "@/components/fresh";
 import { IntentLink as Link } from "@/components/intent-link";
 import { db } from "@/db";
-import { customers, deliveryCompanies, orders } from "@/db/schema";
+import { customers, deliveryCompanies, orders, users } from "@/db/schema";
 import { requireDesk } from "@/lib/auth";
 import { manages } from "@/lib/roles";
 import { type DeliveryStage, deliveryStages } from "@/lib/delivery-stages";
 import { actionDay, lastUploads, stageOf } from "@/lib/delivery-status";
 import { formatDateTime, formatMoney, isUuid, orderName } from "@/lib/format";
 import { builtAt, heldPage } from "@/lib/page-life";
+import { parcelsBack } from "@/lib/parcels-back";
 import { realDay } from "@/lib/salary";
 import { getPrefs } from "@/lib/settings";
 import { CustomPeriod } from "../orders/order-period";
+import { ReturnsWatch } from "./returns-watch";
 import { UploadStatus } from "./upload-status";
 
 // How many orders a list shows before "See them all".
@@ -59,8 +61,12 @@ const dayWords = (day: string) =>
 //   - "Upload Excel" takes the delivery company's own export and brings the
 //     orders up to date with it, everywhere in the system; each order keeps
 //     what they said about it and the day they give.
-//   - The lists can be narrowed to one delivery company and to a day or a
-//     stretch of days (the day the parcel got to where it is).
+//   - The lists can be narrowed to one delivery company or one of our own
+//     riders, and to a day or a stretch of days (the day the parcel got to
+//     where it is).
+//   - A table splits it all by delivery company and rider, with the parcels
+//     that come back (RTO): who has still not returned them, and who did.
+//     Under the board those parcels are listed, by who has them.
 //   - Each list's heading says how many orders it holds and what their COD
 //     comes to.
 //
@@ -75,6 +81,10 @@ export default async function DeliveryStatusPage({ searchParams }: PageProps<"/d
   ]);
   const text = (key: string) => (typeof params[key] === "string" ? (params[key] as string) : "");
   const companyId = isUuid(text("company")) ? text("company") : "";
+  // One of our own riders instead of a delivery company.
+  const riderId = !companyId && isUuid(text("rider")) ? text("rider") : "";
+  // Which of the parcels that come back are listed.
+  const rto = text("rto") === "back" ? "back" : "pending";
   const today = new Intl.DateTimeFormat("en-CA", {
     timeZone: timezone,
     year: "numeric",
@@ -97,18 +107,65 @@ export default async function DeliveryStatusPage({ searchParams }: PageProps<"/d
 
   const day = actionDay(timezone);
   const cod = sql`case when ${orders.payment} = 'cod' or ${orders.exchangeOfId} is not null then ${orders.codAmount} else 0 end`;
-  const where = and(
+  // Everyone's orders in the dates chosen, and those of who is picked.
+  const whereAll = and(
     inArray(orders.status, ["shipped", "delivered", "cancelled", "returned"]),
-    companyId ? eq(orders.deliveryCompanyId, companyId) : undefined,
     since ? sql`${day} >= ${since}::date` : undefined,
     until ? sql`${day} <= ${until}::date` : undefined,
   );
+  const where = and(
+    whereAll,
+    companyId ? eq(orders.deliveryCompanyId, companyId) : undefined,
+    riderId ? eq(orders.riderId, riderId) : undefined,
+  );
 
-  const [companies, totals, rows, uploads] = await Promise.all([
+  const href = (change: {
+    company?: string;
+    rider?: string;
+    period?: string;
+    clear?: boolean;
+    all?: string | null;
+    rto?: "pending" | "back";
+  }) => {
+    const query = new URLSearchParams();
+    const company = change.company !== undefined ? change.company : companyId;
+    // (A delivery company picked takes the rider off, and the other way round.)
+    const rider = change.rider !== undefined ? change.rider : change.company ? "" : riderId;
+    if (company) query.set("company", company);
+    else if (rider) query.set("rider", rider);
+    if (change.period !== undefined) {
+      if (change.period) query.set("period", change.period);
+    } else if (!change.clear) {
+      if (custom) {
+        if (from) query.set("from", from);
+        if (to) query.set("to", to);
+      } else if (period?.key) query.set("period", period.key);
+    }
+    const all = change.all !== undefined ? change.all : showAll;
+    if (all) query.set("all", all);
+    if ((change.rto ?? rto) === "back") query.set("rto", "back");
+    const said = query.toString();
+    return "/delivery-status" + (said ? `?${said}` : "");
+  };
+
+  const [companies, riders, totals, rows, uploads, watch] = await Promise.all([
     db
       .select({ id: deliveryCompanies.id, name: deliveryCompanies.name, active: deliveryCompanies.active })
       .from(deliveryCompanies)
       .orderBy(asc(deliveryCompanies.name)),
+    // Our own riders who took an order out, and the one being looked at.
+    db
+      .select({ id: users.id, name: users.name })
+      .from(users)
+      .where(
+        and(
+          eq(users.role, "rider"),
+          sql`(${users.id}::text = ${riderId} or exists (
+            select 1 from orders o
+            where o.rider_id = ${users.id} and o.status in ('shipped', 'delivered', 'cancelled', 'returned')))`,
+        ),
+      )
+      .orderBy(asc(users.name)),
     // How many orders each list holds, and what their COD comes to.
     db
       .select({
@@ -133,7 +190,10 @@ export default async function DeliveryStatusPage({ searchParams }: PageProps<"/d
       their: string | null;
       exchange_of: string | null;
       back: boolean;
+      awaited: number | null;
+      got: number | null;
     }>(sql`
+      with parcels as (${parcelsBack})
       select * from (
         select ${orders.id} as id, ${orders.number} as number, ${orders.trackingNumber} as ref,
           ${stageOf} as stage, ${day}::text as day,
@@ -144,6 +204,8 @@ export default async function DeliveryStatusPage({ searchParams }: PageProps<"/d
           ${orders.courierStatus} as their,
           (select coalesce(x.tracking_number, '#' || x.number) from orders x where x.id = ${orders.exchangeOfId}) as exchange_of,
           (${orders.status} = 'returned') as back,
+          -- (Its parcel on the way back to us: pieces still to come, and received.)
+          parcels.awaited as awaited, parcels.got as got,
           row_number() over (
             partition by ${stageOf}
             order by ${day} desc nulls last, ${orders.number} desc
@@ -151,11 +213,13 @@ export default async function DeliveryStatusPage({ searchParams }: PageProps<"/d
         from ${orders}
         inner join ${customers} on ${customers.id} = ${orders.customerId}
         left join ${deliveryCompanies} on ${deliveryCompanies.id} = ${orders.deliveryCompanyId}
+        left join parcels on parcels.home = ${orders.id}
         where ${where}
       ) listed
       where place <= case when stage = ${showAll ?? ""}::text then ${ALL_LIMIT}::int else ${LIST_LIMIT}::int end
       order by stage, place`),
     lastUploads(),
+    ReturnsWatch({ whereAll, companyId, riderId, since, until, timezone, show: rto, href }),
   ]);
 
   const canUpload = manages(user.role);
@@ -169,23 +233,6 @@ export default async function DeliveryStatusPage({ searchParams }: PageProps<"/d
     (a, b) => b.at.getTime() - a.at.getTime(),
   );
 
-  const href = (change: { company?: string; period?: string; clear?: boolean; all?: string | null }) => {
-    const query = new URLSearchParams();
-    const company = change.company !== undefined ? change.company : companyId;
-    if (company) query.set("company", company);
-    if (change.period !== undefined) {
-      if (change.period) query.set("period", change.period);
-    } else if (!change.clear) {
-      if (custom) {
-        if (from) query.set("from", from);
-        if (to) query.set("to", to);
-      } else if (period?.key) query.set("period", period.key);
-    }
-    const all = change.all !== undefined ? change.all : showAll;
-    if (all) query.set("all", all);
-    const said = query.toString();
-    return "/delivery-status" + (said ? `?${said}` : "");
-  };
   const pill = (on: boolean) =>
     "rounded-full px-3 py-1.5 text-xs font-semibold whitespace-nowrap " +
     (on ? "bg-brand text-white" : "bg-stone-200/70 text-stone-700 hover:bg-stone-200");
@@ -238,10 +285,10 @@ export default async function DeliveryStatusPage({ searchParams }: PageProps<"/d
 
       {/* ---------- The filters ---------- */}
       <div className="mb-3 space-y-2">
-        <div className="m-slide flex flex-wrap items-center gap-1" aria-label="Delivery company" data-status-company>
+        <div className="m-slide flex flex-wrap items-center gap-1" aria-label="Delivery company or rider" data-status-company>
           <span className="mr-1 text-xs font-semibold text-stone-600">Company</span>
-          <Link href={href({ company: "" })} className={pill(!companyId)} data-company="all">
-            All companies
+          <Link href={href({ company: "", rider: "" })} className={pill(!companyId && !riderId)} data-company="all">
+            {riders.length > 0 ? "Everyone" : "All companies"}
           </Link>
           {offered.map((company) => (
             <Link
@@ -251,6 +298,16 @@ export default async function DeliveryStatusPage({ searchParams }: PageProps<"/d
               data-company={company.name}
             >
               {company.name}
+            </Link>
+          ))}
+          {riders.map((rider) => (
+            <Link
+              key={rider.id}
+              href={href({ company: "", rider: rider.id })}
+              className={pill(riderId === rider.id)}
+              data-rider={rider.name}
+            >
+              Rider · {rider.name}
             </Link>
           ))}
         </div>
@@ -292,6 +349,9 @@ export default async function DeliveryStatusPage({ searchParams }: PageProps<"/d
           />
         </div>
       </div>
+
+      {/* ---------- Split by who has the parcels ---------- */}
+      {watch.table}
 
       {/* ---------- The board ---------- */}
       <div
@@ -368,6 +428,16 @@ export default async function DeliveryStatusPage({ searchParams }: PageProps<"/d
                                 </span>
                               )}
                               {said && <span className={"rounded px-1.5 py-0.5 font-semibold " + look.chip}>{said}</span>}
+                              {/* Its parcel on the way back: here yet, or not. */}
+                              {Number(row.awaited) > 0 ? (
+                                <span data-status-back="pending" className="rounded bg-rose-100 px-1.5 py-0.5 font-bold text-rose-800">
+                                  Not returned yet
+                                </span>
+                              ) : Number(row.got) > 0 ? (
+                                <span data-status-back="returned" className="rounded bg-emerald-100 px-1.5 py-0.5 font-bold text-emerald-800">
+                                  Returned
+                                </span>
+                              ) : null}
                               {row.day && <span className="text-stone-500">{dayWords(row.day)}</span>}
                             </span>
                           </span>
@@ -393,6 +463,9 @@ export default async function DeliveryStatusPage({ searchParams }: PageProps<"/d
           );
         })}
       </div>
+
+      {/* ---------- The parcels that come back, by who has them ---------- */}
+      {watch.parcelsList}
     </>
   );
 }

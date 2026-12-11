@@ -3838,6 +3838,99 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     check("stop at zero: switched off again, orders are taken as before", flag() === "f");
   }
 
+  /* ---------- Delivery Status: split by delivery company and rider, and the parcels that come back (RTO) ---------- */
+  {
+    const company = sql("select id from delivery_companies where active order by created_at limit 1");
+    const companyName = sql(`select name from delivery_companies where id = '${company}'`);
+    const bilal = sql("select id from users where email = 'bilal.rider@example.com'");
+    const piece = sql("select id from variants order by sku limit 1");
+    const who = sql("insert into customers (name, phone) values ('Rto Customer', '0501119301') returning id").split("\n")[0];
+    const main = boss.locator("main:visible");
+    const holders = main.locator("[data-status-holders]");
+    const rtoBox = main.locator("[data-status-rto]");
+    const cell = async (name, what) => {
+      const row = holders.locator(`tr[data-holder="${name}"]`);
+      return (await row.count()) ? flat(row.locator(`[data-holder-n="${what}"]`)) : "0";
+    };
+    const first = (text) => Number(/\d+/.exec(text)?.[0] ?? 0);
+    const read = async (name) => ({
+      dispatched: first(await cell(name, "dispatched")),
+      delivered: first(await cell(name, "delivered")),
+      failed: first(await cell(name, "failed")),
+      pending: first(await cell(name, "pending")),
+      pieces: first(((await cell(name, "pending")).match(/\((\d+) piece/) ?? ["", "0"])[1]),
+      returned: first(await cell(name, "returned")),
+    });
+    const open = async (query = "") => {
+      await boss.goto(BASE + "/delivery-status" + query);
+      await rtoBox.waitFor();
+    };
+    const rider = "Rider · Bilal Rider";
+    await open();
+    const was = { company: await read(companyName), rider: await read(rider) };
+    // What the database holds, counted straight: the orders out, delivered and not, of one holder.
+    const counted = (where) => sql(`select count(*) filter (where status = 'shipped') || '|' || count(*) filter (where status = 'delivered') || '|' || count(*) filter (where status in ('cancelled', 'returned')) from orders where ${where}`);
+    const shownOf = (one) => `${one.dispatched}|${one.delivered}|${one.failed}`;
+    check("delivery status: a table splits the orders by delivery company and rider, as the database has them", shownOf(was.company) === counted(`delivery_company_id = '${company}'`) && shownOf(was.rider) === counted(`rider_id = '${bilal}'`) && (await flat(holders.locator("thead"))) === "Who Dispatched Delivered Cancelled / Return Not returned yet Returned Longest wait", shownOf(was.company) + " " + counted(`delivery_company_id = '${company}'`) + " | " + shownOf(was.rider) + " " + counted(`rider_id = '${bilal}'`));
+
+    // Parcels on their way back: with the company (one late, one partly here, one back), and with the rider (one out, one back).
+    const parcel = (name, columns, values, items) => {
+      const id = sql(`insert into orders (customer_id, payment, total, cod_amount, tracking_number, portal_at, dispatched_at, ${columns}) values ('${who}', 'cod', 99, 99, '${name}', now() - interval '30 days', now() - interval '29 days', ${values}) returning id`).split("\n")[0];
+      for (const [quantity, state] of items) sql(`insert into order_items (order_id, variant_id, quantity, unit_price, back_state, back_at) values ('${id}', '${piece}', ${quantity}, 49.5, ${state ? `'${state}', now() - interval '1 day'` : "null, null"})`);
+      return id;
+    };
+    const late = parcel("FORTO1", "status, cancelled_at, delivery_company_id", `'cancelled', now() - interval '20 days', '${company}'`, [[2, null]]);
+    const part = parcel("FORTO2", "status, delivered_at, returned_at, delivery_company_id", `'returned', now() - interval '10 days', now() - interval '3 days', '${company}'`, [[1, null], [1, "stock"]]);
+    const back = parcel("FORTO3", "status, cancelled_at, delivery_company_id", `'cancelled', now() - interval '6 days', '${company}'`, [[1, "stock"], [1, "discarded"]]);
+    const riderOut = parcel("FORTO4", "status, cancelled_at, rider_id, rider_name", `'cancelled', now() - interval '5 days', '${bilal}', 'Bilal Rider'`, [[1, null]]);
+    const riderBack = parcel("FORTO5", "status, cancelled_at, rider_id, rider_name", `'cancelled', now() - interval '4 days', '${bilal}', 'Bilal Rider'`, [[3, "stock"]]);
+    const all = [late, part, back, riderOut, riderBack].map((id) => `'${id}'`).join(", ");
+    // (With the whole Return list on show, so the cards of these orders are there whatever else it holds.)
+    await open("?all=returned");
+    const now = { company: await read(companyName), rider: await read(rider) };
+    const wait = `${await cell(companyName, "oldest")}|${await holders.locator(`tr[data-holder="${companyName}"] [data-holder-n="oldest"]`).evaluate((el) => el.className.includes("text-rose-700"))}`;
+    check("delivery status: the table says, for each delivery company and rider, how many parcels they have not returned yet and how many they did",
+      now.company.pending === was.company.pending + 2 && now.company.pieces === was.company.pieces + 3 && now.company.returned === was.company.returned + 1 && now.company.failed === was.company.failed + 3 && now.rider.pending === was.rider.pending + 1 && now.rider.pieces === was.rider.pieces + 1 && now.rider.returned === was.rider.returned + 1 && wait === "20 days|true",
+      JSON.stringify([was, now, wait]));
+
+    // The list under the board: by who has them, the longest wait first; a part that is here already is said.
+    const group = (name) => rtoBox.locator(`[data-rto-group="${name}"]`);
+    const line = async (name) => flat(rtoBox.locator(`tr[data-rto-parcel="${name}"]`));
+    const pills = await flat(rtoBox.locator("[data-rto-show]"));
+    const everyone = (await holders.locator("[data-holder-total] td").allInnerTexts()).map((text) => text.trim());
+    const listed = [await line("FORTO1"), await line("FORTO2"), await line("FORTO4")].join(" | ");
+    const firstOfCompany = await group(companyName).locator("tbody tr").first().getAttribute("data-rto-parcel");
+    const placed = `${await group(companyName).locator('tr[data-rto-parcel="FORTO1"]').count()}${await group(companyName).locator('tr[data-rto-parcel="FORTO2"]').count()}${await group(rider).locator('tr[data-rto-parcel="FORTO4"]').count()}|${await rtoBox.locator('tr[data-rto-parcel="FORTO3"], tr[data-rto-parcel="FORTO5"]').count()}`;
+    const chips = `${await flat(main.locator('[data-status-order="FORTO1"] [data-status-back]'))}|${await flat(main.locator('[data-status-order="FORTO3"] [data-status-back]'))}|${await flat(main.locator('[data-status-order="FORTO4"] [data-status-back]'))}`;
+    check("delivery status: the parcels not returned yet are listed by who has them, the longest wait first, and marked on the board",
+      pills === `Not returned yet · ${everyone[4]} Returned · ${everyone[5]}` && Number(everyone[4]) >= now.company.pending + now.rider.pending && /^FORTO1 Rto Customer Cancelled after it left 2 \w{3} \d{1,2} 20 days \| FORTO2 Rto Customer Return 1 of 2 still to come \w{3} \d{1,2} 3 days \| FORTO4 Rto Customer Cancelled after it left 1 \w{3} \d{1,2} 5 days$/.test(listed) && firstOfCompany === "FORTO1" && placed === "111|0" && chips === "Not returned yet|Returned|Not returned yet",
+      [pills, listed, firstOfCompany, placed, chips].join(" || "));
+
+    // The ones that are back; and only one rider's.
+    const before = await boss.evaluate(() => window.scrollY);
+    await rtoBox.locator('[data-rto-pill="back"]').click();
+    await main.locator('[data-status-rto="back"]').waitFor();
+    const returnedList = `${await line("FORTO3")} | ${await line("FORTO5")} | ${await rtoBox.locator('tr[data-rto-parcel="FORTO1"]').count()}`;
+    const stayed = (await boss.evaluate(() => window.scrollY)) > 0 || before === 0;
+    await main.locator('[data-status-company] [data-rider="Bilal Rider"]').click();
+    await boss.waitForURL(`**/delivery-status?rider=${bilal}*`);
+    await main.locator('[data-status-rto="back"] h2:has-text("Bilal Rider")').waitFor();
+    const ridersOnly = `${await rtoBox.locator("[data-rto-group]").count()}|${await group(rider).locator("tbody tr").count() === now.rider.returned}|${(await main.locator("[data-status-order] [data-status-company-name]").allInnerTexts()).every((text) => text.trim() === rider)}|${await main.locator("[data-status-order]").count() > 0}|${await main.locator('[data-status-order="FORTO1"]').count()}|${await flat(rtoBox.locator("[data-rto-show]"))}`;
+    check("delivery status: 'Returned' lists the parcels that are back; a rider can be picked like a delivery company, and the board and the list are then theirs alone",
+      /^FORTO3 Rto Customer Cancelled after it left 2 \w{3} \d{1,2} 5 days \| FORTO5 Rto Customer Cancelled after it left 3 \w{3} \d{1,2} 3 days \| 0$/.test(returnedList) && stayed && ridersOnly === `1|true|true|true|0|Not returned yet · ${now.rider.pending} Returned · ${now.rider.returned}`,
+      returnedList + " || " + ridersOnly);
+
+    // Marked as received on the order, a parcel is returned.
+    sql(`update order_items set back_state = 'stock', back_at = now() where order_id = '${riderOut}'`);
+    await open(`?rider=${bilal}`);
+    const after = await read(rider);
+    check("delivery status: once its pieces are marked received, a parcel counts as returned and leaves the list",
+      after.pending === was.rider.pending && after.returned === was.rider.returned + 2 && (await rtoBox.locator('tr[data-rto-parcel="FORTO4"]').count()) === 0 && (await flat(main.locator('[data-status-order="FORTO4"] [data-status-back]'))) === "Returned" && (was.rider.pending > 0 || (await rtoBox.locator("[data-rto-empty]").count()) === 1),
+      JSON.stringify(after));
+    sql(`delete from orders where id in (${all})`);
+    sql(`delete from customers where id = '${who}'`);
+  }
+
   check("no problems recorded on the server", sql("select count(*) from error_log where at > now() - interval '10 minutes'") === "0", sql("select message from error_log order by at desc limit 1"));
   check("no browser errors", errors.length === 0, errors.slice(0, 4).join(" | "));
   await browser.close();
