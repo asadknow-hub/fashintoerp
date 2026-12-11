@@ -27,6 +27,14 @@ export type Shift = {
   endMin: number;
   breakStartMin: number | null;
   breakEndMin: number | null;
+  // (On the page) these are the hours of one day only, not the usual ones.
+  changed?: boolean;
+};
+// One day of a shift that is not as usual: on that date (the day the shift
+// starts on) it has these hours.
+export type DayChange = Pick<Shift, "startMin" | "endMin" | "breakStartMin" | "breakEndMin"> & {
+  shiftId: string;
+  day: string;
 };
 
 // "9:30 AM", "4:00 PM"; midnight is "12:00 AM".
@@ -202,6 +210,26 @@ export const dateSaid = (date: string, year = false) =>
     day: "numeric",
     ...(year ? { year: "numeric" } : {}),
   });
+
+// The day of the week of a date (0 = Monday).
+export const weekdayOf = (date: string) => (new Date(date + "T00:00:00Z").getUTCDay() + 6) % 7;
+
+// The main shift: the same hours (and break) of one person, week after
+// week, on some days. Each of its days is a shift of its own.
+type Hours = Pick<Shift, "userId" | "startMin" | "endMin" | "breakStartMin" | "breakEndMin">;
+export const sameMain = (a: Hours, b: Hours) =>
+  a.userId === b.userId &&
+  a.startMin === b.startMin &&
+  a.endMin === b.endMin &&
+  a.breakStartMin === b.breakStartMin &&
+  a.breakEndMin === b.breakEndMin;
+// "Sun, Mon, Tue" in the order the week is shown; "Every day" for all seven.
+export const daysShort = (weekdays: number[]) =>
+  weekdays.length >= 7
+    ? "Every day"
+    : WEEK_ORDER.filter((day) => weekdays.includes(day))
+        .map((day) => DAYS_SHORT[day])
+        .join(", ");
 
 // Time off of someone: whole days, from one date to another (both counted).
 export type TimeOff = { id: string; userId: string; from: string; to: string; note: string | null };

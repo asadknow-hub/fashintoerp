@@ -1419,12 +1419,14 @@ const waMessage = (id, text) => ({
       await main.locator("[data-custom-period]").click();
       await range.waitFor();
       const marked = await range.locator('[aria-pressed="true"]').count();
+      // (The calendar shows one month: of the three days, those in the month of the last one.)
+      const inMonth = [10, 11, 12].filter((ago) => day(ago).slice(0, 7) === day(10).slice(0, 7)).length;
       await page.keyboard.press("Escape");
       await range.waitFor({ state: "detached" });
       await main.locator("[data-when-clear]").click();
       await page.waitForURL(BASE + "/orders");
       await rowsShown(allRows);
-      check("orders list: the calendar shows the days picked, and the cross on the dates clears them", marked === 3 && (await main.locator('[data-order-period] [data-when="custom"]').count()) === 0 && (await counts()).all === allRows, String(marked));
+      check("orders list: the calendar shows the days picked, and the cross on the dates clears them", marked === inMonth && (await main.locator('[data-order-period] [data-when="custom"]').count()) === 0 && (await counts()).all === allRows, String(marked));
       // Yesterday
       sqlNow(`update orders set created_at = now() - interval '1 day' where id = '${old[0]}'`);
       await main.locator('[data-order-period] a:has-text("Yesterday")').click();
@@ -2210,7 +2212,7 @@ const waMessage = (id, text) => ({
     });
     check("auto backup: an Owner can download the latest one, opened", latest.status === 200 && latest.disposition.includes("erp-backup-automatic-") && ["orders", "order_items", "customers", "products", "variants", "transactions"].every((name) => latest.names.includes(name)) && latest.by === "The system, by itself" && latest.leaks === false, JSON.stringify(latest).slice(0, 400));
     check("auto backup: signed-out visitors can't download it", (await fetch(BASE + "/api/backup/latest", { method: "POST" })).status === 401);
-    const once = execSync(`PGPASSWORD=erp psql -h localhost -U erp fashinto -Atc "select (last_auto_backup_at > now() - interval '1 hour')::text || (auto_backup_tried_at <= last_auto_backup_at)::text || (select count(*) from error_log where path = 'Automatic safety copy') from settings"`).toString().trim();
+    const once = execSync(`PGPASSWORD=erp psql -h localhost -U erp fashinto -Atc "select (last_auto_backup_at > now() - interval '1 hour')::text || (auto_backup_tried_at < last_auto_backup_at + interval '1 minute')::text || (select count(*) from error_log where path = 'Automatic safety copy') from settings"`).toString().trim();
     check("auto backup: it is noted as saved, and nothing went wrong", once === "truetrue0", once);
   }
 

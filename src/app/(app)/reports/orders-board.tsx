@@ -376,6 +376,8 @@ export async function OrdersBoard({
                 <Link
                   key={cut.key}
                   href={reportHref("overview", { ...range, by: cut.key })}
+                  // (The screen stays where it is.)
+                  scroll={false}
                   aria-current={plan.unit === cut.key ? "true" : undefined}
                   className={pill(plan.unit === cut.key)}
                 >
@@ -394,6 +396,7 @@ export async function OrdersBoard({
               <Link
                 key={option.key}
                 href={reportHref("overview", { key: option.key, from: "", to: "", by: range.by })}
+                scroll={false}
                 aria-current={range.key === option.key ? "true" : undefined}
                 className={pill(range.key === option.key)}
               >

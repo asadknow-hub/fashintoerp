@@ -86,6 +86,8 @@ export default async function ReportsPage({ searchParams }: PageProps<"/reports"
           <Link
             key={option.key}
             href={reportHref(tab, { key: option.key, from: "", to: "", by: range.by })}
+            // (The screen stays where it is.)
+            scroll={false}
             className={pill(range.key === option.key)}
           >
             {option.label}
@@ -100,6 +102,7 @@ export default async function ReportsPage({ searchParams }: PageProps<"/reports"
             {/* The cross takes the days off again. */}
             <Link
               href={reportHref(tab, { key: "30", from: "", to: "", by: range.by })}
+              scroll={false}
               data-report-clear
               aria-label="Clear the dates"
               title="Clear the dates"

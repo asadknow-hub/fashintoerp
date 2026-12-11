@@ -2,7 +2,7 @@ import { and, asc, eq, sql } from "drizzle-orm";
 import { Headset } from "lucide-react";
 import { Fresh } from "@/components/fresh";
 import { db } from "@/db";
-import { supportShifts, supportTimeOff, users } from "@/db/schema";
+import { supportShiftDays, supportShifts, supportTimeOff, users } from "@/db/schema";
 import { requireUser } from "@/lib/auth";
 import { builtAt, heldPage } from "@/lib/page-life";
 import { manages } from "@/lib/roles";
@@ -12,7 +12,8 @@ import { Timetable } from "./timetable";
 // in UAE time. The week is a grid, a column for each day and the hours down
 // the side, with every shift a block in it, in the color of its person; on
 // top how many are scheduled and who is off. Time off (a vacation, a day
-// off) is given in whole days, and shows on the shifts of those days.
+// off) is given in whole days, and shows on the shifts of those days; one
+// day of a shift can have other hours than usual.
 // Everyone of the office reads it; Owners and the System Admin write it.
 export default async function TimetablePage() {
   "use cache: private";
@@ -20,7 +21,7 @@ export default async function TimetablePage() {
   const user = await requireUser();
   // Customer Support: Staff who are marked so, and can sign in.
   const onSupport = and(eq(users.role, "staff"), eq(users.support, true), eq(users.active, true));
-  const [people, shifts, timeOff] = await Promise.all([
+  const [people, shifts, timeOff, changes] = await Promise.all([
     db
       .select({ id: users.id, name: users.name, employment: users.employment, createdAt: users.createdAt })
       .from(users)
@@ -53,6 +54,20 @@ export default async function TimetablePage() {
       .innerJoin(users, eq(users.id, supportTimeOff.userId))
       .where(and(onSupport, sql`${supportTimeOff.toDay} >= current_date - 60`))
       .orderBy(asc(supportTimeOff.fromDay), asc(users.name)),
+    // The days whose hours are not the usual ones (the same stretch).
+    db
+      .select({
+        shiftId: supportShiftDays.shiftId,
+        day: supportShiftDays.day,
+        startMin: supportShiftDays.startMin,
+        endMin: supportShiftDays.endMin,
+        breakStartMin: supportShiftDays.breakStartMin,
+        breakEndMin: supportShiftDays.breakEndMin,
+      })
+      .from(supportShiftDays)
+      .innerJoin(supportShifts, eq(supportShifts.id, supportShiftDays.shiftId))
+      .innerJoin(users, eq(users.id, supportShifts.userId))
+      .where(and(onSupport, sql`${supportShiftDays.day} >= current_date - 60`)),
   ]);
   // Everyone keeps their own color: by when their account was made.
   const colorOf = new Map(
@@ -82,6 +97,7 @@ export default async function TimetablePage() {
         }))}
         shifts={shifts}
         timeOff={timeOff}
+        changes={changes}
         canEdit={manages(user.role)}
         me={user.id}
       />

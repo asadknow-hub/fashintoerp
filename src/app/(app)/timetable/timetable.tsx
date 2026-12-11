@@ -7,6 +7,7 @@ import {
   Coffee,
   LoaderCircle,
   MessageCircleMore,
+  Pencil,
   Plane,
   Plus,
   Trash2,
@@ -24,9 +25,11 @@ import {
   dateAfter,
   dateSaid,
   DAY,
+  type DayChange,
   DAYS,
   DAYS_SHORT,
   daysFromTo,
+  daysShort,
   gapsIn,
   hoursOf,
   hoursSaid,
@@ -37,6 +40,7 @@ import {
   offOn,
   overnight,
   PERSON_COLORS,
+  sameMain,
   type Shift,
   STEP,
   time12,
@@ -44,13 +48,14 @@ import {
   uaeNow,
   WEEK_ORDER,
 } from "@/lib/timetable";
-import { deleteShift, deleteTimeOff, saveShift, saveTimeOff } from "./actions";
+import { deleteShifts, deleteTimeOff, saveShift, saveShiftDay, saveTimeOff } from "./actions";
 
 // The Timetable: the week of Customer Support as a grid, a column for each
 // day (Sunday first) and the hours down the side. A shift is a block, in
 // the color of its person, and can be dragged to another day and time. The
-// shifts repeat every week; time off is for its own days, so the weeks
-// differ by who is off.
+// shifts repeat every week (a "main shift": the same hours of one person on
+// some days); time off is for its own days, and one day of a shift can be
+// given other hours, so the weeks differ by who is off and by such days.
 
 // (color: which of the colors is theirs.)
 export type Person = { id: string; name: string; onLeave: boolean; color: number };
@@ -65,7 +70,9 @@ const few = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one 
 /* ---------- Adding and changing a shift ---------- */
 
 type Draft = {
-  id: string | null;
+  // The shifts of the main shift being changed (one for each of its days);
+  // none for a new one.
+  ids: string[];
   userId: string;
   weekdays: number[];
   startMin: number;
@@ -95,6 +102,19 @@ function midBreak(draft: Draft, length: number): Draft {
   return fitBreak({ ...draft, breakLength: length, breakStartMin: (draft.startMin + after) % DAY });
 }
 
+// "Remove from the whole timetable": every day of a main shift goes at
+// once, after a question (asked before the removing starts).
+type MainDay = Pick<Shift, "id" | "weekday" | "startMin" | "endMin">;
+const askRemoveMain = (who: string, main: MainDay[]) =>
+  confirmBox(
+    `Remove this shift of ${who} from the whole timetable (${daysShort(main.map((one) => one.weekday))}, ${hoursOf(main[0])}, every week)?`,
+    { title: "Remove shift", yes: "Remove", danger: true },
+  );
+const removeMain = (main: MainDay[]) =>
+  deleteShifts(main.map((one) => one.id)).catch(() => ({
+    error: "It could not be removed. Check the connection and try again.",
+  }));
+
 function ShiftForm({
   people,
   draft: first,
@@ -111,7 +131,7 @@ function ShiftForm({
     setError(null);
     setDraft((current) => fitBreak({ ...current, ...change }));
   };
-  const editing = draft.id !== null;
+  const editing = draft.ids.length > 0;
   const length = lengthOf(draft);
   const breakEnd = (draft.breakStartMin + draft.breakLength) % DAY;
   // Where a break of this length can start.
@@ -148,7 +168,7 @@ function ShiftForm({
     if (draft.startMin === draft.endMin) return setError("The shift ends at the time it starts. Choose another end.");
     work(async () => {
       const outcome = await saveShift({
-        id: draft.id,
+        ids: draft.ids,
         userId: draft.userId,
         weekdays: draft.weekdays,
         startMin: draft.startMin,
@@ -161,20 +181,18 @@ function ShiftForm({
     });
   };
   const remove = async () => {
-    if (!draft.id) return;
-    const who = people.find((person) => person.id === draft.userId)?.name ?? "this person";
-    // (Asked before the saving starts.)
-    const sure = await confirmBox(`Remove this shift of ${who} (${DAYS[first.weekdays[0]]}, ${hoursOf(first)})?`, {
-      title: "Remove shift",
-      yes: "Remove",
-      danger: true,
-    });
-    if (!sure) return;
-    const id = draft.id;
+    if (!editing) return;
+    const who = people.find((person) => person.id === first.userId)?.name ?? "this person";
+    // (What is removed is what was opened: its days, each with its shift.)
+    const main = first.weekdays.map((weekday, at) => ({
+      id: first.ids[at],
+      weekday,
+      startMin: first.startMin,
+      endMin: first.endMin,
+    }));
+    if (!(await askRemoveMain(who, main))) return;
     work(async () => {
-      const outcome = await deleteShift(id).catch(() => ({
-        error: "It could not be removed. Check the connection and try again.",
-      }));
+      const outcome = await removeMain(main);
       if (outcome?.error) setError(outcome.error);
       else onClose();
     });
@@ -185,8 +203,8 @@ function ShiftForm({
   );
   return (
     <Modal
-      title={editing ? "Change shift" : "Add shift"}
-      subtitle="It repeats every week. All times are UAE time."
+      title={editing ? "Change main shift" : "Add shift"}
+      subtitle="The main shift: it repeats every week on the days chosen. UAE time."
       onClose={onClose}
     >
       <form
@@ -216,45 +234,29 @@ function ShiftForm({
         </label>
 
         <div>
-          <span className="label">{editing ? "Day" : "Days"}</span>
-          {editing ? (
-            <select
-              aria-label="Day"
-              data-shift-day
-              value={draft.weekdays[0]}
-              onChange={(event) => set({ weekdays: [Number(event.target.value)] })}
-              className="input"
-            >
-              {WEEK_ORDER.map((day) => (
-                <option key={day} value={day}>
-                  {DAYS[day]}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <div className="flex flex-wrap gap-1.5" data-shift-days>
-              {WEEK_ORDER.map((day) => {
-                const on = draft.weekdays.includes(day);
-                return (
-                  <button
-                    key={day}
-                    type="button"
-                    aria-pressed={on}
-                    aria-label={DAYS[day]}
-                    onClick={() => toggleDay(day)}
-                    className={
-                      "min-w-11 cursor-pointer rounded-lg border px-2.5 py-1.5 text-xs font-semibold " +
-                      (on
-                        ? "border-brand bg-brand text-white"
-                        : "border-stone-300 bg-white text-stone-700 hover:bg-stone-100")
-                    }
-                  >
-                    {DAYS_SHORT[day]}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+          <span className="label">Days</span>
+          <div className="flex flex-wrap gap-1.5" data-shift-days>
+            {WEEK_ORDER.map((day) => {
+              const on = draft.weekdays.includes(day);
+              return (
+                <button
+                  key={day}
+                  type="button"
+                  aria-pressed={on}
+                  aria-label={DAYS[day]}
+                  onClick={() => toggleDay(day)}
+                  className={
+                    "min-w-11 cursor-pointer rounded-lg border px-2.5 py-1.5 text-xs font-semibold " +
+                    (on
+                      ? "border-brand bg-brand text-white"
+                      : "border-stone-300 bg-white text-stone-700 hover:bg-stone-100")
+                  }
+                >
+                  {DAYS_SHORT[day]}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <div>
@@ -376,7 +378,7 @@ function ShiftForm({
               data-shift-remove
               className="inline-flex cursor-pointer items-center gap-1 text-xs font-semibold text-stone-500 hover:text-rose-700"
             >
-              <Trash2 className="size-3.5" /> Remove
+              <Trash2 className="size-3.5" /> Remove from the whole timetable
             </button>
           )}
           <span className="flex-1" />
@@ -389,6 +391,203 @@ function ShiftForm({
           </button>
         </div>
       </form>
+    </Modal>
+  );
+}
+
+/* ---------- One shift of one day ---------- */
+
+// A click on a shift: "Edit this shift". Only that day is changed (other
+// hours, or off for the day); the main shift it belongs to, which repeats
+// every week, is changed or removed from here too.
+function DayBox({
+  who,
+  shift,
+  day,
+  change,
+  off,
+  main,
+  onMain,
+  onClose,
+}: {
+  who: Person | undefined;
+  // The shift as it usually is, and the date of the day that was clicked.
+  shift: Shift;
+  day: string;
+  // What that day already has that is not as usual.
+  change: DayChange | undefined;
+  off: TimeOff | undefined;
+  // The days of the main shift this one belongs to.
+  main: Shift[];
+  onMain: () => void;
+  onClose: () => void;
+}) {
+  const [startMin, setStartMin] = useState(change?.startMin ?? shift.startMin);
+  const [endMin, setEndMin] = useState(change?.endMin ?? shift.endMin);
+  const [error, setError] = useState<string | null>(null);
+  const [working, work] = useTransition();
+  const name = who?.name ?? "this person";
+  const dayName = DAYS[shift.weekday];
+  const hours = { startMin, endMin };
+  const length = lengthOf(hours);
+  // The break of the shift stays where it still fits.
+  const pause = breakOf({ ...hours, breakStartMin: shift.breakStartMin, breakEndMin: shift.breakEndMin });
+  const asUsual = startMin === shift.startMin && endMin === shift.endMin;
+  const asNow = startMin === (change?.startMin ?? shift.startMin) && endMin === (change?.endMin ?? shift.endMin);
+  const run = (doing: () => Promise<{ error?: string } | null | undefined>) =>
+    work(async () => {
+      setError(null);
+      const outcome = await doing().catch(() => ({ error: "It could not be saved. Check the connection and try again." }));
+      if (outcome?.error) setError(outcome.error);
+      else onClose();
+    });
+  const save = (from: number, to: number) =>
+    run(() => saveShiftDay({ shiftId: shift.id, day, startMin: from, endMin: to }));
+  const remove = async () => {
+    if (!(await askRemoveMain(name, main))) return;
+    run(() => removeMain(main));
+  };
+
+  return (
+    <Modal title="Edit this shift" subtitle={`${name} · ${dayName}, ${dateSaid(day, true)}`} onClose={onClose}>
+      <form
+        data-day-form
+        className="space-y-3.5 p-4 text-sm"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!working && !asNow) save(startMin, endMin);
+        }}
+      >
+        <p className="rounded-lg bg-brand-50 px-3 py-2 text-xs font-semibold text-brand" data-day-only>
+          Only editing this shift: {dayName}, {dateSaid(day)}. Every other day stays as it is.
+        </p>
+        {(off || who?.onLeave) && (
+          <p className="flex items-center gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800" data-day-off>
+            <Plane className="size-3.5 shrink-0" />
+            <span className="flex-1">
+              {off
+                ? `Off this day: ${off.note || "Time off"}${off.from !== off.to ? ` (${daysSpan(off.from, off.to)})` : ""}.`
+                : `${name} is on leave.`}
+            </span>
+            {off && off.from === off.to && (
+              <button
+                type="button"
+                disabled={working}
+                data-day-back-on
+                onClick={() => run(() => deleteTimeOff(off.id))}
+                className="cursor-pointer underline hover:text-amber-950"
+              >
+                Back on this day
+              </button>
+            )}
+          </p>
+        )}
+        <div className="grid grid-cols-2 gap-2">
+          <label className="block">
+            <span className="label">Starts</span>
+            <select
+              aria-label="Starts this day"
+              data-day-start
+              value={startMin}
+              onChange={(event) => {
+                const minute = Number(event.target.value);
+                setError(null);
+                setStartMin(minute);
+                // (A start put where the end is pushes the end on.)
+                if (minute === endMin) setEndMin((minute + length) % DAY);
+              }}
+              className="input"
+            >
+              {TIMES.map((minute) => (
+                <option key={minute} value={minute}>
+                  {time12(minute)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block">
+            <span className="label">Ends</span>
+            <select
+              aria-label="Ends this day"
+              data-day-end
+              value={endMin}
+              onChange={(event) => {
+                setError(null);
+                setEndMin(Number(event.target.value));
+              }}
+              className="input"
+            >
+              {TIMES.filter((minute) => minute !== startMin).map((minute) => (
+                <option key={minute} value={minute}>
+                  {time12(minute)}
+                  {minute <= startMin ? " (next day)" : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <p className="text-xs text-stone-600" data-day-length>
+          {hoursSaid(length - (pause?.length ?? 0))}
+          {pause ? ` of work (break ${time12(shift.breakStartMin ?? 0)} – ${time12(shift.breakEndMin ?? 0)})` : ""}
+          {overnight(hours) ? ", over midnight into the next day." : "."}
+          {!pause && shift.breakStartMin !== null ? " The break does not fit these hours: no break this day." : ""}
+          {asUsual ? "" : ` Usually ${hoursOf(shift)}.`}
+        </p>
+        {error && (
+          <p role="alert" className="font-semibold text-rose-700" data-day-error>
+            {error}
+          </p>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {!off && (
+            <button
+              type="button"
+              disabled={working}
+              data-day-take-off
+              onClick={() => run(() => saveTimeOff({ userId: shift.userId, from: day, to: day, note: "Day off" }))}
+              className="btn-secondary"
+            >
+              <Plane className="size-4" /> Off this day
+            </button>
+          )}
+          {change && (
+            <button
+              type="button"
+              disabled={working}
+              data-day-usual
+              onClick={() => save(shift.startMin, shift.endMin)}
+              className="btn-secondary"
+            >
+              Back to usual hours
+            </button>
+          )}
+          <span className="flex-1" />
+          <button type="submit" disabled={working || asNow} className="btn px-5" data-day-save>
+            {working && <LoaderCircle className="size-4 animate-spin" />}
+            Save this day
+          </button>
+        </div>
+      </form>
+      <div className="border-t border-stone-200 bg-stone-50 p-4 text-sm" data-main-shift>
+        <h3 className="font-bold">Main shift</h3>
+        <p className="mt-0.5 text-xs text-stone-600" data-main-said>
+          {name} · {daysShort(main.map((one) => one.weekday))} · {hoursOf(shift)} · every week
+        </p>
+        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+          <button type="button" disabled={working} onClick={onMain} data-main-edit className="btn-secondary">
+            <Pencil className="size-4" /> Edit main shift
+          </button>
+          <button
+            type="button"
+            disabled={working}
+            onClick={remove}
+            data-main-remove
+            className="btn-secondary border-rose-200 text-rose-700 hover:bg-rose-50"
+          >
+            <Trash2 className="size-4" /> Remove from the whole timetable
+          </button>
+        </div>
+      </div>
     </Modal>
   );
 }
@@ -629,12 +828,15 @@ export function Timetable({
   people,
   shifts: saved,
   timeOff,
+  changes,
   canEdit,
   me,
 }: {
   people: Person[];
   shifts: Shift[];
   timeOff: TimeOff[];
+  // The days whose hours are not the usual ones.
+  changes: DayChange[];
   canEdit: boolean;
   me: string;
 }) {
@@ -650,6 +852,8 @@ export function Timetable({
   const [weeksOn, setWeeksOn] = useState(0);
   const [only, setOnly] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
+  // The shift of one day that was clicked ("Edit this shift").
+  const [picked, setPicked] = useState<{ shiftId: string; day: string } | null>(null);
   const [offOpen, setOffOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // A shift that was dragged stands in its new place at once, while it is saved.
@@ -706,14 +910,42 @@ export function Timetable({
     const off = day ? offOn(timeOff, one.shift.userId, day) : undefined;
     return off ? { note: off.note || "Time off" } : null;
   };
+  // A shift as it is on the date it starts: with the hours of that one day,
+  // where they were changed.
+  const changeOf = new Map(changes.map((one) => [one.shiftId + one.day, one]));
+  const onDay = (shift: Shift, date: string): Shift => {
+    const change = changeOf.get(shift.id + date);
+    return change
+      ? {
+          ...shift,
+          startMin: change.startMin,
+          endMin: change.endMin,
+          breakStartMin: change.breakStartMin,
+          breakEndMin: change.breakEndMin,
+          changed: true,
+        }
+      : shift;
+  };
+  // The shifts as they are around a date: those of its day, and those of the
+  // day before (which may run over into it).
+  const around = (list: Shift[], weekday: number, date: string | null) =>
+    date === null
+      ? list
+      : list.map((shift) =>
+          shift.weekday === weekday
+            ? onDay(shift, date)
+            : (shift.weekday + 1) % 7 === weekday
+              ? onDay(shift, dateAfter(date, -1))
+              : shift,
+        );
   // Day by day: the blocks, who is off, and when nobody is on.
   const days = WEEK_ORDER.map((weekday, column) => {
     const date = sunday ? dateAfter(sunday, column) : null;
-    const cover = blocksOn(weekday, shifts).filter((one) => !offFor(one, date));
+    const cover = blocksOn(weekday, around(shifts, weekday, date)).filter((one) => !offFor(one, date));
     return {
       weekday,
       date,
-      blocks: blocksOn(weekday, shown),
+      blocks: blocksOn(weekday, around(shown, weekday, date)),
       gaps: gapsIn(cover),
       off: date ? people.filter((one) => offOn(timeOff, one.id, date)) : [],
     };
@@ -731,7 +963,7 @@ export function Timetable({
     const whole = from === undefined || to === undefined || to - from >= DAY;
     setError(null);
     setDraft({
-      id: null,
+      ids: [],
       userId: only || (people.find((one) => !one.onLeave) ?? people[0]).id,
       weekdays: weekday !== undefined ? [weekday] : now ? [now.weekday] : [],
       startMin: whole ? KINDS.day.startMin : from,
@@ -740,17 +972,30 @@ export function Timetable({
       breakStartMin: 13 * 60,
     });
   };
-  const change = (shift: Shift) => {
+  // The main shift a shift belongs to: the days of that person with the
+  // same hours.
+  const mainOf = (shift: Shift) => shifts.filter((one) => sameMain(one, shift));
+  const changeMain = (shift: Shift) => {
+    const main = mainOf(shift);
     setError(null);
+    setPicked(null);
     setDraft({
-      id: shift.id,
+      ids: main.map((one) => one.id),
       userId: shift.userId,
-      weekdays: [shift.weekday],
+      weekdays: main.map((one) => one.weekday),
       startMin: shift.startMin,
       endMin: shift.endMin,
       breakLength: breakOf(shift)?.length ?? 0,
       breakStartMin: shift.breakStartMin ?? 13 * 60,
     });
+  };
+  // A click on a shift: that day of it alone.
+  const open = (one: Block, date: string | null) => {
+    const usual = shifts.find((shift) => shift.id === one.shift.id);
+    if (!usual) return;
+    if (date === null) return changeMain(usual);
+    setError(null);
+    setPicked({ shiftId: usual.id, day: one.carried ? dateAfter(date, -1) : date });
   };
 
   /* Dragging a shift: by its body to another day and time (it keeps its
@@ -809,7 +1054,7 @@ export function Timetable({
     work(async () => {
       moveNow(moved);
       const outcome = await saveShift({
-        id: moved.id,
+        ids: [moved.id],
         userId: moved.userId,
         weekdays: [moved.weekday],
         startMin: moved.startMin,
@@ -874,6 +1119,7 @@ export function Timetable({
       (pause && one.shift.breakStartMin !== null && one.shift.breakEndMin !== null
         ? `, break ${time12(one.shift.breakStartMin)} – ${time12(one.shift.breakEndMin)}`
         : "") +
+      (one.shift.changed ? ". Changed for this day only." : "") +
       (off ? `. Off: ${off.note}.` : "");
     const inside = (
       <>
@@ -912,7 +1158,15 @@ export function Timetable({
             {off.note}
           </span>
         )}
-        {canEdit && (
+        {one.shift.changed && !off && (
+          <span
+            data-shift-changed
+            className="absolute top-1 right-1 max-w-[70%] truncate rounded bg-white/90 px-1.5 py-px text-[10px] font-bold text-brand shadow-sm"
+          >
+            This day only
+          </span>
+        )}
+        {canEdit && !one.shift.changed && (
           <span
             data-shift-resize
             aria-hidden
@@ -927,6 +1181,7 @@ export function Timetable({
       "data-color": who?.color ?? 0,
       "data-carried": one.carried || undefined,
       "data-off": off ? off.note : undefined,
+      "data-changed": one.shift.changed || undefined,
       "data-own": one.shift.userId === me || undefined,
       "data-moving": ghost?.shiftId === one.shift.id || undefined,
       title: said,
@@ -941,17 +1196,20 @@ export function Timetable({
         "absolute z-10 flex flex-col items-stretch justify-start overflow-hidden rounded-md py-1 pr-1 pl-2.5 text-left text-stone-900 shadow-sm ring-1 ring-black/5 select-none " +
         (off ? "saturate-50 " : "") +
         (ghost?.shiftId === one.shift.id ? "opacity-40 " : "") +
-        (canEdit ? (one.carried ? "cursor-pointer " : "cursor-grab active:cursor-grabbing ") + "hover:brightness-95" : ""),
+        (canEdit
+          ? (one.carried || one.shift.changed ? "cursor-pointer " : "cursor-grab active:cursor-grabbing ") + "hover:brightness-95"
+          : ""),
     };
     return canEdit ? (
       <button
         key={one.shift.id + one.from}
         type="button"
-        aria-label={`Change: ${said}`}
+        aria-label={`Edit this shift: ${said}`}
         onClick={() => {
-          if (!wasDragged.current) change(one.shift);
+          if (!wasDragged.current) open(one, date);
         }}
-        {...dragging(one, weekday)}
+        // (A day with its own hours is not dragged: dragging moves the main shift.)
+        {...(one.shift.changed ? {} : dragging(one, weekday))}
         {...shared}
       >
         {inside}
@@ -963,6 +1221,7 @@ export function Timetable({
     );
   };
 
+  const pickedShift = picked ? shifts.find((one) => one.id === picked.shiftId) : undefined;
   const hoursAWeek = (userId: string) =>
     shifts.filter((shift) => shift.userId === userId).reduce((sum, shift) => sum + lengthOf(shift) - (breakOf(shift)?.length ?? 0), 0);
   // The shift being dragged, as it would land: in the column of its day, and
@@ -1255,11 +1514,26 @@ export function Timetable({
       <p className="text-xs text-stone-500">
         Shifts repeat every week; time off is for its own days. All times are UAE time.
         {canEdit
-          ? ` ${few(shifts.length, "shift")} in the week. Drag a shift to move it, pull its lower edge to make it longer or shorter (below the last hour, or into the next day, it runs over midnight), click it to change it, or click an empty stretch to add one.`
+          ? ` ${few(shifts.length, "shift")} in the week. Click a shift to change that one day, or to change or remove its main shift. Drag a shift to move it for every week, pull its lower edge to make it longer or shorter (below the last hour, or into the next day, it runs over midnight), or click an empty stretch to add one.`
           : ""}
       </p>
 
-      {draft && <ShiftForm key={draft.id ?? "new"} people={people} draft={draft} onClose={() => setDraft(null)} />}
+      {draft && (
+        <ShiftForm key={draft.ids.join() || "new"} people={people} draft={draft} onClose={() => setDraft(null)} />
+      )}
+      {pickedShift && picked && (
+        <DayBox
+          key={picked.shiftId + picked.day}
+          who={person(pickedShift.userId)}
+          shift={pickedShift}
+          day={picked.day}
+          change={changeOf.get(picked.shiftId + picked.day)}
+          off={offOn(timeOff, pickedShift.userId, picked.day)}
+          main={mainOf(pickedShift)}
+          onMain={() => changeMain(pickedShift)}
+          onClose={() => setPicked(null)}
+        />
+      )}
       {offOpen && now && (
         <TimeOffBox
           people={people}

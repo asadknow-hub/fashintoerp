@@ -421,6 +421,13 @@
       "when": 1796829381599,
       "tag": "0059_order_star",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1796990462445,
+      "tag": "0060_shift_days",
+      "breakpoints": true
     }
   ]
 }

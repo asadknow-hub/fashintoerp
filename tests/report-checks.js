@@ -119,10 +119,17 @@ module.exports = async function reportChecks({ page, BASE, check, sql, label }) 
   {
     const board = main.locator("[data-genius]");
     const seen = {};
+    const stays = [];
     for (const by of ["day", "week", "month"]) {
-      await board.locator(`[data-genius-by] a:has-text("${by[0].toUpperCase() + by.slice(1)}")`).click();
+      const pill = board.locator(`[data-genius-by] a:has-text("${by[0].toUpperCase() + by.slice(1)}")`);
+      await pill.scrollIntoViewIfNeeded();
+      const topBefore = await pill.evaluate((el) => el.getBoundingClientRect().top);
+      await pill.click();
       await page.waitForURL(`**/reports?*by=${by}*`);
       await board.locator(`[data-genius-by] a[aria-current]:has-text("${by[0].toUpperCase() + by.slice(1)}")`).waitFor();
+      await page.waitForTimeout(250);
+      // (Where the screen is after the click: it must not go back up.)
+      stays.push(`${Math.abs((await pill.evaluate((el) => el.getBoundingClientRect().top)) - topBefore) < 3}:${(await page.evaluate(() => window.scrollY)) > 100}`);
       const cells = [];
       for (const key of ["delivered", "exchanged", "returned", "cancelled", "open"]) cells.push(...(await board.locator(`[data-genius-row="${key}"] > span`).allInnerTexts()).slice(1).map(Number));
       seen[by] = { title: await flat(board.locator("[data-genius-days-title]")), bars: await board.locator("[data-genius-bar]").count(), orders: cells.reduce((total, value) => total + value, 0), total: num(await board.locator('[data-genius-card="total"] [data-genius-n]').innerText()), url: page.url() };
@@ -132,6 +139,9 @@ module.exports = async function reportChecks({ page, BASE, check, sql, label }) 
     await board.locator('[data-genius-duration] a:has-text("Last 7 days")').click();
     await page.waitForURL("**/reports?*period=7*");
     await board.locator('[data-genius-duration] a[aria-current]:has-text("Last 7 days")').waitFor();
+    await page.waitForTimeout(250);
+    stays.push(`${(await page.evaluate(() => window.scrollY)) > 100}`);
+    say("board: a click on the chart's filters leaves the screen where it is (it does not go back up)", stays.join(" ") === "true:true true:true true:true true", stays.join(" "));
     say("board: the chart's duration changes the whole board, and keeps how the chart is cut", durations.join(",") === "Last 7 days,Last 30 days,Last 90 days,All time" && page.url().includes("by=month") && (await flat(board.locator("[data-genius-period]"))) === "Last 7 days" && (await flat(board.locator("[data-genius-days-title]"))) === "Orders by Month", durations.join(",") + " " + page.url());
     await open("?period=all", "[data-bridge]");
   }

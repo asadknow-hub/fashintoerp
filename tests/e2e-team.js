@@ -206,25 +206,127 @@ const flat = async (locator) => ((await locator.evaluate((el) => (el instanceof 
     night === "8 h, over midnight into the next day.|6:00 AM (next day)" && shiftsOf(omar) === "5:1320-360:-" && saturday === "Omar Support 10:00 PM – 6:00 AM (Late-Night Support)|late|null" && sunday === "1|Omar Support until 6:00 AM (Late-Night Support)|true|null",
     night + " | " + saturday + " | " + sunday);
 
-  // A shift is changed, and removed.
+  // A click on a shift opens that one day of it ("Edit this shift"): only its
+  // hours on that date, with the main shift (which repeats every week) under it.
+  const dayBox = boss.locator("[data-day-form]");
+  const mainBox = boss.locator("[data-main-shift]");
   await blocks("Saturday").first().click();
+  await dayBox.waitFor();
+  const satSaid = await week.locator('[data-day="Saturday"] [data-day-date]').innerText();
+  const oneDay = `${await boss.locator("[role=dialog]").getAttribute("aria-label")}|${await flat(dayBox.locator("[data-day-only]"))}|${await dayBox.locator("[data-day-start]").inputValue()}-${await dayBox.locator("[data-day-end]").inputValue()}|${await dayBox.locator("[data-day-save]").isDisabled()}|${await flat(mainBox.locator("[data-main-said]"))}|${await form.count()}`;
+  // The main shift is changed from there: its hours, and the days it is on.
+  await mainBox.locator("[data-main-edit]").click();
   await form.waitFor();
-  const changing = `${await boss.locator("[role=dialog]").getAttribute("aria-label")}|${await form.locator("[data-shift-day]").inputValue()}|${await form.locator("[data-shift-days]").count()}`;
+  const changing = `${await boss.locator("[role=dialog]").getAttribute("aria-label")}|${(await form.locator('[data-shift-days] button[aria-pressed="true"]').allInnerTexts()).join(",")}|${await dayBox.count()}`;
   await form.locator("[data-shift-end]").selectOption("0");
   await form.locator("[data-shift-save]").click();
   await form.waitFor({ state: "detached" });
   await blocks("Sunday").first().waitFor({ state: "detached" });
   const changed = shiftsOf(omar) + " | " + (await blocks("Saturday").first().getAttribute("title"));
+  check("timetable: a click on a shift opens that one day of it, not the whole form; its main shift is changed from there (to midnight)",
+    oneDay === `Edit this shift|Only editing this shift: Saturday, ${satSaid.replace(/, \d{4}$/, "")}. Every other day stays as it is.|1320-360|true|Omar Support · Sat · 10:00 PM – 6:00 AM · every week|0` && changing === "Change main shift|Sat|0" && changed === "5:1320-0:- | Omar Support: Saturday 10:00 PM – 12:00 AM (Late-Night Support)",
+    oneDay + " | " + changing + " | " + changed);
+
+  // One day gets other hours: that date alone, the other weeks and days stay.
+  const mondayDate = sql("select ((now() at time zone 'Asia/Dubai')::date - (extract(isodow from now() at time zone 'Asia/Dubai')::int % 7) + 1)::text");
+  const mondaySaid = await week.locator('[data-day="Monday"] [data-day-date]').innerText();
+  const sanaOn = (name) => column(name).locator('[data-shift-block="Sana Support"]');
+  const dayRows = () => sql("select coalesce(string_agg(day || ':' || start_min || '-' || end_min || ':' || coalesce(break_start_min::text, '') || '-' || coalesce(break_end_min::text, ''), ' '), 'none') from support_shift_days");
+  await sanaOn("Monday").click();
+  await dayBox.waitFor();
+  await dayBox.locator("[data-day-start]").selectOption("600");
+  const dayLength = await flat(dayBox.locator("[data-day-length]"));
+  await dayBox.locator("[data-day-save]").click();
+  await dayBox.waitFor({ state: "detached" });
+  await column("Monday").locator('[data-shift-block="Sana Support"][data-changed]').waitFor();
+  const dayChanged = `${dayRows()}|${await sanaOn("Monday").getAttribute("title")}|${await flat(sanaOn("Monday").locator("[data-shift-changed]"))}|${await week.locator("[data-shift-block][data-changed]").count()}|${await sanaOn("Monday").locator("[data-shift-resize]").count()}|${shiftsOf(sana)}`;
+  await shown.locator("[data-week-next]").click();
+  await week.locator("[data-today]").waitFor({ state: "detached" });
+  const weekAfter = `${await week.locator("[data-shift-block][data-changed]").count()}|${await sanaOn("Monday").getAttribute("title")}`;
+  await shown.locator("[data-week-label]").click();
+  await week.locator("[data-today]").waitFor();
+  // Hours that run into another of her shifts are refused; a break that does not fit is left out that day.
+  await sanaOn("Monday").click();
+  await dayBox.waitFor();
+  const reopened = `${await dayBox.locator("[data-day-start]").inputValue()}-${await dayBox.locator("[data-day-end]").inputValue()}|${await dayBox.locator("[data-day-usual]").count()}`;
+  // (From 10:00 AM until 9:45 AM the next day: into her Tuesday.)
+  await dayBox.locator("[data-day-end]").selectOption("585");
+  await dayBox.locator("[data-day-save]").click();
+  await dayBox.locator("[data-day-error]").waitFor();
+  const dayClash = await flat(dayBox.locator("[data-day-error]"));
+  await dayBox.locator("[data-day-start]").selectOption("840");
+  await dayBox.locator("[data-day-end]").selectOption("1020");
+  const noBreak = await flat(dayBox.locator("[data-day-length]"));
+  await dayBox.locator("[data-day-save]").click();
+  await dayBox.waitFor({ state: "detached" });
+  for (let i = 0; i < 40 && dayRows() !== `${mondayDate}:840-1020:-`; i++) await boss.waitForTimeout(150);
+  const dayAgain = dayRows();
+  check("timetable: one day of a shift gets other hours (only that date; the other weeks keep the usual ones), marked on the shift; hours that run into another shift are refused, and a break that does not fit is left out",
+    dayLength === "6 h of work (break 1:00 PM – 2:00 PM). Usually 9:00 AM – 5:00 PM." && dayChanged === `${mondayDate}:600-1020:780-840|Sana Support: Monday 10:00 AM – 5:00 PM (Day Support), break 1:00 PM – 2:00 PM. Changed for this day only.|This day only|1|0|0:540-1020:780-840 1:540-1020:780-840 2:540-1020:780-840 3:540-1020:780-840 4:540-1020:780-840` && weekAfter === "0|Sana Support: Monday 9:00 AM – 5:00 PM (Day Support), break 1:00 PM – 2:00 PM" && reopened === "600-1020|1" && dayClash === "Sana Support already has a shift then: Tuesday 9:00 AM – 5:00 PM. Choose other hours." && noBreak === "3 h. The break does not fit these hours: no break this day. Usually 9:00 AM – 5:00 PM." && dayAgain === `${mondayDate}:840-1020:-` && sql("select summary from audit_log where action = 'timetable.day_changed' order by at desc limit 1") === `Changed one day on the timetable: Sana Support, Monday ${mondaySaid}, 2:00 PM – 5:00 PM (usually 9:00 AM – 5:00 PM)`,
+    [dayLength, dayChanged, weekAfter, reopened, dayClash, noBreak, dayAgain].join(" | "));
+
+  // Off for that one day, back on, and back to the usual hours.
+  await sanaOn("Monday").click();
+  await dayBox.waitFor();
+  await dayBox.locator("[data-day-take-off]").click();
+  await dayBox.waitFor({ state: "detached" });
+  await column("Monday").locator('[data-shift-block="Sana Support"][data-off]').waitFor();
+  const dayOff = `${sql(`select from_day || '|' || to_day || '|' || note from support_time_off where user_id = '${sana}'`)}|${await week.locator("[data-shift-block][data-off]").count()}`;
+  await sanaOn("Monday").click();
+  await dayBox.waitFor();
+  const offSaid = `${await flat(dayBox.locator("[data-day-off]"))}|${await dayBox.locator("[data-day-take-off]").count()}`;
+  await dayBox.locator("[data-day-back-on]").click();
+  await dayBox.waitFor({ state: "detached" });
+  await column("Monday").locator('[data-shift-block="Sana Support"][data-off]').waitFor({ state: "detached" });
+  const backOn = sql("select count(*) from support_time_off");
+  await sanaOn("Monday").click();
+  await dayBox.waitFor();
+  await dayBox.locator("[data-day-usual]").click();
+  await dayBox.waitFor({ state: "detached" });
+  await column("Monday").locator('[data-shift-block="Sana Support"][data-changed]').waitFor({ state: "detached" });
+  check("timetable: someone is off for that one day and back on with one click each; 'Back to usual hours' makes the day as usual again",
+    dayOff === `${mondayDate}|${mondayDate}|Day off|1` && offSaid === "Off this day: Day off. Back on this day|0" && backOn === "0" && dayRows() === "none" && (await sanaOn("Monday").getAttribute("title")) === "Sana Support: Monday 9:00 AM – 5:00 PM (Day Support), break 1:00 PM – 2:00 PM" && sql("select summary from audit_log where action = 'timetable.day_usual' order by at desc limit 1") === `Back to the usual hours on the timetable: Sana Support, Monday ${mondaySaid}, 9:00 AM – 5:00 PM`,
+    [dayOff, offSaid, backOn, dayRows()].join(" | "));
+
+  // The main shift: a day is taken off it and another put on; then all of it
+  // is removed from the whole timetable at once, after a question.
+  await sanaOn("Wednesday").click();
+  await dayBox.waitFor();
+  const mainSaid = await flat(mainBox.locator("[data-main-said]"));
+  await mainBox.locator("[data-main-edit]").click();
+  await form.waitFor();
+  const mainDays = (await form.locator('[data-shift-days] button[aria-pressed="true"]').allInnerTexts()).join(",");
+  await setDays(["Monday", "Tuesday", "Wednesday", "Thursday", "Sunday"]);
+  await form.locator("[data-shift-save]").click();
+  await form.waitFor({ state: "detached" });
+  await sanaOn("Sunday").waitFor();
+  const mainMoved = `${shiftsOf(sana)}|${await sanaOn("Friday").count()}|${sql("select summary from audit_log where action = 'timetable.changed' order by at desc limit 1")}`;
+  await sanaOn("Thursday").click();
+  await dayBox.waitFor();
+  const mainNow = await flat(mainBox.locator("[data-main-said]"));
+  await mainBox.locator("[data-main-remove]").click();
+  await boss.locator("[role=alertdialog]").waitFor();
+  const asksAll = await flat(boss.locator("[role=alertdialog]"));
+  await boss.locator("[data-ask-no]").click();
+  const keptAll = `${await dayBox.count()}|${sql(`select count(*) from support_shifts where user_id = '${sana}'`)}`;
+  await mainBox.locator("[data-main-remove]").click();
+  await boss.locator("[data-ask-yes]").click();
+  await dayBox.waitFor({ state: "detached" });
+  await week.locator('[data-shift-block="Sana Support"]').first().waitFor({ state: "detached" });
+  const goneAll = `${shiftsOf(sana)}|${sql("select summary from audit_log where action = 'timetable.removed' order by at desc limit 1")}`;
+  // (The same from the form of the main shift.)
   await blocks("Saturday").first().click();
+  await dayBox.waitFor();
+  await mainBox.locator("[data-main-edit]").click();
   await form.waitFor();
   await form.locator("[data-shift-remove]").click();
   const asks = await flat(boss.locator("[role=alertdialog]"));
   await boss.locator("[data-ask-yes]").click();
   await form.waitFor({ state: "detached" });
   await blocks("Saturday").first().waitFor({ state: "detached" });
-  check("timetable: a shift is changed (to midnight) and removed, after a question",
-    changing === "Change shift|5|0" && changed === "5:1320-0:- | Omar Support: Saturday 10:00 PM – 12:00 AM (Late-Night Support)" && asks.includes("Remove this shift of Omar Support (Saturday, 10:00 PM – 12:00 AM)?") && shiftsOf(omar) === "none" && sql("select summary from audit_log where action = 'timetable.removed' order by at desc limit 1") === "Removed from the timetable: Omar Support, Saturday, 10:00 PM – 12:00 AM",
-    changing + " | " + changed + " | " + asks);
+  check("timetable: the main shift is put on other days in one go, and removed from the whole timetable at once, after a question",
+    mainSaid === "Sana Support · Mon, Tue, Wed, Thu, Fri · 9:00 AM – 5:00 PM · every week" && mainDays === "Mon,Tue,Wed,Thu,Fri" && mainMoved === "0:540-1020:780-840 1:540-1020:780-840 2:540-1020:780-840 3:540-1020:780-840 6:540-1020:780-840|0|Changed a shift on the timetable: Sana Support, Monday, Tuesday, Wednesday, Thursday and Sunday, 9:00 AM – 5:00 PM, break 1:00 PM – 2:00 PM" && mainNow === "Sana Support · Sun, Mon, Tue, Wed, Thu · 9:00 AM – 5:00 PM · every week" && asksAll.includes("Remove this shift of Sana Support from the whole timetable (Sun, Mon, Tue, Wed, Thu, 9:00 AM – 5:00 PM, every week)?") && keptAll === "1|5" && goneAll === "none|Removed from the timetable: Sana Support, Monday, Tuesday, Wednesday, Thursday and Sunday, 9:00 AM – 5:00 PM" && asks.includes("Remove this shift of Omar Support from the whole timetable (Sat, 10:00 PM – 12:00 AM, every week)?") && shiftsOf(omar) === "none" && sql("select summary from audit_log where action = 'timetable.removed' order by at desc limit 1") === "Removed from the timetable: Omar Support, Saturday, 10:00 PM – 12:00 AM" && sql("select count(*) from support_shift_days") === "0",
+    [mainSaid, mainDays, mainMoved, mainNow, asksAll, keptAll, goneAll, asks].join(" | "));
 
   /* ---------- Cover, leave, and shifts side by side ---------- */
   // Sana every day until noon and Omar from noon: someone is on at every hour.

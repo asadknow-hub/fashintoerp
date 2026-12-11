@@ -703,6 +703,37 @@ export const supportShifts = pgTable(
   ],
 ).enableRLS();
 
+// One day of a shift that is not as usual: on that date (the day the shift
+// starts on, a UAE date) it has these hours, while every other week keeps
+// the usual ones. At most one for a shift and a day.
+export const supportShiftDays = pgTable(
+  "support_shift_days",
+  {
+    id: id(),
+    shiftId: uuid("shift_id")
+      .notNull()
+      .references(() => supportShifts.id, { onDelete: "cascade" }),
+    day: date("day", { mode: "string" }).notNull(),
+    startMin: integer("start_min").notNull(),
+    endMin: integer("end_min").notNull(),
+    breakStartMin: integer("break_start_min"),
+    breakEndMin: integer("break_end_min"),
+    byName: text("by_name").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("support_shift_days_one").on(t.shiftId, t.day),
+    check(
+      "support_shift_days_times_known",
+      sql`${t.startMin} BETWEEN 0 AND 1439 AND ${t.endMin} BETWEEN 0 AND 1439 AND ${t.startMin} <> ${t.endMin}`,
+    ),
+    check(
+      "support_shift_days_break_whole",
+      sql`(${t.breakStartMin} IS NULL AND ${t.breakEndMin} IS NULL) OR (${t.breakStartMin} BETWEEN 0 AND 1439 AND ${t.breakEndMin} BETWEEN 0 AND 1439 AND ${t.breakStartMin} <> ${t.breakEndMin})`,
+    ),
+  ],
+).enableRLS();
+
 // Time off of someone on the Timetable (a vacation, a day off): whole days,
 // from one day to another (both counted; the same day twice is one day), in
 // UAE dates. Their shifts on those days show as off, and don't count as
