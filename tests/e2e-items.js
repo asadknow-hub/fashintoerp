@@ -3906,6 +3906,41 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       pills === `Not returned yet · ${everyone[4]} Returned · ${everyone[5]}` && Number(everyone[4]) >= now.company.pending + now.rider.pending && /^FORTO1 Rto Customer Cancelled after it left 2 \w{3} \d{1,2} 20 days \| FORTO2 Rto Customer Return 1 of 2 still to come \w{3} \d{1,2} 3 days \| FORTO4 Rto Customer Cancelled after it left 1 \w{3} \d{1,2} 5 days$/.test(listed) && firstOfCompany === "FORTO1" && placed === "111|0" && chips === "Not returned yet|Returned|Not returned yet",
       [pills, listed, firstOfCompany, placed, chips].join(" || "));
 
+    // A click on a number lists the orders behind it, in a pop-up, with the list to copy and send on.
+    await boss.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: BASE });
+    const popup = boss.locator("[role=dialog]:visible");
+    const listOf = async (name, what) => {
+      await holders.locator(`tr[data-holder="${name}"] [data-holder-n="${what}"] [data-holder-open]`).click();
+      await popup.locator("[data-holder-order]").first().waitFor();
+      const found = { title: await popup.getAttribute("aria-label"), rows: await popup.locator("[data-holder-order]").count(), names: await popup.locator("[data-holder-order]").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-holder-order"))) };
+      return found;
+    };
+    const shut = async () => {
+      await boss.keyboard.press("Escape");
+      await popup.waitFor({ state: "detached" });
+    };
+    const owed = await listOf(companyName, "pending");
+    const owedLine = await flat(popup.locator('tr[data-holder-order="FORTO1"]'));
+    await popup.locator("[data-holder-copy]").click();
+    await popup.locator('[data-holder-copy]:has-text("Copied")').waitFor();
+    const pasted = (await boss.evaluate(() => navigator.clipboard.readText())).split("\n");
+    await shut();
+    const lists = {};
+    for (const what of ["dispatched", "delivered", "failed", "returned"]) {
+      if (now.company[what] === 0) { lists[what] = 0; continue; }
+      lists[what] = (await listOf(companyName, what)).rows;
+      await shut();
+    }
+    const ridersOwed = await listOf(rider, "pending");
+    await shut();
+    await holders.locator('[data-holder-total] [data-holder-open="pending"]').click();
+    await popup.locator("[data-holder-order]").first().waitFor();
+    const everyoneOwed = `${await popup.getAttribute("aria-label")}|${await popup.locator("[data-holder-order]").count()}`;
+    await shut();
+    check("delivery status: a click on a number of the table lists the orders behind it in a pop-up, as many as the number says, with the list to copy and send on",
+      owed.title === `Not returned yet · ${companyName}` && owed.rows === now.company.pending && owed.names[0] === "FORTO1" && owed.names.includes("FORTO2") && !owed.names.includes("FORTO3") && !owed.names.includes("FORTO4") && /^FORTO1 Rto Customer 0501119301 AED 99\.00 Cancelled after it left 2 \w{3} \d{1,2} 20 days$/.test(owedLine) && pasted[0] === `${companyName} · Not returned yet · ${now.company.pending} parcels` && pasted.length === now.company.pending + 1 && /^FORTO1 · Rto Customer · 0501119301 · COD AED 99\.00 · Cancelled after it left · 2 pieces · sent back \w{3} \d{1,2} · waiting 20 days$/.test(pasted[1]) && ["dispatched", "delivered", "failed", "returned"].every((what) => lists[what] === now.company[what]) && ridersOwed.rows === now.rider.pending && ridersOwed.names.includes("FORTO4") && ridersOwed.title === `Not returned yet · ${rider}` && everyoneOwed === `Not returned yet · Everyone|${everyone[4]}`,
+      JSON.stringify([owed, owedLine, pasted.slice(0, 2), lists, ridersOwed, everyoneOwed]));
+
     // The ones that are back; and only one rider's.
     const before = await boss.evaluate(() => window.scrollY);
     await rtoBox.locator('[data-rto-pill="back"]').click();

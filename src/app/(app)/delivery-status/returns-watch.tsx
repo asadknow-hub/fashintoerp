@@ -6,14 +6,17 @@ import { deliveryCompanies, orders } from "@/db/schema";
 import { stageOf } from "@/lib/delivery-status";
 import { orderName } from "@/lib/format";
 import { holderIsRider, holderKey, holderName, parcelsBack } from "@/lib/parcels-back";
+import type { HolderKind } from "@/lib/holder-orders";
 import { LATE_PARCEL_DAYS } from "@/lib/receipts";
+import { HolderNumber } from "./holder-orders";
 
 // Delivery Status, split by who has the parcels: every delivery company and
 // every rider of our own.
 //
 //   - The table: how many orders each has out, delivered and not delivered
 //     (for the dates chosen), and of the parcels that come back (RTO) how
-//     many they have still not returned, and how many they did.
+//     many they have still not returned, and how many they did. A click
+//     on a number lists the orders behind it, to copy and send on.
 //   - The list under the board: the parcels not returned yet, by who has
 //     them, the longest wait first; or the ones that are back.
 //
@@ -46,6 +49,7 @@ export async function ReturnsWatch({
   since,
   until,
   timezone,
+  currency,
   show,
   href,
 }: {
@@ -56,6 +60,7 @@ export async function ReturnsWatch({
   since: string;
   until: string;
   timezone: string;
+  currency: string;
   // Which parcels the list shows: not returned yet, or back.
   show: "pending" | "back";
   href: (change: { company?: string; rider?: string; rto?: "pending" | "back" }) => string;
@@ -172,15 +177,23 @@ export async function ReturnsWatch({
   const shownReturned = pickedKey ? (holders.get(pickedKey)?.returned ?? 0) : sum((one) => one.returned);
 
   const th = "bg-stone-100 px-3 py-2 font-semibold";
-  const number = (value: number, strong = false) =>
-    value === 0 ? <span className="text-stone-400">0</span> : strong ? <b>{value}</b> : value;
+  // A number of the table: a click lists the orders behind it.
+  const number = (who: string, name: string, kind: HolderKind, value: number, more?: React.ReactNode) =>
+    value === 0 ? (
+      <span className="text-stone-400">0</span>
+    ) : (
+      <HolderNumber who={who} name={name} kind={kind} since={since} until={until} currency={currency}>
+        <b>{value}</b>
+        {more}
+      </HolderNumber>
+    );
 
   const table = (
     <section className="card mb-3 p-3" data-status-holders>
       <div className="mb-2 flex items-center gap-2">
         <Users className="size-[18px] shrink-0 text-brand" />
         <h2 className="text-sm font-bold">By delivery company and rider</h2>
-        <span className="text-xs text-stone-500">Click one to see only theirs.</span>
+        <span className="text-xs text-stone-500">Click a name to see only theirs, a number to list its orders.</span>
       </div>
       {lines.length === 0 ? (
         <p className="py-3 text-center text-xs text-stone-500">Nothing has gone out yet.</p>
@@ -214,26 +227,25 @@ export async function ReturnsWatch({
                       )}
                     </td>
                     <td data-label="Dispatched" data-holder-n="dispatched" className="td text-center">
-                      {number(one.dispatched)}
+                      {number(one.key, one.name, "dispatched", one.dispatched)}
                     </td>
                     <td data-label="Delivered" data-holder-n="delivered" className="td text-center">
-                      {number(one.delivered)}
+                      {number(one.key, one.name, "delivered", one.delivered)}
                     </td>
                     <td data-label="Cancelled / Return" data-holder-n="failed" className="td text-center">
-                      {number(one.failed)}
+                      {number(one.key, one.name, "failed", one.failed)}
                     </td>
                     <td data-label="Not returned yet" data-holder-n="pending" className="td text-center text-rose-700">
-                      {one.pending === 0 ? (
-                        <span className="text-stone-400">0</span>
-                      ) : (
-                        <>
-                          <b>{one.pending}</b>{" "}
-                          <span className="text-xs text-stone-500">({few(one.pieces, "piece")})</span>
-                        </>
+                      {number(
+                        one.key,
+                        one.name,
+                        "pending",
+                        one.pending,
+                        <span className="text-xs font-normal text-stone-500"> ({few(one.pieces, "piece")})</span>,
                       )}
                     </td>
                     <td data-label="Returned" data-holder-n="returned" className="td text-center text-emerald-700">
-                      {number(one.returned, true)}
+                      {number(one.key, one.name, "returned", one.returned)}
                     </td>
                     <td
                       data-label="Longest wait"
@@ -250,11 +262,21 @@ export async function ReturnsWatch({
               <tfoot>
                 <tr className="border-t border-stone-200 font-bold" data-holder-total>
                   <td data-main className="td">Everyone</td>
-                  <td data-label="Dispatched" className="td text-center">{sum((one) => one.dispatched)}</td>
-                  <td data-label="Delivered" className="td text-center">{sum((one) => one.delivered)}</td>
-                  <td data-label="Cancelled / Return" className="td text-center">{sum((one) => one.failed)}</td>
-                  <td data-label="Not returned yet" className="td text-center text-rose-700">{sum((one) => one.pending)}</td>
-                  <td data-label="Returned" className="td text-center text-emerald-700">{sum((one) => one.returned)}</td>
+                  <td data-label="Dispatched" className="td text-center">
+                    {number("*", "Everyone", "dispatched", sum((one) => one.dispatched))}
+                  </td>
+                  <td data-label="Delivered" className="td text-center">
+                    {number("*", "Everyone", "delivered", sum((one) => one.delivered))}
+                  </td>
+                  <td data-label="Cancelled / Return" className="td text-center">
+                    {number("*", "Everyone", "failed", sum((one) => one.failed))}
+                  </td>
+                  <td data-label="Not returned yet" className="td text-center text-rose-700">
+                    {number("*", "Everyone", "pending", sum((one) => one.pending))}
+                  </td>
+                  <td data-label="Returned" className="td text-center text-emerald-700">
+                    {number("*", "Everyone", "returned", sum((one) => one.returned))}
+                  </td>
                   <td className="td max-md:hidden" />
                 </tr>
               </tfoot>

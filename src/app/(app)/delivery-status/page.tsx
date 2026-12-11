@@ -219,7 +219,7 @@ export default async function DeliveryStatusPage({ searchParams }: PageProps<"/d
       where place <= case when stage = ${showAll ?? ""}::text then ${ALL_LIMIT}::int else ${LIST_LIMIT}::int end
       order by stage, place`),
     lastUploads(),
-    ReturnsWatch({ whereAll, companyId, riderId, since, until, timezone, show: rto, href }),
+    ReturnsWatch({ whereAll, companyId, riderId, since, until, timezone, currency, show: rto, href }),
   ]);
 
   const canUpload = manages(user.role);
