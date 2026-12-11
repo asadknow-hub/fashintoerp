@@ -1,13 +1,19 @@
 "use client";
 
 import { ClipboardList, LoaderCircle } from "lucide-react";
+import Link from "next/link";
 import { useState, useTransition } from "react";
 import { Modal } from "@/components/modal";
-import { type StockList, stockList } from "./stock-list-actions";
+import { type PackOrder, type StockList, stockList } from "./stock-list-actions";
 
-// The small clipboard button in a column's heading on the Order Board. It
-// opens the stock list: the pieces that column's orders need, added up by
-// product, size and color. No order numbers, only what to take off the shelf.
+type Tab = "ready" | "short" | "items";
+
+const few = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+// The small clipboard button in a list's heading on the Order Board. It
+// opens "What can be packed": which of that list's orders can be packed from
+// what is on the shelf right now, which ones cannot (and what they are short
+// of), and the items to take off the shelf for the ones that can.
 export function StockListButton({
   column,
   ids,
@@ -18,22 +24,35 @@ export function StockListButton({
   const [open, setOpen] = useState(false);
   const [list, setList] = useState<StockList | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<Tab>("ready");
   const [, load] = useTransition();
 
   const show = () => {
     setOpen(true);
     setList(null);
     setError(null);
+    setTab("ready");
     load(async () => {
       try {
-        setList(await stockList(ids));
+        const found = await stockList(ids);
+        setList(found);
+        // Nothing can be packed: straight to what is missing.
+        if (found.ready.length === 0 && found.short.length > 0) setTab("short");
       } catch {
         setError(
-          "The stock list could not be made. Check the connection and try again.",
+          "The list could not be made. Check the connection and try again.",
         );
       }
     });
   };
+
+  const tabs: { key: Tab; label: string; count: number }[] = list
+    ? [
+        { key: "ready", label: "Can be packed", count: list.ready.length },
+        { key: "short", label: "Not enough stock", count: list.short.length },
+        { key: "items", label: "Items to take", count: list.pieces },
+      ]
+    : [];
 
   return (
     <>
@@ -41,8 +60,8 @@ export function StockListButton({
         type="button"
         data-stock-list-button
         onClick={show}
-        aria-label={`${column}: stock list`}
-        title="Stock list: the items these orders need"
+        aria-label={`${column}: what can be packed`}
+        title="What can be packed from the shelf"
         className="-my-1 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md bg-white/70 text-stone-700 shadow-sm hover:bg-white hover:text-stone-900"
       >
         <ClipboardList className="size-4" />
@@ -51,17 +70,19 @@ export function StockListButton({
         // (It sits inside the column's colored heading: back to the page's own text color.)
         <div className="font-normal text-[#1c1a33]">
           <Modal
-            title="Stock list"
+            title="What can be packed"
             subtitle={
               list
-                ? `${column} · ${list.pieces} ${list.pieces === 1 ? "piece" : "pieces"} for ${list.orders} ${list.orders === 1 ? "order" : "orders"}`
+                ? `${column} · ${list.ready.length} of ${few(list.orders, "order", "orders")} can be packed from the shelf`
                 : column
             }
             onClose={() => setOpen(false)}
+            wide
           >
             <div
               className="max-h-[70dvh] space-y-3 overflow-y-auto p-4 text-sm"
               data-stock-list
+              data-stock-list-tab={list ? tab : undefined}
             >
               {error && (
                 <p role="alert" className="font-semibold text-rose-700">
@@ -70,59 +91,170 @@ export function StockListButton({
               )}
               {list === null && !error && (
                 <p className="flex items-center gap-2 py-6 text-stone-600">
-                  <LoaderCircle className="size-4 animate-spin" /> Adding up the
-                  items…
+                  <LoaderCircle className="size-4 animate-spin" /> Checking the
+                  shelf…
                 </p>
               )}
-              {list?.products.length === 0 && (
-                <p
-                  className="py-6 text-center text-stone-600"
-                  data-stock-list-none
-                >
-                  No items are needed here.
-                </p>
-              )}
-              {list?.products.map((product) => (
-                <section
-                  key={product.name}
-                  data-stock-list-product={product.name}
-                  className="overflow-hidden rounded-xl border border-stone-200"
-                >
-                  <header className="flex items-center justify-between gap-3 bg-brand-50 px-3 py-2">
-                    <b className="min-w-0 truncate">{product.name}</b>
-                    <span className="shrink-0 rounded-full bg-brand px-2 py-0.5 text-xs font-bold text-white tabular-nums">
-                      {product.pieces}
-                    </span>
-                  </header>
-                  <ul className="divide-y divide-stone-100">
-                    {product.lines.map((line) => (
-                      <li
-                        key={line.label}
-                        data-stock-list-line
-                        className="flex items-center justify-between gap-3 px-3 py-1.5"
+              {list && (
+                <>
+                  <div className="flex flex-wrap gap-2">
+                    {tabs.map((one) => (
+                      <button
+                        key={one.key}
+                        type="button"
+                        data-pack-tab={one.key}
+                        aria-pressed={tab === one.key}
+                        onClick={() => setTab(one.key)}
+                        className={
+                          "cursor-pointer rounded-full px-3 py-1.5 text-sm font-semibold " +
+                          (tab === one.key
+                            ? one.key === "short"
+                              ? "bg-rose-600 text-white"
+                              : "bg-brand text-white"
+                            : "bg-stone-100 text-stone-700 hover:bg-stone-200")
+                        }
                       >
-                        <span className="min-w-0 truncate">{line.label}</span>
-                        <b className="shrink-0 text-base tabular-nums">
-                          {line.quantity}
-                        </b>
-                      </li>
+                        {one.label} · <span className="tabular-nums">{one.count}</span>
+                      </button>
                     ))}
-                  </ul>
-                </section>
-              ))}
-              {list && list.products.length > 1 && (
-                <p
-                  className="flex items-center justify-between rounded-lg bg-stone-100 px-3 py-2 font-bold"
-                  data-stock-list-total
-                >
-                  <span>All items</span>
-                  <span className="tabular-nums">{list.pieces}</span>
-                </p>
+                  </div>
+                  <p className="text-xs text-stone-600" data-pack-said>
+                    The shelf goes to the oldest orders first.
+                    {list.packed > 0 &&
+                      ` ${few(list.packed, "order of this list is", "orders of this list are")} already packed.`}
+                  </p>
+                </>
+              )}
+
+              {list && tab === "ready" && (
+                <Orders
+                  orders={list.ready}
+                  empty={
+                    list.orders === 0
+                      ? "No order is waiting to be packed here."
+                      : "None of these orders can be packed from what is on the shelf."
+                  }
+                />
+              )}
+              {list && tab === "short" && (
+                <Orders
+                  orders={list.short}
+                  empty="Every order here can be packed: nothing is missing."
+                />
+              )}
+
+              {list && tab === "items" && (
+                <>
+                  {list.products.length === 0 && (
+                    <p
+                      className="py-6 text-center text-stone-600"
+                      data-stock-list-none
+                    >
+                      No items to take.
+                    </p>
+                  )}
+                  {list.products.map((product) => (
+                    <section
+                      key={product.name}
+                      data-stock-list-product={product.name}
+                      className="overflow-hidden rounded-xl border border-stone-200"
+                    >
+                      <header className="flex items-center justify-between gap-3 bg-brand-50 px-3 py-2">
+                        <b className="min-w-0 truncate">{product.name}</b>
+                        <span className="shrink-0 rounded-full bg-brand px-2 py-0.5 text-xs font-bold text-white tabular-nums">
+                          {product.pieces}
+                        </span>
+                      </header>
+                      <ul className="divide-y divide-stone-100">
+                        {product.lines.map((line) => (
+                          <li
+                            key={line.label}
+                            data-stock-list-line
+                            className="flex items-center justify-between gap-3 px-3 py-1.5"
+                          >
+                            <span className="min-w-0 truncate">{line.label}</span>
+                            <b className="shrink-0 text-base tabular-nums">
+                              {line.quantity}
+                            </b>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  ))}
+                  {list.products.length > 1 && (
+                    <p
+                      className="flex items-center justify-between rounded-lg bg-stone-100 px-3 py-2 font-bold"
+                      data-stock-list-total
+                    >
+                      <span>All items</span>
+                      <span className="tabular-nums">{list.pieces}</span>
+                    </p>
+                  )}
+                </>
               )}
             </div>
           </Modal>
         </div>
       )}
     </>
+  );
+}
+
+// The orders of one tab: each with its items, and what it is short of.
+function Orders({ orders, empty }: { orders: PackOrder[]; empty: string }) {
+  if (orders.length === 0) {
+    return (
+      <p className="py-6 text-center text-stone-600" data-pack-none>
+        {empty}
+      </p>
+    );
+  }
+  return (
+    <ul className="space-y-2">
+      {orders.map((order) => (
+        <li
+          key={order.id}
+          data-pack-order={order.name}
+          className="overflow-hidden rounded-xl border border-stone-200"
+        >
+          <header className="flex items-center justify-between gap-3 bg-stone-50 px-3 py-2">
+            <span className="min-w-0 truncate">
+              <Link
+                href={`/orders/${order.id}`}
+                className="font-bold text-brand hover:underline"
+              >
+                {order.name}
+              </Link>
+              {order.customer && (
+                <span className="text-stone-700"> · {order.customer}</span>
+              )}
+            </span>
+            <span className="shrink-0 text-xs text-stone-600 tabular-nums">
+              {few(order.pieces, "piece", "pieces")}
+            </span>
+          </header>
+          <ul className="divide-y divide-stone-100">
+            {order.lines.map((line) => (
+              <li
+                key={line.label}
+                data-pack-line={line.left === null ? "ok" : "short"}
+                className="flex items-center justify-between gap-3 px-3 py-1.5"
+              >
+                <span className="min-w-0">
+                  <b className="tabular-nums">{line.quantity} ×</b> {line.label}
+                </span>
+                {line.left !== null && (
+                  <span className="shrink-0 rounded-full bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-700">
+                    {line.left === 0
+                      ? "none on the shelf"
+                      : `only ${line.left} on the shelf`}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </li>
+      ))}
+    </ul>
   );
 }

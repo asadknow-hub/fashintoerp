@@ -11,8 +11,9 @@ import type { Scanned } from "@/lib/scan";
 
 // "Scan to pack" on the Order Board: the barcode of our own airway bill is
 // scanned once the parcel is packed, and the order is marked as packed, by
-// the one who scanned it. A parcel that should not go out (cancelled, on
-// hold) says so instead.
+// the one who scanned it. A parcel whose packing was on hold is packed all
+// the same: scanning it is how it comes off hold. A parcel that should not
+// go out (cancelled, returned) says so instead.
 export async function scanPack(codeTyped: string): Promise<Scanned> {
   const user = await requireDesk();
   const typed = String(codeTyped ?? "").trim().slice(0, 40);
@@ -20,7 +21,7 @@ export async function scanPack(codeTyped: string): Promise<Scanned> {
   // The barcode's own number, or the order's name typed by hand.
   const number = orderOfOwnAwb(typed);
   let done: Scanned = { error: "Not saved." };
-  let packed: { id: string; name: string } | null = null;
+  let packed: { id: string; name: string; held: boolean } | null = null;
   await db.transaction(async (tx) => {
     const found = await tx
       .select({
@@ -62,24 +63,24 @@ export async function scanPack(codeTyped: string): Promise<Scanned> {
       };
     } else if (order.packedAt) {
       done = { note: `${who} is already packed${order.packedByName ? ` (by ${order.packedByName})` : ""}.`, name };
-    } else if (order.packHoldAt) {
-      done = { error: `${who} is on hold for packing: take it off hold first.`, name };
     } else {
+      // (Packed or on hold, never both: the hold ends here.)
+      const held = order.packHoldAt !== null;
       await tx
         .update(orders)
-        .set({ packedAt: sql`now()`, packedByName: user.name })
+        .set({ packedAt: sql`now()`, packedByName: user.name, packHoldAt: null, packHoldByName: null })
         .where(eq(orders.id, order.id));
-      packed = { id: order.id, name };
-      done = { ok: `${who} is packed.`, name };
+      packed = { id: order.id, name, held };
+      done = { ok: held ? `${who} is packed (it was on hold for packing).` : `${who} is packed.`, name };
     }
   });
-  const saved = packed as { id: string; name: string } | null;
+  const saved = packed as { id: string; name: string; held: boolean } | null;
   if (saved) {
     await audit(user, {
       area: "orders",
       action: "order.packed",
       subject: await orderSubject(saved.id),
-      summary: "Marked as packed (scanned)",
+      summary: saved.held ? "Marked as packed (scanned), and taken off hold for packing" : "Marked as packed (scanned)",
       orderId: saved.id,
     });
     pagesChanged();

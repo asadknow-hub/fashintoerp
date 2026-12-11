@@ -3318,7 +3318,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     const held = await typeIn(box, awb(s4));
     const nothing = await typeIn(box, "FL99999999");
     const byName = await typeIn(box, "foscan1");
-    check("scan to pack: a cancelled parcel and one on hold are refused, an unknown number says so, and an order's name works as well", gone === "error: FOSCAN3 · Scan Customer is cancelled: do not send it." && held === "error: FOSCAN4 · Scan Customer is on hold for packing: take it off hold first." && nothing === "error: No order has the number FL99999999." && byName === "ok: FOSCAN1 · Scan Customer is packed." && packing(s3) === "false|nobody" && packing(s4) === "false|nobody" && packing(s1) === `true|${bossName}` && (await flat(box.locator("[data-scan-count]"))) === "2 packed now" && (await box.locator("[data-scan-line]").count()) === 6 && (await box.locator('[data-scan-line="error"]').count()) === 3, [gone, held, nothing, byName, await flat(box.locator("[data-scan-count]"))].join(" | "));
+    check("scan to pack: a cancelled parcel is refused, one on hold for packing is packed and comes off hold, an unknown number says so, and an order's name works as well", gone === "error: FOSCAN3 · Scan Customer is cancelled: do not send it." && held === "ok: FOSCAN4 · Scan Customer is packed (it was on hold for packing)." && nothing === "error: No order has the number FL99999999." && byName === "ok: FOSCAN1 · Scan Customer is packed." && packing(s3) === "false|nobody" && packing(s4) === `true|${bossName}` && order(s4, "(pack_hold_at is null) || '|' || coalesce(pack_hold_by_name, 'nobody')") === "true|nobody" && sql(`select string_agg(summary, ' / ') from audit_log where order_id = '${s4}' and action = 'order.packed'`) === "Marked as packed (scanned), and taken off hold for packing" && packing(s1) === `true|${bossName}` && (await flat(box.locator("[data-scan-count]"))) === "3 packed now" && (await box.locator("[data-scan-line]").count()) === 6 && (await box.locator('[data-scan-line="error"]').count()) === 2, [gone, held, nothing, byName, await flat(box.locator("[data-scan-count]"))].join(" | "));
     await boss.keyboard.press("Escape");
     await box.waitFor({ state: "hidden" });
     await boss.goto(`${BASE}/orders?view=board&q=FOSCAN2`);
@@ -3836,6 +3836,89 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     sql(`delete from orders where id in ('${one}', '${owners}')`);
     sql(`update variants set stock = ${stockWas} where sku = 'LS-BLA-S'`);
     check("stop at zero: switched off again, orders are taken as before", flag() === "f");
+  }
+
+  /* ---------- Order Board: what can be packed from the shelf (the clipboard button of a list) ---------- */
+  {
+    const who = sql("insert into customers (name, phone) values ('Pack Customer', '0501119401') returning id").split("\n")[0];
+    const dress = sql("insert into products (name) values ('Pack Test Dress') returning id").split("\n")[0];
+    const piece = (size) => sql(`insert into variants (product_id, sku, size, price, stock) values ('${dress}', 'PK-${size}', '${size}', 50, -1) returning id`).split("\n")[0];
+    // On the shelf: 2 of M (a third is in the parcel of the packed order) and 1 of L.
+    // Four orders hold 4 of M and 2 of L, so the stock free to sell is 1 short of each.
+    const m = piece("M");
+    const l = piece("L");
+    const made = (name, hoursAgo, items, columns = "", values = "") => {
+      const id = sql(`insert into orders (customer_id, payment, total, cod_amount, tracking_number, created_at${columns}) values ('${who}', 'cod', 99, 99, '${name}', now() - interval '${hoursAgo} hours'${values}) returning id`).split("\n")[0];
+      for (const [variant, quantity] of items) sql(`insert into order_items (order_id, variant_id, quantity, unit_price) values ('${id}', '${variant}', ${quantity}, 50)`);
+      return id;
+    };
+    const p1 = made("FOPACK1", 5, [[m, 2]]);
+    const p2 = made("FOPACK2", 4, [[m, 1], [l, 1]]);
+    const p3 = made("FOPACK3", 3, [[l, 1]], ", pack_hold_at, pack_hold_by_name", ", now(), 'Someone'");
+    const p4 = made("FOPACK4", 2, [[m, 1]], ", packed_at, packed_by_name", ", now(), 'Someone'");
+    const all = [p1, p2, p3, p4].map((id) => `'${id}'`).join(", ");
+
+    await boss.goto(`${BASE}/orders?view=board&q=FOPACK`);
+    const board = boss.locator("[data-board]:visible");
+    await board.locator('[data-card]:has-text("FOPACK1")').waitFor();
+    const box = dialog(boss);
+    const openList = async (column) => {
+      await board.locator(`[data-column="${column}"] [data-stock-list-button]`).click();
+      await box.locator("[data-pack-tab]").first().waitFor();
+    };
+    const shut = async () => {
+      await boss.keyboard.press("Escape");
+      await box.waitFor({ state: "hidden" });
+    };
+    const tab = async (key) => {
+      await box.locator(`[data-pack-tab="${key}"]`).click();
+      await box.locator(`[data-stock-list-tab="${key}"]`).waitFor();
+    };
+    const ordersSaid = async () => (await box.locator("[data-pack-order]").evaluateAll((rows) => rows.map((row) => row.innerText.replace(/\s+/g, " ").trim()))).join(" | ");
+    const tabsSaid = async () => (await box.locator("[data-pack-tab]").evaluateAll((tabs) => tabs.map((one) => one.innerText.replace(/\s+/g, " ").trim()))).join(" | ");
+
+    // New: the oldest order takes the two M of the shelf; the next one has no M left; the packed one is not asked about.
+    await openList("new");
+    const head = await flat(box);
+    const tabs = await tabsSaid();
+    const hint = await flat(box.locator("[data-pack-said]"));
+    const ready = await ordersSaid();
+    await tab("short");
+    const short = await ordersSaid();
+    const lines = (await box.locator("[data-pack-line]").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-pack-line")))).join();
+    await tab("items");
+    const items = `${await box.locator("[data-stock-list-product]").getAttribute("data-stock-list-product")}: ${(await box.locator("[data-stock-list-line]").evaluateAll((rows) => rows.map((row) => row.innerText.replace(/\s+/g, " ").trim()))).join(", ")}`;
+    check("board, what can be packed: the clipboard button of New says which orders can be packed from what is on the shelf (the oldest first), which cannot and what they are short of, and the items to take",
+      head.includes("What can be packed") && head.includes("New · 1 of 2 orders can be packed from the shelf") && tabs === "Can be packed · 1 | Not enough stock · 1 | Items to take · 2" && hint === "The shelf goes to the oldest orders first. 1 order of this list is already packed." && ready === "FOPACK1 · Pack Customer 2 pieces 2 × Pack Test Dress · M" && short === "FOPACK2 · Pack Customer 2 pieces 1 × Pack Test Dress · L 1 × Pack Test Dress · M none on the shelf" && lines === "ok,short" && items === "Pack Test Dress: M 2",
+      [tabs, hint, ready, short, lines, items].join(" / "));
+    await shut();
+
+    // On hold for packing: the L that the short order cannot use is there for the one on hold.
+    await openList("hold");
+    const heldHead = await flat(box);
+    const heldReady = await ordersSaid();
+    check("board, what can be packed: the list On hold for packing has the button too, and an order that cannot be packed in full leaves its pieces to the next one",
+      heldHead.includes("On hold for packing · 1 of 1 order can be packed from the shelf") && heldReady === "FOPACK3 · Pack Customer 1 piece 1 × Pack Test Dress · L" && (await tabsSaid()) === "Can be packed · 1 | Not enough stock · 0 | Items to take · 1",
+      heldHead + " / " + heldReady);
+    await shut();
+
+    // One M comes in: the order that waited can be packed. The L it needs is then no longer there for the one on hold.
+    sql(`update variants set stock = stock + 1 where id = '${m}'`);
+    await openList("new");
+    const after = `${await tabsSaid()} / ${await ordersSaid()}`;
+    await shut();
+    await openList("hold");
+    const heldAfter = `${await box.locator("[data-stock-list]").getAttribute("data-stock-list-tab")} / ${await tabsSaid()} / ${await ordersSaid()}`;
+    await shut();
+    check("board, what can be packed: when stock comes in, the order that waited can be packed; with nothing to pack, the list opens on what is missing",
+      after === "Can be packed · 2 | Not enough stock · 0 | Items to take · 4 / FOPACK1 · Pack Customer 2 pieces 2 × Pack Test Dress · M | FOPACK2 · Pack Customer 2 pieces 1 × Pack Test Dress · L 1 × Pack Test Dress · M" && heldAfter === "short / Can be packed · 0 | Not enough stock · 1 | Items to take · 0 / FOPACK3 · Pack Customer 1 piece 1 × Pack Test Dress · L none on the shelf",
+      after + " // " + heldAfter);
+
+    sql(`delete from order_items where order_id in (${all})`);
+    sql(`delete from orders where id in (${all})`);
+    sql(`delete from variants where product_id = '${dress}'`);
+    sql(`delete from products where id = '${dress}'`);
+    sql(`delete from customers where id = '${who}'`);
   }
 
   /* ---------- Delivery Status: split by delivery company and rider, and the parcels that come back (RTO) ---------- */

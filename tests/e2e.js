@@ -2608,19 +2608,26 @@ const waMessage = (id, text) => ({
     await sortNew.click();
     check("board: every column has a sort button, highest FO number first by default", (await boardBox.locator("[data-column-sort]").count()) === 6 && was === "desc" && first.length === 2 && first[0] > first[1] && turned[0] < turned[1] && turned.join() === [...first].reverse().join() && others === 5 && (await namesIn("new")).join() === first.join(), first.join() + " -> " + turned.join());
   }
-  // the stock list: what a column's orders need, added up, with no order numbers
+  // the clipboard button of a list: which of its orders can be packed from the shelf, and the items to take for them
   {
     const buttons = await boardBox.locator("[data-stock-list-button]").count();
+    const cards = (await column("new").locator("[data-card] b").allInnerTexts()).map((name) => name.trim()).sort().join("|");
     await column("new").locator("[data-stock-list-button]").click();
     const list = page.locator("[role=dialog]:visible");
-    await list.locator("[data-stock-list-product]").first().waitFor();
+    await list.locator("[data-pack-tab]").first().waitFor();
     const said = (await list.innerText()).replace(/\s+/g, " ");
+    const ready = (await list.locator("[data-pack-order]").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-pack-order")))).sort().join("|");
+    await list.locator('[data-pack-tab="short"]').click();
+    const short = await list.locator("[data-pack-order]").count();
+    const none = await list.locator("[data-pack-none]").count();
+    await list.locator('[data-pack-tab="items"]').click();
+    await list.locator("[data-stock-list-product]").first().waitFor();
     const lines = await list.locator("[data-stock-list-line]").evaluateAll((rows) => rows.map((row) => row.innerText.replace(/\s+/g, " ").trim()));
     // the same sums, straight from the database
     const real = sqlOne("select string_agg(label || ' ' || n, '|' order by label) from (select concat_ws(' / ', v.size, v.color) as label, sum(i.quantity) as n from order_items i join orders o on o.id = i.order_id join variants v on v.id = i.variant_id where o.status = 'new' group by v.id) t");
     const pieces = sqlOne("select sum(i.quantity) from order_items i join orders o on o.id = i.order_id where o.status = 'new'");
-    check("board: the stock list adds up the items the New orders need", [...lines].sort().join("|") === real.split("|").sort().join("|") && said.includes(`New · ${pieces} pieces for 2 orders`) && !/FO\d/.test(said) && !/Bundle Buyer/.test(said), said + " / " + real);
-    check("board: the stock list button is on the columns that have orders still to send", buttons === 1 && (await column("portal").locator("[data-stock-list-button]").count()) === 0 && (await column("dispatched").locator("[data-stock-list-button]").count()) === 0, buttons);
+    check("board: the clipboard button of New lists the orders that can be packed from the shelf, and adds up the items to take for them", ready === cards && short === 0 && none === 1 && said.includes("New · 2 of 2 orders can be packed from the shelf") && said.includes("Can be packed · 2") && said.includes("Not enough stock · 0") && said.includes(`Items to take · ${pieces}`) && [...lines].sort().join("|") === real.split("|").sort().join("|"), said + " / " + ready + " / " + cards + " / " + lines.join("|") + " / " + real);
+    check("board: the clipboard button is on the lists that have orders still to send", buttons === 1 && (await column("portal").locator("[data-stock-list-button]").count()) === 0 && (await column("dispatched").locator("[data-stock-list-button]").count()) === 0, buttons);
     await page.keyboard.press("Escape");
     await list.waitFor({ state: "detached" });
   }
