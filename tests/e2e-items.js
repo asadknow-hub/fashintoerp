@@ -3889,7 +3889,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await tab("items");
     const items = `${await box.locator("[data-stock-list-product]").getAttribute("data-stock-list-product")}: ${(await box.locator("[data-stock-list-line]").evaluateAll((rows) => rows.map((row) => row.innerText.replace(/\s+/g, " ").trim()))).join(", ")}`;
     check("board, what can be packed: the clipboard button of New says which orders can be packed from what is on the shelf (the oldest first), which cannot and what they are short of, and the items to take",
-      head.includes("What can be packed") && head.includes("New · 1 of 2 orders can be packed from the shelf") && tabs === "Can be packed · 1 | Not enough stock · 1 | Items to take · 2" && hint === "The shelf goes to the oldest orders first. 1 order of this list is already packed." && ready === "FOPACK1 · Pack Customer 2 pieces 2 × Pack Test Dress · M" && short === "FOPACK2 · Pack Customer 2 pieces 1 × Pack Test Dress · L 1 × Pack Test Dress · M none on the shelf" && lines === "ok,short" && items === "Pack Test Dress: M 2",
+      head.includes("What can be packed") && head.includes("New · 1 of 2 orders can be packed from the shelf") && tabs === "Can be packed · 1 | Not enough stock · 1 | Items to take · 2" && hint === "No piece is counted twice: the shelf goes first to the orders whose airway bill is made, then to the oldest. 1 order of this list is already packed." && ready === "FOPACK1 · Pack Customer 2 pieces 2 × Pack Test Dress · M" && short === "FOPACK2 · Pack Customer 2 pieces 1 × Pack Test Dress · L 1 × Pack Test Dress · M none on the shelf" && lines === "ok,short" && items === "Pack Test Dress: M 2",
       [tabs, hint, ready, short, lines, items].join(" / "));
     await shut();
 
@@ -3963,6 +3963,20 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     check("board, what can be packed: when stock comes in, the order that waited can be packed; with nothing to pack, the list opens on what is missing",
       after === "Can be packed · 2 | Not enough stock · 0 | Items to take · 4 / FOPACK1 · Pack Customer 2 pieces 2 × Pack Test Dress · M | FOPACK2 · Pack Customer 2 pieces 1 × Pack Test Dress · L 1 × Pack Test Dress · M" && heldAfter === "short / Can be packed · 0 | Not enough stock · 1 | Items to take · 0 / FOPACK3 · Pack Customer 1 piece 1 × Pack Test Dress · L none on the shelf",
       after + " // " + heldAfter);
+
+    // An airway bill printed for the one on hold: its piece is spoken for, so the older order with no airway bill waits instead.
+    sql(`update orders set own_awb_at = now(), own_awb_by_name = 'Someone' where id = '${p3}'`);
+    await openList("new");
+    const locked = `${await tabsSaid()} / ${await ordersSaid()}`;
+    await tab("short");
+    const waits = await ordersSaid();
+    await shut();
+    await openList("hold");
+    const lockedHeld = `${await tabsSaid()} / ${await ordersSaid()}`;
+    await shut();
+    check("board, what can be packed: an order whose airway bill is printed keeps its pieces, so they are not offered to another order (no piece is counted twice across the lists)",
+      locked === "Can be packed · 1 | Not enough stock · 1 | Items to take · 2 / FOPACK1 · Pack Customer 2 pieces 2 × Pack Test Dress · M" && waits === "FOPACK2 · Pack Customer 2 pieces 1 × Pack Test Dress · L none on the shelf 1 × Pack Test Dress · M" && lockedHeld === "Can be packed · 1 | Not enough stock · 0 | Items to take · 1 / FOPACK3 · Pack Customer 1 piece 1 × Pack Test Dress · L",
+      locked + " // " + waits + " // " + lockedHeld);
 
     sql(`delete from order_items where order_id in (${all})`);
     sql(`delete from orders where id in (${all})`);

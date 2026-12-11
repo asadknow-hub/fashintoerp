@@ -587,7 +587,7 @@ export function OrderBoard({
                         title={
                           packOf(card) === "ready"
                             ? "Every piece of it is on the shelf"
-                            : "Not every piece of it is on the shelf (the oldest orders come first)"
+                            : "Not every piece of it is on the shelf (orders with an airway bill, then the oldest, come first)"
                         }
                         className={
                           "mt-0.5 mr-1 inline-block rounded px-1.5 py-0.5 text-[11px] font-semibold " +

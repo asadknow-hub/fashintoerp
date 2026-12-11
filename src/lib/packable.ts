@@ -7,9 +7,11 @@ import { orderName } from "@/lib/format";
 //
 // On the shelf = the stock free to sell, plus the pieces of the orders that
 // are not packed yet (the pieces of a packed order are in its parcel). The
-// shelf goes to the oldest orders first, whichever list of the board they
-// are in; an order that cannot be packed in full takes nothing, so its
-// pieces are there for the next one.
+// shelf goes first to the orders whose airway bill is made (printed by us,
+// booked with a delivery company or given to a rider): their pieces are
+// spoken for. Then to the oldest orders, whichever list of the board they
+// are in. An order that cannot be packed in full takes nothing, so its
+// pieces are there for the next one. No piece is promised twice.
 
 export type OpenLine = {
   variantId: string;
@@ -33,7 +35,7 @@ export type OpenOrderPack = {
   lines: OpenLine[];
 };
 
-// Every order that has not left yet, the oldest first.
+// Every order that has not left yet, in the order the shelf goes to them.
 export async function openOrdersToPack(): Promise<OpenOrderPack[]> {
   const rows = await db.execute<{
     order_id: string;
@@ -70,7 +72,9 @@ export async function openOrdersToPack(): Promise<OpenOrderPack[]> {
     where o.status in ('new', 'confirmed', 'packed')
       and o.dispatched_at is null
     group by o.id, c.name, v.id, p.id
-    order by o.created_at, o.number, p.name, v.color nulls first, v.size nulls first, v.id
+    order by
+      (o.status <> 'new' or o.awb_exported_at is not null or o.own_awb_at is not null) desc,
+      o.created_at, o.number, p.name, v.color nulls first, v.size nulls first, v.id
   `);
 
   const open = new Map<string, OpenOrderPack>();

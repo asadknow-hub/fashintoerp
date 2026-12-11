@@ -123,7 +123,8 @@ export function StockListButton({
                     ))}
                   </div>
                   <p className="text-xs text-stone-600" data-pack-said>
-                    The shelf goes to the oldest orders first.
+                    No piece is counted twice: the shelf goes first to the orders
+                    whose airway bill is made, then to the oldest.
                     {list.packed > 0 &&
                       ` ${few(list.packed, "order of this list is", "orders of this list are")} already packed.`}
                   </p>

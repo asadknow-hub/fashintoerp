@@ -11,9 +11,8 @@ import { openOrdersToPack, packableIds } from "@/lib/packable";
 //
 // On the shelf = the stock free to sell, plus the pieces of the orders that
 // are not packed yet (the pieces of a packed order are in its parcel). The
-// shelf goes to the oldest orders first, whichever list they are in; an
-// order that cannot be packed in full takes nothing, so its pieces are there
-// for the next one.
+// shelf goes first to the orders whose airway bill is made, then to the
+// oldest, whichever list they are in (see lib/packable).
 
 export type PackOrder = {
   id: string;

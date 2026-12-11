@@ -73,7 +73,7 @@ function Line({
                 title={
                   pack === "ready"
                     ? "Every piece of it is on the shelf"
-                    : "Not every piece of it is on the shelf (the oldest orders come first)"
+                    : "Not every piece of it is on the shelf (orders with an airway bill, then the oldest, come first)"
                 }
                 className={
                   "shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold " +
