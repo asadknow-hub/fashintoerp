@@ -18,6 +18,9 @@ export function setAwbSelect(on: boolean) {
   for (const tell of listeners) tell();
 }
 
+// Which time it is on now (0 while it is off).
+export const awbRound = () => round;
+
 const listen = (tell: () => void) => {
   listeners.add(tell);
   return () => {

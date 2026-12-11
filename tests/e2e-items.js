@@ -3902,6 +3902,56 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       heldHead + " / " + heldReady);
     await shut();
 
+    // For the airway bills: 'Tick these on the board' turns the tick boxes on with those orders ticked, and every row says what the shelf says.
+    {
+      const card = (name) => board.locator(`[data-card]:has-text("${name}")`);
+      const tickedNames = async () => (await board.locator('[data-card]:has([data-card-tick]:checked) b').allInnerTexts()).map((name) => name.trim()).sort().join();
+      const packSaid = async (name) => ((await card(name).locator("[data-card-pack]").count()) ? await card(name).locator("[data-card-pack]").getAttribute("data-card-pack") : "none");
+      const bar = boss.locator("main:visible [data-board-print]");
+      await openList("new");
+      const offer = await flat(box.locator("[data-pack-tick]"));
+      await box.locator("[data-pack-tick]").click();
+      await box.waitFor({ state: "hidden" });
+      await bar.waitFor();
+      await card("FOPACK1").locator('[data-card-pack="ready"]').waitFor();
+      const first = `${await tickedNames()} / ${await flat(bar.locator("[data-board-print-count]"))}`;
+      const marks = `${await packSaid("FOPACK1")},${await packSaid("FOPACK2")},${await packSaid("FOPACK3")},${await packSaid("FOPACK4")}`;
+      const words = `${await flat(card("FOPACK1").locator("[data-card-pack]"))} / ${await flat(card("FOPACK2").locator("[data-card-pack]"))}`;
+      // "Tick all", then only the ones that can be packed again.
+      const newList = board.locator('[data-column="new"]');
+      await newList.locator("[data-board-ticks-all]").click();
+      const everything = await tickedNames();
+      const only = await flat(newList.locator("[data-board-ticks-ready]"));
+      await newList.locator("[data-board-ticks-ready]").click();
+      const back = `${await tickedNames()} / ${await newList.locator("[data-board-ticks-ready]").count()}`;
+      await board.locator('[data-column="hold"] [data-board-ticks-ready]').click();
+      const both = `${await tickedNames()} / ${await flat(bar.locator("[data-board-print-count]"))}`;
+      await bar.locator("[data-board-print-done]").click();
+      await bar.waitFor({ state: "detached" });
+      check("board, what can be packed: 'Tick these on the board for AWB' turns the tick boxes on with those orders ticked; each row says if it can be packed, and a list can tick only the ones that can",
+        offer === "Tick these 1 on the board for AWB" && first === "FOPACK1 / 1 order ticked" && marks === "ready,short,ready,none" && words === "Can be packed / Not enough stock" && everything === "FOPACK1,FOPACK2,FOPACK4" && only === "Tick the 1 that can be packed" && back === "FOPACK1 / 0" && both === "FOPACK1,FOPACK3 / 2 orders ticked" && (await board.locator("[data-card-pack]").count()) === 0,
+        [offer, first, marks, words, everything, only, back, both].join(" | "));
+
+      // The Create AWB pop-up says the same on its lines, and ticks only the ones that can be packed.
+      await boss.locator("main:visible [data-create-awb]").click();
+      const pop = boss.locator("[data-own-awb]");
+      const fresh = pop.locator('[data-own-awb-group="new"]');
+      await fresh.locator('[data-own-awb-order="FOPACK1"]').waitFor();
+      const lineSaid = async (name) => ((await fresh.locator(`[data-own-awb-order="${name}"] [data-own-awb-pack]`).count()) ? await fresh.locator(`[data-own-awb-order="${name}"] [data-own-awb-pack]`).getAttribute("data-own-awb-pack") : "none");
+      const lines = `${await lineSaid("FOPACK1")},${await lineSaid("FOPACK2")},${await lineSaid("FOPACK3")},${await lineSaid("FOPACK4")}`;
+      const can = await fresh.locator('[data-own-awb-pack="ready"]').count();
+      const button = await flat(fresh.locator("[data-own-awb-tick-ready]"));
+      await fresh.locator("[data-own-awb-tick-ready]").click();
+      const checked = await fresh.locator("[data-own-awb-order]:has(input:checked)").count();
+      const wrong = await fresh.locator('[data-own-awb-order]:has(input:checked):not(:has([data-own-awb-pack="ready"]))').count();
+      const mine = `${await fresh.locator('[data-own-awb-order="FOPACK1"] input').isChecked()},${await fresh.locator('[data-own-awb-order="FOPACK2"] input').isChecked()},${await fresh.locator('[data-own-awb-order="FOPACK3"] input').isChecked()}`;
+      check("create awb: each line says if the order can be packed from the shelf, and 'Tick the ones that can be packed' ticks those and no others",
+        lines === "ready,short,ready,none" && can >= 2 && button === `Tick the ${can} that can be packed` && checked === can && wrong === 0 && mine === "true,false,true" && (await fresh.locator("[data-own-awb-tick-ready]").count()) === 0,
+        [lines, can, button, checked, wrong, mine].join(" | "));
+      await boss.keyboard.press("Escape");
+      await pop.waitFor({ state: "hidden" });
+    }
+
     // One M comes in: the order that waited can be packed. The L it needs is then no longer there for the one on hold.
     sql(`update variants set stock = stock + 1 where id = '${m}'`);
     await openList("new");

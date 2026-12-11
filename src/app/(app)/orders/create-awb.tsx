@@ -29,11 +29,15 @@ const highestFirst = (a: Row, b: Row) => numberOf(b) - numberOf(a);
 // One order of a list, with its tick: two short lines, so many fit.
 function Line({
   order,
+  pack,
   ticked,
   onTick,
   onDelete,
 }: {
   order: Row;
+  // Whether it can be packed from what is on the shelf (nothing said for a
+  // packed one, or one that has gone out).
+  pack: "ready" | "short" | null;
   ticked: boolean;
   onTick: (on: boolean) => void;
   // Deletes the record of its printed label.
@@ -63,6 +67,22 @@ function Line({
             <span className="min-w-0 flex-1 truncate">
               {[order.place || "no area", order.items].filter(Boolean).join(" · ")}
             </span>
+            {pack && (
+              <span
+                data-own-awb-pack={pack}
+                title={
+                  pack === "ready"
+                    ? "Every piece of it is on the shelf"
+                    : "Not every piece of it is on the shelf (the oldest orders come first)"
+                }
+                className={
+                  "shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold " +
+                  (pack === "ready" ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800")
+                }
+              >
+                {pack === "ready" ? "Can be packed" : "Not enough stock"}
+              </span>
+            )}
             {order.made ? (
               <span
                 data-own-awb-made
@@ -219,6 +239,10 @@ export function CreateAwb() {
   // The list a phone shows: the one with ticks in it first.
   const showing = tab ?? (groups.some((group) => group.key === "riders") ? "riders" : "new");
   const ticked = list.filter((order) => on.has(order.id));
+  // What the shelf says about each order.
+  const ready = new Set(state?.ready ?? []);
+  const short = new Set(state?.short ?? []);
+  const packOf = (order: Row) => (ready.has(order.id) ? "ready" : short.has(order.id) ? "short" : null);
   const tick = (ids: string[], add: boolean) =>
     setOn((now) => {
       const next = new Set(now);
@@ -489,6 +513,10 @@ export function CreateAwb() {
                     const ids = rows.map((order) => order.id);
                     const count = group.orders.filter((order) => on.has(order.id)).length;
                     const here = ids.filter((id) => on.has(id)).length;
+                    // The ones of this list that can be packed from the shelf.
+                    const canPack = ids.filter((id) => ready.has(id));
+                    const onlyThose =
+                      canPack.length === here && canPack.every((id) => on.has(id));
                     return (
                       <div
                         key={group.key}
@@ -498,13 +526,27 @@ export function CreateAwb() {
                           (groups.length > 1 && showing !== group.key ? "max-md:hidden" : "")
                         }
                       >
-                        <div className={"flex items-center gap-2 px-3 py-2 " + group.head}>
+                        <div className={"flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 " + group.head}>
                           <group.icon className="size-[18px] shrink-0" strokeWidth={2} />
                           <b className="text-sm">{group.title}</b>
                           <span className="text-xs">
                             {count} of {group.orders.length} ticked
                           </span>
-                          <span className="ml-auto flex shrink-0 items-center gap-3 text-xs">
+                          <span className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs">
+                            {canPack.length > 0 && !onlyThose && (
+                              <button
+                                type="button"
+                                data-own-awb-tick-ready
+                                title="Tick only the orders whose pieces are all on the shelf"
+                                onClick={() => {
+                                  tick(ids, false);
+                                  tick(canPack, true);
+                                }}
+                                className="cursor-pointer font-semibold text-emerald-800 hover:underline"
+                              >
+                                Tick the {canPack.length} that can be packed
+                              </button>
+                            )}
                             {here < ids.length && (
                               <button
                                 type="button"
@@ -563,6 +605,7 @@ export function CreateAwb() {
                                       <Line
                                         key={order.id}
                                         order={order}
+                                        pack={packOf(order)}
                                         ticked={on.has(order.id)}
                                         onTick={(add) => tick([order.id], add)}
                                         onDelete={() => forget(order)}

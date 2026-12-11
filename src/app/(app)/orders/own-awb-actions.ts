@@ -9,6 +9,7 @@ import { requireDesk } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
 import { isUuid, orderName } from "@/lib/format";
 import { OWN_AWB_MOST, type OwnAwbChoice, ownAwbChoices, type Shipper, shipper } from "@/lib/own-awb";
+import { packableIds } from "@/lib/packable";
 import { type Role } from "@/lib/roles";
 import { getPrefs } from "@/lib/settings";
 
@@ -20,13 +21,20 @@ import { getPrefs } from "@/lib/settings";
 // the business, and the Logistics Manager whose labels they are.
 const setsShipper = (role: Role) => role === "admin" || role === "owner" || role === "logistics";
 
-export type OwnAwbState = { shipper: Shipper; canEdit: boolean; orders: OwnAwbChoice[] };
+export type OwnAwbState = {
+  shipper: Shipper;
+  canEdit: boolean;
+  orders: OwnAwbChoice[];
+  // Which orders can be packed from what is on the shelf, and which cannot.
+  ready: string[];
+  short: string[];
+};
 
 export async function ownAwbState(): Promise<OwnAwbState> {
   const user = await requireDesk();
   const { timezone } = await getPrefs();
-  const [from, list] = await Promise.all([shipper(), ownAwbChoices(timezone)]);
-  return { shipper: from, canEdit: setsShipper(user.role), orders: list };
+  const [from, list, pack] = await Promise.all([shipper(), ownAwbChoices(timezone), packableIds()]);
+  return { shipper: from, canEdit: setsShipper(user.role), orders: list, ready: pack.ready, short: pack.short };
 }
 
 // The phone number and address printed on every label as the shipper's.

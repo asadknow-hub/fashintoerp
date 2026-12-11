@@ -18,9 +18,10 @@ import {
 import { useEffect, useState, useTransition } from "react";
 import { setOrderProgress } from "./actions";
 import { type Company, type OrderCard, type Stage, StepsModal, type Way } from "./order-actions";
-import { setAwbSelect, useAwbSelect } from "./awb-select";
+import { awbRound, setAwbSelect, useAwbSelect } from "./awb-select";
 import { printOwnAwbs } from "./own-awb-actions";
 import { StockListButton } from "./stock-list";
+import { packable } from "./stock-list-actions";
 
 // One list of the board: a step, or one of the two halves of the step
 // "created in a delivery system" (with our riders, with a delivery company).
@@ -215,6 +216,31 @@ export function OrderBoard({
   const [ticks, setTicks] = useState<{ round: number; ids: Set<string> }>({ round: 0, ids: NONE });
   const ticked = ticks.round === round ? ticks.ids : NONE;
   const [printError, setPrintError] = useState<string | null>(null);
+  // While selecting: which orders can be packed from what is on the shelf,
+  // and which cannot, so the ticks are not put blind. Asked each time
+  // selecting is turned on.
+  const [shelf, setShelf] = useState<{ round: number; ready: Set<string>; short: Set<string> } | null>(null);
+  useEffect(() => {
+    if (round === 0) return;
+    let gone = false;
+    packable()
+      .then((found) => {
+        if (!gone) setShelf({ round, ready: new Set(found.ready), short: new Set(found.short) });
+      })
+      .catch(() => {});
+    return () => {
+      gone = true;
+    };
+  }, [round]);
+  const shelfNow = shelf && shelf.round === round ? shelf : null;
+  const packOf = (card: OrderCard): "ready" | "short" | null =>
+    !shelfNow || card.packing?.packedAt
+      ? null
+      : shelfNow.ready.has(card.id)
+        ? "ready"
+        : shelfNow.short.has(card.id)
+          ? "short"
+          : null;
   // A row dropped on "New": what came of it.
   const [moved, setMoved] = useState<{ ok?: string; error?: string } | null>(null);
   const [moving, move] = useTransition();
@@ -229,6 +255,14 @@ export function OrderBoard({
       }
       return { round, ids: next };
     });
+  };
+  // From "What can be packed": selecting is turned on (if it is not), and
+  // those orders are ticked, on top of what is ticked already.
+  const tickForAwb = (ids: string[]) => {
+    setAwbSelect(true);
+    const now = awbRound();
+    setPrintError(null);
+    setTicks((was) => ({ round: now, ids: new Set([...(was.round === now ? was.ids : []), ...ids]) }));
   };
   // Their labels open in a new tab, ready to print. The tab is opened at
   // once, while the click still counts as the person's own.
@@ -348,6 +382,10 @@ export function OrderBoard({
     // label can be printed for have a tick.
     const choices = selecting ? mine.filter(canTick) : [];
     const picked = choices.filter((card) => ticked.has(card.id));
+    // The ones of them whose pieces are all on the shelf.
+    const canPack = choices.filter((card) => packOf(card) === "ready");
+    const onlyThose = canPack.length === picked.length && canPack.every((card) => ticked.has(card.id));
+    const tickable = mine.filter(canTick).map((card) => card.id);
     return (
       <>
         <header title={lane.hint} className={"flex min-h-[3.25rem] items-center gap-2 px-3 py-2 " + lane.head}>
@@ -358,7 +396,15 @@ export function OrderBoard({
           </h2>
           {/* What to take off the shelf for the orders that have not left yet. */}
           {(lane.stage === "new" || lane.stage === "portal") && mine.length > 0 && (
-            <StockListButton column={lane.label} ids={mine.map((card) => card.id)} />
+            <StockListButton
+              column={lane.label}
+              ids={mine.map((card) => card.id)}
+              onTick={
+                tickable.length > 0
+                  ? (ids) => tickForAwb(ids.filter((id) => tickable.includes(id)))
+                  : undefined
+              }
+            />
           )}
           <button
             type="button"
@@ -385,7 +431,7 @@ export function OrderBoard({
         {choices.length > 0 && (
           <div
             data-board-ticks
-            className="flex items-center gap-2 border-b border-brand-100 bg-brand-50 px-3 py-1.5 text-xs"
+            className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-brand-100 bg-brand-50 px-3 py-1.5 text-xs"
           >
             <b className="tabular-nums" data-board-ticks-count>
               {picked.length} of {choices.length} ticked
@@ -412,6 +458,21 @@ export function OrderBoard({
                 </button>
               )}
             </span>
+            {/* Only the ones whose pieces are all on the shelf. */}
+            {canPack.length > 0 && !onlyThose && (
+              <button
+                type="button"
+                data-board-ticks-ready
+                title="Tick only the orders whose pieces are all on the shelf"
+                onClick={() => {
+                  tick(choices.map((card) => card.id), false);
+                  tick(canPack.map((card) => card.id), true);
+                }}
+                className="w-full cursor-pointer text-left font-semibold text-emerald-800 hover:underline"
+              >
+                Tick the {canPack.length} that can be packed
+              </button>
+            )}
           </div>
         )}
         {mine.length === 0 ? (
@@ -517,6 +578,23 @@ export function OrderBoard({
                         className="mt-0.5 mr-1 inline-block max-w-full truncate rounded bg-brand-100 px-1.5 py-0.5 align-bottom text-[11px] font-semibold text-brand-700"
                       >
                         {card.company}
+                      </span>
+                    )}
+                    {/* While selecting: what the shelf says about it. */}
+                    {picks && packOf(card) && (
+                      <span
+                        data-card-pack={packOf(card)}
+                        title={
+                          packOf(card) === "ready"
+                            ? "Every piece of it is on the shelf"
+                            : "Not every piece of it is on the shelf (the oldest orders come first)"
+                        }
+                        className={
+                          "mt-0.5 mr-1 inline-block rounded px-1.5 py-0.5 text-[11px] font-semibold " +
+                          (packOf(card) === "ready" ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800")
+                        }
+                      >
+                        {packOf(card) === "ready" ? "Can be packed" : "Not enough stock"}
                       </span>
                     )}
                     {card.exported && (

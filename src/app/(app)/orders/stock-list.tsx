@@ -1,6 +1,6 @@
 "use client";
 
-import { ClipboardList, LoaderCircle } from "lucide-react";
+import { ClipboardList, ListChecks, LoaderCircle } from "lucide-react";
 import Link from "next/link";
 import { useState, useTransition } from "react";
 import { Modal } from "@/components/modal";
@@ -17,9 +17,13 @@ const few = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : ma
 export function StockListButton({
   column,
   ids,
+  onTick,
 }: {
   column: string;
   ids: string[];
+  // Ticks these orders on the board, to print their airway bills (only on a
+  // list whose orders can have our own airway bill).
+  onTick?: (ids: string[]) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [list, setList] = useState<StockList | null>(null);
@@ -126,6 +130,19 @@ export function StockListButton({
                 </>
               )}
 
+              {list && tab === "ready" && onTick && list.ready.length > 0 && (
+                <button
+                  type="button"
+                  data-pack-tick
+                  onClick={() => {
+                    onTick(list.ready.map((order) => order.id));
+                    setOpen(false);
+                  }}
+                  className="btn w-full justify-center"
+                >
+                  <ListChecks className="size-4" /> Tick these {list.ready.length} on the board for AWB
+                </button>
+              )}
               {list && tab === "ready" && (
                 <Orders
                   orders={list.ready}
