@@ -480,7 +480,7 @@ export function ExportAwb({ waiting }: { waiting: number }) {
                       await confirmBox(
                         ticked.length === 0
                           ? `None of the ${list.length} orders is ticked: all of them go back to New.`
-                          : `Move ${ticked.length} ${ticked.length === 1 ? "order" : "orders"} to Assigned to Delivery Companies${company ? ` (${company.name})` : ""}?` +
+                          : `Move ${ticked.length} ${ticked.length === 1 ? "order" : "orders"} to Assigned for AWB${company ? ` (${company.name})` : ""}?` +
                               (left ? ` ${left} unticked ${left === 1 ? "order goes" : "orders go"} back to New.` : ""),
                         { title: "Confirm the upload", yes: "Yes, confirm", no: "Not yet" },
                       )

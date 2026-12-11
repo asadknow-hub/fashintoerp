@@ -33,6 +33,10 @@ type Lane = {
   // The list of the orders whose packing is on hold, whichever step they
   // are at (before they go out).
   hold?: boolean;
+  // The list of the orders that are given to a rider or a delivery company
+  // and not packed yet: their airway bills are printed and they are packed
+  // from here, and then they are in the list of their rider or company.
+  prepare?: boolean;
   label: string;
   hint: string;
   icon: LucideIcon;
@@ -46,6 +50,15 @@ const NEW: Lane = {
   hint: "Not in a delivery system yet",
   icon: Inbox,
   head: "bg-amber-50 text-amber-900",
+};
+const PREPARE: Lane = {
+  key: "awb",
+  stage: "portal",
+  prepare: true,
+  label: "Assigned for AWB",
+  hint: "Given to a rider or a delivery company, and not packed yet: print its airway bill and pack it. Once it is marked as packed it moves on to its rider's or company's list.",
+  icon: Barcode,
+  head: "bg-teal-50 text-teal-800",
 };
 const HOLD: Lane = {
   key: "hold",
@@ -61,7 +74,7 @@ const RIDERS: Lane = {
   stage: "portal",
   way: "rider",
   label: "Assigned to Riders",
-  hint: "With one of our own riders, not picked up yet",
+  hint: "Packed, with one of our own riders, not picked up yet",
   icon: Bike,
   head: "bg-violet-50 text-violet-800",
 };
@@ -70,7 +83,7 @@ const COMPANY: Lane = {
   stage: "portal",
   way: "company",
   label: "Assigned to Delivery Companies",
-  hint: "Created in the delivery company's system, not handed over yet",
+  hint: "Packed, with a delivery company, not handed over yet",
   icon: SquarePlus,
   head: "bg-brand-50 text-brand-700",
 };
@@ -113,6 +126,10 @@ const starred = (card: OrderCard) => !!card.star && card.stage !== "delivered";
 // On hold for packing: said until the parcel has gone out.
 const heldBack = (card: OrderCard) =>
   (card.stage === "new" || card.stage === "portal") && !!card.packing?.holdAt;
+
+// Given to a rider or a delivery company, and not packed yet: it waits in
+// "Assigned for AWB" (unless its packing is on hold).
+const toPrepare = (card: OrderCard) => card.stage === "portal" && !card.packing?.packedAt;
 
 const NONE: Set<string> = new Set();
 
@@ -201,7 +218,13 @@ export function OrderBoard({
 }) {
   const [dragging, setDragging] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
-  const [opened, setOpened] = useState<{ id: string; preset?: Stage; way?: Way; hold?: boolean } | null>(null);
+  const [opened, setOpened] = useState<{
+    id: string;
+    preset?: Stage;
+    way?: Way;
+    hold?: boolean;
+    packed?: boolean;
+  } | null>(null);
   // Each list has the highest FO number first, until its sort button is
   // pressed: then the lowest comes first.
   const [lowestFirst, setLowestFirst] = useState<Record<string, boolean>>({});
@@ -292,7 +315,10 @@ export function OrderBoard({
     cards.filter((card) =>
       lane.hold
         ? heldBack(card)
-        : !heldBack(card) && card.stage === lane.stage && (!lane.way || wayOf(card) === lane.way),
+        : !heldBack(card) &&
+          card.stage === lane.stage &&
+          (lane.stage !== "portal" || toPrepare(card) === !!lane.prepare) &&
+          (!lane.way || wayOf(card) === lane.way),
     );
   // The delivery companies the waiting orders are with: with more than one
   // (or more than one to choose from), each row says which.
@@ -318,7 +344,7 @@ export function OrderBoard({
     );
   };
   const tickedNow = selecting
-    ? [NEW, HOLD, RIDERS].flatMap(laneOrder).filter((card) => canTick(card) && ticked.has(card.id))
+    ? [NEW, PREPARE, HOLD, RIDERS].flatMap(laneOrder).filter((card) => canTick(card) && ticked.has(card.id))
     : [];
 
   // What a list answers when a row is dragged over it and dropped on it.
@@ -369,8 +395,28 @@ export function OrderBoard({
         });
         return;
       }
-      if (held || card.stage !== lane.stage || (lane.way && wayOf(card) !== lane.way)) {
-        setOpened({ id: card.id, preset: lane.stage, way: lane.way, hold: held ? false : undefined });
+      // Onto "Assigned for AWB": an order nobody has yet is given to someone
+      // (the pop-up asks to whom); one that is packed, or on hold, opens
+      // with that unticked.
+      if (lane.prepare) {
+        if (card.stage !== "portal") {
+          setOpened({ id: card.id, preset: "portal", hold: held ? false : undefined });
+        } else if (held || card.packing?.packedAt) {
+          setOpened({ id: card.id, hold: held ? false : undefined, packed: false });
+        }
+        return;
+      }
+      // From "Assigned for AWB" onto its rider's or company's list: the
+      // pop-up opens with "Packed" ticked, which is what moves it there.
+      const packs = lane.stage === "portal" && toPrepare(card);
+      if (held || packs || card.stage !== lane.stage || (lane.way && wayOf(card) !== lane.way)) {
+        setOpened({
+          id: card.id,
+          preset: lane.stage,
+          way: lane.way,
+          hold: held ? false : undefined,
+          packed: packs ? true : undefined,
+        });
       }
     },
   });
@@ -396,10 +442,13 @@ export function OrderBoard({
             {lane.label}
           </h2>
           {/* What to take off the shelf for the orders that have not left yet. */}
-          {(lane.stage === "new" || lane.stage === "portal") && mine.length > 0 && (
+          {(lane.stage === "new" || lane.stage === "portal") &&
+            (mine.length > 0 || (lane.prepare && inLane(RIDERS).length + inLane(COMPANY).length > 0)) && (
             <StockListButton
               column={lane.label}
-              ids={mine.map((card) => card.id)}
+              // ("Assigned for AWB" counts the ones that were packed from it
+              // too: they are in their rider's or company's list by now.)
+              ids={(lane.prepare ? [...mine, ...inLane(RIDERS), ...inLane(COMPANY)] : mine).map((card) => card.id)}
               onTick={
                 tickable.length > 0
                   ? (ids) => tickForAwb(ids.filter((id) => tickable.includes(id)))
@@ -584,7 +633,7 @@ export function OrderBoard({
                       </span>
                     )}
                     {/* With more than one delivery company: which one. */}
-                    {lane.way === "company" && nameCompany && card.companyId && card.company && (
+                    {((lane.way === "company" && nameCompany) || lane.prepare) && card.companyId && card.company && (
                       <span
                         data-card-company
                         className="mt-0.5 mr-1 inline-block max-w-full truncate rounded bg-brand-100 px-1.5 py-0.5 align-bottom text-[11px] font-semibold text-brand-700"
@@ -663,7 +712,7 @@ export function OrderBoard({
   const column = (lane: Lane) => (
     <section
       key={lane.key}
-      data-column={lane.hold ? "hold" : lane.stage}
+      data-column={lane.hold ? "hold" : lane.prepare ? "awb" : lane.stage}
       {...zone(lane)}
       className={
         "min-w-0 overflow-hidden rounded-xl border bg-white transition " +
@@ -702,6 +751,7 @@ export function OrderBoard({
         className="grid grid-flow-col auto-cols-[minmax(15.5rem,1fr)] items-start gap-3 overflow-x-auto pb-2"
       >
         {column(NEW)}
+        {column(PREPARE)}
         {column(HOLD)}
         {/* Two lists side by side, each a column like the others. */}
         <section data-column="portal" className="col-span-2 grid min-w-0 grid-cols-2 items-start gap-3">
@@ -770,13 +820,14 @@ export function OrderBoard({
       )}
       {open && (
         <StepsModal
-          key={open.id + (opened?.preset ?? "") + (opened?.way ?? "") + (opened?.hold ?? "")}
+          key={open.id + (opened?.preset ?? "") + (opened?.way ?? "") + (opened?.hold ?? "") + (opened?.packed ?? "")}
           order={open}
           companies={companies}
           currency={currency}
           preset={opened?.preset}
           way={opened?.way}
           hold={opened?.hold}
+          packed={opened?.packed}
           limited={limited}
           onClose={() => setOpened(null)}
         />

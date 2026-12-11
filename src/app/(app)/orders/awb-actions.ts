@@ -26,7 +26,7 @@ import { getPrefs } from "@/lib/settings";
 //      orders are "exported": still New, and waiting to be confirmed.
 //   2. The file is uploaded in the delivery company's system. Back here,
 //      the orders that made it are confirmed and move to the board's
-//      "Assigned to Delivery Companies"; any that were left out go back to
+//      "Assigned for AWB" (they wait there until packed); any that were left out go back to
 //      plain New, and are in the next export.
 // One export at a time: the next can be made once this one is confirmed or
 // called off.
@@ -189,7 +189,7 @@ export async function awbFileAgain(): Promise<{ error: string } | { file: string
 }
 
 // Step 2: the orders that made it into the delivery company's system move
-// to "Assigned to Delivery Companies"; the rest of the export goes back to
+// to "Assigned for AWB"; the rest of the export goes back to
 // New.
 export async function confirmAwb(uploadedIds: string[], companyId: string): Promise<ActionState> {
   const user = await requireDesk();
@@ -272,7 +272,7 @@ export async function confirmAwb(uploadedIds: string[], companyId: string): Prom
   pagesChanged();
   return {
     ok:
-      `${done.made.length} ${done.made.length === 1 ? "order is" : "orders are"} now in Assigned to Delivery Companies.` +
+      `${done.made.length} ${done.made.length === 1 ? "order is" : "orders are"} now in Assigned for AWB.` +
       (done.left.length
         ? ` ${done.left.length} left out ${done.left.length === 1 ? "is" : "are"} back in New, for the next export.`
         : ""),

@@ -6,14 +6,15 @@ import { useState, useTransition } from "react";
 import { Modal } from "@/components/modal";
 import { type PackOrder, type StockList, stockList } from "./stock-list-actions";
 
-type Tab = "ready" | "short" | "items";
+type Tab = "ready" | "short" | "items" | "packed";
 
 const few = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 // The small clipboard button in a list's heading on the Order Board. It
 // opens "What can be packed": which of that list's orders can be packed from
 // what is on the shelf right now, which ones cannot (and what they are short
-// of), and the items to take off the shelf for the ones that can.
+// of), the items to take off the shelf for the ones that can, and the orders
+// that are packed already.
 export function StockListButton({
   column,
   ids,
@@ -42,6 +43,8 @@ export function StockListButton({
         setList(found);
         // Nothing can be packed: straight to what is missing.
         if (found.ready.length === 0 && found.short.length > 0) setTab("short");
+        // Everything here is packed: straight to those.
+        else if (found.orders === 0 && found.done.length > 0) setTab("packed");
       } catch {
         setError(
           "The list could not be made. Check the connection and try again.",
@@ -55,6 +58,7 @@ export function StockListButton({
         { key: "ready", label: "Can be packed", count: list.ready.length },
         { key: "short", label: "Not enough stock", count: list.short.length },
         { key: "items", label: "Items to take", count: list.pieces },
+        { key: "packed", label: "Packed", count: list.done.length },
       ]
     : [];
 
@@ -114,7 +118,9 @@ export function StockListButton({
                           (tab === one.key
                             ? one.key === "short"
                               ? "bg-rose-600 text-white"
-                              : "bg-brand text-white"
+                              : one.key === "packed"
+                                ? "bg-emerald-600 text-white"
+                                : "bg-brand text-white"
                             : "bg-stone-100 text-stone-700 hover:bg-stone-200")
                         }
                       >
@@ -159,6 +165,10 @@ export function StockListButton({
                   orders={list.short}
                   empty="Every order here can be packed: nothing is missing."
                 />
+              )}
+
+              {list && tab === "packed" && (
+                <Orders orders={list.done} empty="No order of this list is packed yet." />
               )}
 
               {list && tab === "items" && (

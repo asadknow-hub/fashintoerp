@@ -212,6 +212,7 @@ export function StepsModal({
   preset,
   way,
   hold,
+  packed: packedFirst,
   start = "steps",
   limited = false,
   onClose,
@@ -220,6 +221,10 @@ export function StepsModal({
   companies: Company[];
   currency: string;
   preset?: Stage;
+  // The card was dropped on its rider's or company's list from "Assigned
+  // for AWB" (true: it opens with Packed ticked), or back onto "Assigned
+  // for AWB" (false: with Packed unticked).
+  packed?: boolean;
   // The card was dropped on the list "On hold for packing" (true), or
   // taken out of it (false): the pop-up opens with that ticked or not.
   hold?: boolean;
@@ -273,7 +278,7 @@ export function StepsModal({
   );
   // Packing: packed, or on hold for packing (never both). A parcel that
   // goes out is no longer on hold.
-  const [packed, setPacked] = useState(!!order.packing?.packedAt && hold !== true);
+  const [packed, setPacked] = useState((packedFirst ?? !!order.packing?.packedAt) && hold !== true);
   const [onHold, setOnHold] = useState(
     (hold ?? !!order.packing?.holdAt) && !(preset ? rank[preset] >= 2 : order.dispatchedAt !== null),
   );

@@ -33,6 +33,8 @@ export type StockList = {
   packed: number;
   ready: PackOrder[];
   short: PackOrder[];
+  // The ones that are packed already, with what is in each parcel.
+  done: PackOrder[];
   // What to take off the shelf for the orders that can be packed.
   pieces: number;
   products: {
@@ -42,18 +44,29 @@ export type StockList = {
   }[];
 };
 
-const nothing: StockList = { orders: 0, packed: 0, ready: [], short: [], pieces: 0, products: [] };
+const nothing: StockList = { orders: 0, packed: 0, ready: [], short: [], done: [], pieces: 0, products: [] };
 
 export async function stockList(ids: string[]): Promise<StockList> {
   await requireDesk();
   const wanted = new Set((Array.isArray(ids) ? ids : []).filter(isUuid).slice(0, 2000));
   if (wanted.size === 0) return nothing;
-  const list: StockList = { ...nothing, ready: [], short: [], products: [] };
+  const list: StockList = { ...nothing, ready: [], short: [], done: [], products: [] };
   const take = new Map<string, { name: string; lines: Map<string, { size: string | null; color: string | null; quantity: number }> }>();
   for (const order of await openOrdersToPack()) {
     if (!wanted.has(order.id)) continue;
     if (order.packed) {
       list.packed += 1;
+      list.done.push({
+        id: order.id,
+        name: order.name,
+        customer: order.customer,
+        pieces: order.lines.reduce((sum, line) => sum + line.quantity, 0),
+        lines: order.lines.map((line) => ({
+          label: `${line.product} · ${variantLabel(line)}`,
+          quantity: line.quantity,
+          left: null,
+        })),
+      });
       continue;
     }
     list.orders += 1;
