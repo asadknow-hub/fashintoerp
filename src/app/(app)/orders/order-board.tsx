@@ -16,7 +16,7 @@ import {
   Star,
   Truck,
 } from "lucide-react";
-import { useEffect, useState, useTransition } from "react";
+import { Fragment, useEffect, useState, useTransition } from "react";
 import { setOrderProgress } from "./actions";
 import { type Company, type OrderCard, type Stage, StepsModal, type Way } from "./order-actions";
 import { awbRound, setAwbSelect, useAwbSelect } from "./awb-select";
@@ -105,6 +105,26 @@ const DELIVERED: Lane = {
 };
 
 // The number in an order's name ("FO046" is 46), to put the rows in order.
+// How old an order is, said short: "25 m", "7 h", "3 d".
+const ageSaid = (ms: number) => {
+  const minutes = Math.max(0, Math.floor(ms / 60_000));
+  if (minutes < 60) return `${minutes} m`;
+  if (minutes < 24 * 60) return `${Math.floor(minutes / 60)} h`;
+  return `${Math.floor(minutes / (24 * 60))} d`;
+};
+// Grey on its first day, amber on the next two, red after that.
+const ageLook = (ms: number) =>
+  ms >= 3 * 24 * 3_600_000 ? "text-rose-700" : ms >= 24 * 3_600_000 ? "text-amber-700" : "text-stone-500";
+
+// Who an order in "Assigned for AWB" is with: its delivery company, or our
+// own rider. The list is bunched up by it (the companies first, from A; one
+// with a starred order before the others).
+const withWhom = (card: OrderCard) =>
+  card.riderId ? `Rider · ${card.rider ?? "Our rider"}` : (card.company ?? "Delivery company");
+const whomOrder = (a: OrderCard, b: OrderCard) =>
+  Number(!!a.riderId) - Number(!!b.riderId) ||
+  withWhom(a).localeCompare(withWhom(b), undefined, { sensitivity: "base" });
+
 const numberOf = (card: OrderCard) => {
   const digits = /\d+/.exec(card.name)?.[0];
   return digits ? Number(digits) : card.number;
@@ -310,6 +330,12 @@ export function OrderBoard({
     });
   };
   const open = opened ? cards.find((card) => card.id === opened.id) : undefined;
+  // The time, for the age on each row: it moves on every minute.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const inLane = (lane: Lane) =>
     cards.filter((card) =>
@@ -337,8 +363,12 @@ export function OrderBoard({
   const laneOrder = (lane: Lane) => {
     const up = lowestFirst[lane.key] === true;
     // The starred orders (highest priority) first, whichever way it is sorted.
-    return inLane(lane).sort(
+    const mine = inLane(lane);
+    // (A company or rider with a starred order comes before the others.)
+    const urgent = new Set(lane.prepare ? mine.filter(starred).map(withWhom) : []);
+    return mine.sort(
       (a, b) =>
+        (lane.prepare ? Number(urgent.has(withWhom(b))) - Number(urgent.has(withWhom(a))) || whomOrder(a, b) : 0) ||
         Number(starred(b)) - Number(starred(a)) ||
         (numberOf(a) - numberOf(b) || a.number - b.number) * (up ? 1 : -1),
     );
@@ -532,13 +562,29 @@ export function OrderBoard({
           // (above the tab bar on a phone): what is over that scrolls
           // inside the list.
           <ul className="max-h-[calc(100dvh-11.5rem)] min-h-24 divide-y divide-stone-100 overflow-y-auto max-md:max-h-[calc(100dvh-22rem)]">
-            {mine.map((card) => {
+            {mine.map((card, at) => {
               const ribbon = ribbonOf(card);
               // Its picture is a tick box while orders are being selected.
               const picks = selecting && canTick(card);
+              // "Assigned for AWB" is bunched up by company and rider: the
+              // first row of each has its name over it.
+              const whom = lane.prepare ? withWhom(card) : null;
+              const heads = whom !== null && (at === 0 || withWhom(mine[at - 1]) !== whom);
+              const age = card.madeAt !== undefined && card.stage !== "delivered" ? now - card.madeAt : null;
               return (
+              <Fragment key={card.id}>
+              {heads && (
+                <li
+                  data-awb-group={whom}
+                  className="sticky top-0 z-20 flex items-center gap-2 bg-stone-100 px-3 py-1 text-[11px] font-bold tracking-wide text-stone-700 uppercase"
+                >
+                  <span className="min-w-0 flex-1 truncate">{whom}</span>
+                  <span className="tabular-nums" data-awb-group-count>
+                    {mine.filter((one) => withWhom(one) === whom).length}
+                  </span>
+                </li>
+              )}
               <li
-                key={card.id}
                 data-card={card.number}
                 data-tone={ribbon?.key ?? ""}
                 title={ribbon?.words}
@@ -617,6 +663,21 @@ export function OrderBoard({
                           Exchange of {card.exchangeOf}
                         </span>
                       )}
+                      {/* How long ago it was made (beside the ribbon, where there is one). */}
+                      {age !== null && (
+                        <span
+                          suppressHydrationWarning
+                          data-card-age={ageSaid(age)}
+                          role="img"
+                          aria-label={`Made ${ageSaid(age)} ago`}
+                          title={`Made ${ageSaid(age)} ago${card.facts?.date ? ` (${card.facts.date})` : ""}`}
+                          className={
+                            "ml-auto shrink-0 pl-1 text-[11px] font-semibold tabular-nums after:content-[attr(data-card-age)] " +
+                            ageLook(age) +
+                            (ribbon ? " mr-5" : "")
+                          }
+                        />
+                      )}
                     </span>
                     <span className="block truncate text-xs text-stone-600">
                       {card.customer} • {card.cod === "Paid" ? "Paid" : `COD: ${card.cod}`}
@@ -633,7 +694,7 @@ export function OrderBoard({
                       </span>
                     )}
                     {/* With more than one delivery company: which one. */}
-                    {((lane.way === "company" && nameCompany) || lane.prepare) && card.companyId && card.company && (
+                    {lane.way === "company" && nameCompany && card.companyId && card.company && (
                       <span
                         data-card-company
                         className="mt-0.5 mr-1 inline-block max-w-full truncate rounded bg-brand-100 px-1.5 py-0.5 align-bottom text-[11px] font-semibold text-brand-700"
@@ -700,6 +761,7 @@ export function OrderBoard({
                   </span>
                 </button>
               </li>
+              </Fragment>
               );
             })}
           </ul>

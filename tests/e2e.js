@@ -2668,7 +2668,7 @@ const waMessage = (id, text) => ({
   // a card waiting with the delivery company has no "Created" word and no arrow;
   // in its pop-up a step is a tile: pressed anywhere on it, its box is ticked
   {
-    const cardSays = (await column("awb").locator(`[data-card="${bundleNo}"]`).innerText()).replace(/\s+/g, " ").trim();
+    const cardSays = (await column("awb").locator(`[data-card="${bundleNo}"]`).innerText()).replace(/\s+/g, " ").trim() + " / " + (await column("awb").locator("[data-awb-group]").evaluateAll((all) => all.map((one) => one.dataset.awbGroup).join()));
     const arrows = await boardBox.locator("[data-dispatch]").count();
     await column("awb").locator(`[data-card="${bundleNo}"] button[aria-label^="Open order"]`).click();
     await boardSteps.waitFor();
@@ -2686,7 +2686,7 @@ const waMessage = (id, text) => ({
     await boardSteps.waitFor({ state: "detached" });
     await column("dispatched").locator(`[data-card="${bundleNo}"]`).waitFor();
     const moved = sqlOne(`select status || '|' || (dispatched_at is not null) || '|' || (delivery_company_id is not null) || '|' || (packed_at is not null) from orders where number = ${bundleNo}`);
-    check("board: a waiting card has no 'Created' word and no arrow (in 'Assigned for AWB' it says which delivery company it is with); in the pop-up a step is ticked by pressing anywhere on its tile", /^FO\d+ Bundle Buyer • COD: AED 8,500\.00 Aramex$/.test(cardSays) && arrows === 0 && packedOn && !packedOff && sent && moved === "shipped|true|true|false" && (await countIn("portal")) === "0" && sqlOne(`select count(*) from audit_log where action = 'order.dispatched' and order_id = (select id from orders where number = ${bundleNo})`) === "1", cardSays + " " + arrows + " " + [packedOn, packedOff, sent].join() + " " + moved);
+    check("board: a waiting card has no 'Created' word and no arrow (in 'Assigned for AWB' it is under the name of the delivery company it is with); in the pop-up a step is ticked by pressing anywhere on its tile", /^FO\d+ Bundle Buyer • COD: AED 8,500\.00 \/ Aramex$/.test(cardSays) && arrows === 0 && packedOn && !packedOff && sent && moved === "shipped|true|true|false" && (await countIn("portal")) === "0" && sqlOne(`select count(*) from audit_log where action = 'order.dispatched' and order_id = (select id from orders where number = ${bundleNo})`) === "1", cardSays + " " + arrows + " " + [packedOn, packedOff, sent].join() + " " + moved);
   }
   await column("dispatched").locator(`[data-card="${bundleNo}"] button[aria-label^="Open order"]`).click();
   await boardSteps.locator("label:has-text('Delivered')").click();

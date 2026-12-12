@@ -1496,7 +1496,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await boss.locator(`[data-board]:visible [data-column="awb"] [data-card]:has-text("FO951")`).waitFor();
     // (not packed yet, so they wait in "Assigned for AWB")
     const companyLane = boss.locator('[data-board]:visible [data-column="awb"]');
-    check("awb: the board shows the confirmed orders under 'Assigned for AWB', each saying which company, and nothing waits", (await boss.locator("main:visible [data-awb-banner]").count()) === 0 && (await flat(button)) === "Export for AWB" && (await flat(companyLane.locator("h2"))) === "Assigned for AWB" && (await boss.locator('[data-board]:visible [data-lane="company"] [data-card]').count()) === 0 && (await flat(companyLane.locator('[data-card]:has-text("FO956") [data-card-company]'))) === "RideNow" && (await flat(companyLane.locator('[data-card]:has-text("FO951") [data-card-company]'))) === firstCompany, await flat(companyLane.locator("h2")));
+    check("awb: the board shows the confirmed orders under 'Assigned for AWB', each under the name of its company, and nothing waits", (await boss.locator("main:visible [data-awb-banner]").count()) === 0 && (await flat(button)) === "Export for AWB" && (await flat(companyLane.locator("h2"))) === "Assigned for AWB" && (await boss.locator('[data-board]:visible [data-lane="company"] [data-card]').count()) === 0 && (await companyLane.locator(`[data-awb-group="RideNow"] ~ [data-card]:has-text("FO956")`).count()) === 1 && (await companyLane.locator(`[data-awb-group="${firstCompany}"] ~ [data-card]:has-text("FO951")`).count()) === 1 && (await companyLane.locator("[data-card-company]").count()) === 0, (await flat(companyLane.locator("h2"))) + " " + (await companyLane.locator("[data-awb-group]").evaluateAll((all) => all.map((one) => one.dataset.awbGroup).join())));
     sql(`delete from audit_log where order_id in (select id from orders where customer_id in ('${buyer}', '${other}'))`);
     sql(`delete from orders where customer_id in ('${buyer}', '${other}') and exchange_of_id is not null`);
     sql(`delete from orders where customer_id in ('${buyer}', '${other}')`);
@@ -4288,6 +4288,10 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     const a6 = made("FOAWB6", withCompany + ", pack_hold_at, pack_hold_by_name", companyValues + ", now(), 'Someone'");
     const all = [a1, a2, a3, a4, a5, a6].map((id) => `'${id}'`).join(", ");
     const state = (id) => order(id, "status || '|' || (packed_at is not null) || '|' || (pack_hold_at is not null)");
+    // (Made a while ago, for the age on their rows.)
+    sql(`update orders set created_at = now() - interval '26 hours' where id = '${a1}'`);
+    sql(`update orders set created_at = now() - interval '5 hours 10 minutes' where id = '${a3}'`);
+    sql(`update orders set created_at = now() - interval '4 days 2 hours' where id = '${a6}'`);
 
     await boss.goto(`${BASE}/orders?view=board&q=FOAWB`);
     const board = boss.locator("[data-board]:visible");
@@ -4307,10 +4311,22 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     // Given to a rider or a delivery company and not packed yet: it waits in "Assigned for AWB".
     const start = await lists();
     const heads = (await board.locator("h2").allInnerTexts()).map((x) => x.trim()).join("|");
-    const chips = `${await flat(awbList.locator('[data-card]:has-text("FOAWB2") [data-rider]'))} / ${await flat(awbList.locator('[data-card]:has-text("FOAWB3") [data-card-company]'))}`;
-    check("board, Assigned for AWB: between New and On hold for packing is the list of the orders given to a rider or a delivery company and not packed yet, each saying with whom; packed ones are in their rider's or company's list, and one on hold stays on hold",
-      heads.startsWith("New|Assigned for AWB|On hold for packing|Assigned to Riders|Assigned to Delivery Companies|") && start === "FOAWB1 | FOAWB2,FOAWB3 | FOAWB6 | FOAWB4 | FOAWB5" && chips === `Rider · Bilal Rider / ${companyName}` && (await flat(awbList.locator("[data-column-count]"))) === "2",
+    // (The list from its top: the name of a company or a rider, then its orders.)
+    const bunches = () => awbList.locator("li").evaluateAll((rows) => rows.map((row) => (row.dataset.awbGroup ? `[${row.dataset.awbGroup} ${row.querySelector("[data-awb-group-count]").textContent.trim()}]` : row.querySelector("b").textContent.trim())).join(" "));
+    const chips = `${await flat(awbList.locator('[data-card]:has-text("FOAWB2") [data-rider]'))} / ${await awbList.locator("[data-card-company]").count()} / ${await bunches()}`;
+    check("board, Assigned for AWB: between New and On hold for packing is the list of the orders given to a rider or a delivery company and not packed yet, bunched up under the name of each company and each rider; packed ones are in their rider's or company's list, and one on hold stays on hold",
+      heads.startsWith("New|Assigned for AWB|On hold for packing|Assigned to Riders|Assigned to Delivery Companies|") && start === "FOAWB1 | FOAWB2,FOAWB3 | FOAWB6 | FOAWB4 | FOAWB5" && chips === `Rider · Bilal Rider / 0 / [${companyName} 1] FOAWB3 [Rider · Bilal Rider 1] FOAWB2` && (await flat(awbList.locator("[data-column-count]"))) === "2",
       `${heads} // ${start} // ${chips}`);
+    // Every row says how old the order is, beside its number: minutes, hours, then days (amber after a day, red after three). It is not part of the row's words.
+    const ageOf = async (name) => {
+      const age = board.locator(`[data-card]:has-text("${name}") [data-card-age]`);
+      return `${await age.getAttribute("data-card-age")}:${/text-(stone|amber|rose)-/.exec(await age.getAttribute("class"))?.[1]}:${await age.getAttribute("title")}`;
+    };
+    const ages = `${await ageOf("FOAWB2")} | ${await ageOf("FOAWB3")} | ${await ageOf("FOAWB1")} | ${await ageOf("FOAWB6")}`;
+    const shownAge = await board.locator('[data-card]:has-text("FOAWB6") [data-card-age]').evaluate((el) => getComputedStyle(el, "::after").content);
+    check("board: every row says how old the order is beside its number (minutes, hours, days; amber after a day, red after three)",
+      /^0 m:stone:Made 0 m ago \(.+\) \| 5 h:stone:Made 5 h ago \(.+\) \| 1 d:amber:Made 1 d ago \(.+\) \| 4 d:rose:Made 4 d ago \(.+\)$/.test(ages) && shownAge === '"4 d"' && !(await flat(board.locator('[data-card]:has-text("FOAWB6")'))).includes("4 d") && (await board.locator('[data-column="delivered"] [data-card-age]').count()) === 0,
+      ages + " // " + shownAge);
 
     // Dragged on to its rider's list, the pop-up opens with Packed ticked: saved, it is packed and moves there.
     await awbList.locator('[data-card]:has-text("FOAWB2")').dragTo(ridersList);

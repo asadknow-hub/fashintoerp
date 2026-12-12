@@ -680,7 +680,7 @@ export default async function OrdersPage({
     gift: row.giftNote ? giftWords(row.giftNote, row.giftSize) : null,
     star: starOf(row),
     deliveryTime: row.deliveryTime,
-    ...(board && { pictures: pictures(row.id) }),
+    ...(board && { pictures: pictures(row.id), madeAt: row.createdAt.getTime() }),
     // The board's pop-up shows the rest of the order too.
     ...(board && {
       facts: {

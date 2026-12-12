@@ -58,6 +58,8 @@ export type Way = "rider" | "company";
 export type OrderCard = {
   id: string;
   number: number;
+  // When it was made (milliseconds), for its age on the board.
+  madeAt?: number;
   // What the order is called: its FO number.
   name: string;
   customer: string;
