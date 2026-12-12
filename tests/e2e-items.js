@@ -2394,7 +2394,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await lm.locator("[data-board]:visible [data-card]").first().waitFor();
     await lm.locator("[data-sidebar] nav a").first().waitFor();
     const menuLines = (await lm.locator("[data-sidebar] nav a").allInnerTexts()).map((x) => x.trim()).join("|");
-    check("logistics: signing in opens the order board; the menu has the board, the delivery status and the riders, and nothing else", menuLines === "Orders|Order Board|Delivery Status|Riders" && !(await lm.locator("[data-search-box]").isVisible()) && (await flat(lm.locator("[data-role]"))) === "Logistics Manager", menuLines);
+    check("logistics: signing in opens the order board; the menu has the board, the delivery status, the riders and the tickets, and nothing else", menuLines === "Orders|Order Board|Delivery Status|Riders|Tickets" && !(await lm.locator("[data-search-box]").isVisible()) && (await flat(lm.locator("[data-role]"))) === "Logistics Manager", menuLines);
     const went = [];
     for (const path of ["/", "/orders", "/orders?status=open", "/orders/new", "/products", "/inventory", "/inventory/new", "/customers", "/accounts", "/accounts/payouts", "/accounts/pnl", "/accounts/receipts", "/accounts/marketing", "/purchases", "/reports", "/staff", "/staff/new", "/activity", "/settings", "/search?q=Customer", "/rider"]) {
       await lm.goto(BASE + path);

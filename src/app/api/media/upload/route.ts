@@ -1,5 +1,5 @@
 import { handleUpload, type HandleUploadBody } from "@vercel/blob/client";
-import { getUser } from "@/lib/auth";
+import { getDesk, getUser } from "@/lib/auth";
 import { mediaMode } from "@/lib/media";
 import { ALLOWED_TYPES, IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES } from "@/lib/media-rules";
 
@@ -15,6 +15,16 @@ export async function POST(request: Request) {
       body,
       request,
       onBeforeGenerateToken: async (pathname) => {
+        // The photos of a ticket (a torn piece, a wrong item) are added by
+        // anyone of the office and the Logistics Manager: pictures only,
+        // into the tickets' own folder.
+        if (/^tickets\/[^/]/.test(pathname)) {
+          if (!(await getDesk())) throw new Error("Please sign in again.");
+          if (/(^|\/)\.\.(\/|$)/.test(pathname) || !/\.(jpe?g|png|webp|gif|avif)$/i.test(pathname)) {
+            throw new Error("A ticket takes photos only.");
+          }
+          return { allowedContentTypes: IMAGE_TYPES, maximumSizeInBytes: MAX_IMAGE_BYTES, addRandomSuffix: true };
+        }
         const user = await getUser();
         if (!user) throw new Error("Please sign in again.");
         if (user.role === "staff") {

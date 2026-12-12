@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, Ban, Check, ChevronDown, Gift, ListChecks, Printer, Repeat, Star, Trash2, Undo2 } from "lucide-react";
+import { ArrowLeft, Ban, Check, ChevronDown, Gift, ListChecks, Printer, Repeat, Star, Ticket, Trash2, Undo2 } from "lucide-react";
 import { IntentLink as Link } from "@/components/intent-link";
 import { startTransition, useActionState, useEffect, useState, useTransition } from "react";
 import { confirmBox } from "@/components/ask";
@@ -60,6 +60,8 @@ export type OrderCard = {
   number: number;
   // When it was made (milliseconds), for its age on the board.
   madeAt?: number;
+  // Its tickets that are not done yet ("T-3", "Stock problem, Open").
+  tickets?: { id: string; name: string; words: string }[];
   // What the order is called: its FO number.
   name: string;
   customer: string;
@@ -1026,6 +1028,27 @@ export function StepsModal({
               Open the full order
             </Link>
           )}
+          {/* Its tickets, and a new one about it (a piece that is not there, a complaint). */}
+          {(order.tickets ?? []).map((ticket) => (
+            <Link
+              key={ticket.id}
+              href={`/tickets?open=${ticket.id}`}
+              onClick={onClose}
+              data-order-ticket={ticket.name}
+              title={ticket.words}
+              className="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-900 hover:bg-amber-200"
+            >
+              <Ticket className="size-3.5" /> {ticket.name}
+            </Link>
+          ))}
+          <Link
+            href={`/tickets?new=${order.id}&kind=${isDelivered ? "complaint" : "stock"}`}
+            onClick={onClose}
+            data-order-ticket-new
+            className="inline-flex items-center gap-1 text-xs font-semibold text-brand hover:underline"
+          >
+            <Ticket className="size-3.5" /> Make a ticket
+          </Link>
           <span className="ml-auto flex gap-2">
             <button type="button" onClick={onClose} className="btn-secondary">
               Close

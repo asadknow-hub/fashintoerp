@@ -965,6 +965,91 @@ export const orderNotes = pgTable(
   (t) => [index("order_notes_order_idx").on(t.orderId, t.createdAt)],
 ).enableRLS();
 
+/* ---------- Tickets: what has to be sorted out, and who does it ---------- */
+
+// Something that someone has to sort out, so it is not lost in a chat:
+// a piece of an order that is out of stock (its size or color has to be
+// changed before it can go), a complaint (it arrived torn, broken or wrong),
+// a request to one of us (a size chart, a video of a product), or a query
+// (someone asks about wholesale). A ticket is Open, then Waiting (for an
+// answer), then Done.
+export const tickets = pgTable(
+  "tickets",
+  {
+    id: id(),
+    number: integer("number").notNull().generatedAlwaysAsIdentity({ startWith: 1 }),
+    // The order it is about: always for a stock problem and a complaint,
+    // sometimes for a request or a query.
+    orderId: uuid("order_id").references(() => orders.id, { onDelete: "cascade" }),
+    // "stock" (a piece of an order is not there), "complaint" (about an
+    // order that arrived), "request" (something one of us has to do: a size
+    // chart, a video of a product) or "query" (someone asks: wholesale…).
+    kind: text("kind").notNull(),
+    // "open", "waiting" (for an answer) or "solved" (done).
+    status: text("status").notNull().default("open"),
+    // Who asks, for a query with no order: a name and a number.
+    contactName: text("contact_name"),
+    contactPhone: text("contact_phone"),
+    // What is wrong, as the person who made the ticket wrote it.
+    problem: text("problem").notNull(),
+    // Whose job it is. The name is kept too, so it still says who if that
+    // account is deleted later.
+    assignedToId: uuid("assigned_to_id").references(() => users.id, { onDelete: "set null" }),
+    assignedToName: text("assigned_to_name"),
+    createdById: uuid("created_by_id").references(() => users.id, { onDelete: "set null" }),
+    createdByName: text("created_by_name").notNull(),
+    createdAt: createdAt(),
+    // When it was solved, by whom, and how ("changed to L, Black").
+    solvedAt: timestamp("solved_at", { withTimezone: true }),
+    solvedByName: text("solved_by_name"),
+    outcome: text("outcome"),
+  },
+  (t) => [
+    index("tickets_order_idx").on(t.orderId),
+    index("tickets_status_idx").on(t.status, t.createdAt),
+    check("tickets_kind_known", sql`${t.kind} IN ('stock', 'complaint', 'request', 'query')`),
+    check("tickets_order_needed", sql`${t.kind} IN ('request', 'query') OR ${t.orderId} IS NOT NULL`),
+    check("tickets_status_known", sql`${t.status} IN ('open', 'waiting', 'solved')`),
+  ],
+).enableRLS();
+
+// What was done about a ticket, one line under the other: a note someone
+// wrote after a call ("note"), or a step the system wrote down ("step":
+// moved to waiting, solved, opened again, given to someone).
+export const ticketNotes = pgTable(
+  "ticket_notes",
+  {
+    id: id(),
+    ticketId: uuid("ticket_id")
+      .notNull()
+      .references(() => tickets.id, { onDelete: "cascade" }),
+    kind: text("kind").notNull().default("note"),
+    body: text("body").notNull(),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "set null" }),
+    userName: text("user_name").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("ticket_notes_ticket_idx").on(t.ticketId, t.createdAt),
+    check("ticket_notes_kind_known", sql`${t.kind} IN ('note', 'step')`),
+  ],
+).enableRLS();
+
+// The photos on a ticket: what the customer sent of the damage.
+export const ticketPhotos = pgTable(
+  "ticket_photos",
+  {
+    id: id(),
+    ticketId: uuid("ticket_id")
+      .notNull()
+      .references(() => tickets.id, { onDelete: "cascade" }),
+    url: text("url").notNull(),
+    userName: text("user_name").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("ticket_photos_ticket_idx").on(t.ticketId, t.createdAt)],
+).enableRLS();
+
 // A statement from a delivery company: the list of shipments it settles for
 // a period, and what it pays over. One is read from the PDF the company
 // sends, checked against the orders, and then accepted. Until it is accepted

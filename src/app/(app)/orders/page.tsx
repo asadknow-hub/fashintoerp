@@ -44,6 +44,8 @@ import { cityCode } from "@/lib/locations";
 import { dayLabel, realDay } from "@/lib/salary";
 import { getPrefs } from "@/lib/settings";
 import { waitingForStock } from "@/lib/shelf";
+import { kindLabel, statusLabel, ticketName } from "@/lib/ticket-words";
+import { activeTickets } from "@/lib/tickets";
 import { RememberList } from "./list-place";
 import { OrderActions, type OrderCard } from "./order-actions";
 import { BoardCities } from "./board-cities";
@@ -645,9 +647,16 @@ export default async function OrdersPage({
       printed.set(print.orderId, list);
     }
   }
+  // The tickets of these orders that are not done yet.
+  const ticketsOf = await activeTickets(rows.map((row) => row.id));
   const card = (row: (typeof rows)[number]): OrderCard => ({
     id: row.id,
     number: row.number,
+    tickets: (ticketsOf.get(row.id) ?? []).map((one) => ({
+      id: one.id,
+      name: ticketName(one.number),
+      words: `${kindLabel[one.kind]}, ${statusLabel[one.status]}`,
+    })),
     name: orderName(row.ref, row.number),
     customer: row.customer,
     phone: row.phone,

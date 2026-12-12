@@ -2,6 +2,7 @@ import { and, asc, eq, notInArray, sql } from "drizzle-orm";
 import {
   ArrowLeft,
   ArrowLeftRight,
+  Ticket,
   Ban,
   Bike,
   Check,
@@ -39,6 +40,8 @@ import { colorDot } from "@/lib/colors";
 import { formatDateTime, formatMoney, isUuid, orderName, starWords } from "@/lib/format";
 import { getPrefs } from "@/lib/settings";
 import { waitingForStock } from "@/lib/shelf";
+import { kindLabel, statusLabel, ticketName } from "@/lib/ticket-words";
+import { ticketsOfOrder } from "@/lib/tickets";
 import { addOrderNote } from "../actions";
 import { backButtonLook } from "@/components/back-button";
 import { EditDeliveryTime } from "../delivery-time-edit";
@@ -153,9 +156,11 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
   if (!row) notFound();
   const { order, customer, company } = row;
 
-  const [{ currency, timezone }, items, companies, [replaces], replacedBy, logs, notes, sellable] =
+  const [{ currency, timezone }, tickets, items, companies, [replaces], replacedBy, logs, notes, sellable] =
     await Promise.all([
       getPrefs(),
+      // Its tickets (a piece that is not there, a complaint), the newest first.
+      ticketsOfOrder(id),
       itemsOf(id),
       db.select().from(deliveryCompanies).orderBy(asc(deliveryCompanies.name)),
       // The order this one replaces, and any orders made to replace this one.
@@ -426,6 +431,10 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
         "order.steps_undone",
         "order.delivery_updated",
         "order.corrected",
+        // (Its tickets: made, done, opened again.)
+        "ticket.created",
+        "ticket.solved",
+        "ticket.reopened",
       ].includes(line.action) || line.action.startsWith("order.item_"),
   );
   const events: { label: string; at: Date; by: string | null }[] = [
@@ -531,6 +540,14 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
           <p className="flex items-center text-sm text-stone-500">
             {formatDateTime(order.createdAt, timezone)}
             <EditOrder {...editing} />
+            {/* Something about it to sort out: a piece that is not there, a complaint. */}
+            <Link
+              href={`/tickets?new=${order.id}&kind=${["delivered", "returned"].includes(order.status) ? "complaint" : "stock"}`}
+              data-order-ticket-new
+              className="ml-3 inline-flex items-center gap-1 text-xs font-semibold text-brand hover:underline"
+            >
+              <Ticket className="size-3.5" /> Make a ticket
+            </Link>
           </p>
         </div>
         {/* An Owner or the System Admin can delete the order; only the
@@ -605,6 +622,29 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
             </Link>
           ))}
         </p>
+      )}
+
+      {tickets.length > 0 && (
+        <div className="card flex flex-wrap items-center gap-x-2 gap-y-1.5 px-3 py-2 text-sm" data-order-tickets>
+          <b className="flex items-center gap-1.5">
+            <Ticket className="size-4 text-brand" /> Tickets
+          </b>
+          {tickets.map((ticket) => (
+            <Link
+              key={ticket.id}
+              href={`/tickets?open=${ticket.id}`}
+              data-order-ticket={ticketName(ticket.number)}
+              title={ticket.problem}
+              className={
+                "rounded px-2 py-0.5 text-xs font-semibold hover:brightness-95 " +
+                (ticket.status === "solved" ? "bg-emerald-100 text-emerald-900" : "bg-amber-100 text-amber-900")
+              }
+            >
+              {ticketName(ticket.number)} · {kindLabel[ticket.kind]} · {statusLabel[ticket.status]}
+              {ticket.assignedToName && ticket.status !== "solved" ? ` · ${ticket.assignedToName}` : ""}
+            </Link>
+          ))}
+        </div>
       )}
 
       {order.status === "cancelled" && prepaid && Number(order.total) > 0 && (

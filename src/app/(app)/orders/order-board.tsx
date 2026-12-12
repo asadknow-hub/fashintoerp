@@ -14,9 +14,11 @@ import {
   Package,
   SquarePlus,
   Star,
+  Ticket,
   Truck,
 } from "lucide-react";
 import { Fragment, useEffect, useState, useTransition } from "react";
+import { ageShort } from "@/lib/format";
 import { setOrderProgress } from "./actions";
 import { type Company, type OrderCard, type Stage, StepsModal, type Way } from "./order-actions";
 import { awbRound, setAwbSelect, useAwbSelect } from "./awb-select";
@@ -104,15 +106,8 @@ const DELIVERED: Lane = {
   head: "bg-emerald-50 text-emerald-800",
 };
 
-// The number in an order's name ("FO046" is 46), to put the rows in order.
-// How old an order is, said short: "25 m", "7 h", "3 d".
-const ageSaid = (ms: number) => {
-  const minutes = Math.max(0, Math.floor(ms / 60_000));
-  if (minutes < 60) return `${minutes} m`;
-  if (minutes < 24 * 60) return `${Math.floor(minutes / 60)} h`;
-  return `${Math.floor(minutes / (24 * 60))} d`;
-};
-// Grey on its first day, amber on the next two, red after that.
+// How old an order is ("25 m", "7 h", "3 d"): grey on its first day, amber
+// on the next two, red after that.
 const ageLook = (ms: number) =>
   ms >= 3 * 24 * 3_600_000 ? "text-rose-700" : ms >= 24 * 3_600_000 ? "text-amber-700" : "text-stone-500";
 
@@ -125,6 +120,7 @@ const whomOrder = (a: OrderCard, b: OrderCard) =>
   Number(!!a.riderId) - Number(!!b.riderId) ||
   withWhom(a).localeCompare(withWhom(b), undefined, { sensitivity: "base" });
 
+// The number in an order's name ("FO046" is 46), to put the rows in order.
 const numberOf = (card: OrderCard) => {
   const digits = /\d+/.exec(card.name)?.[0];
   return digits ? Number(digits) : card.number;
@@ -667,10 +663,10 @@ export function OrderBoard({
                       {age !== null && (
                         <span
                           suppressHydrationWarning
-                          data-card-age={ageSaid(age)}
+                          data-card-age={ageShort(age)}
                           role="img"
-                          aria-label={`Made ${ageSaid(age)} ago`}
-                          title={`Made ${ageSaid(age)} ago${card.facts?.date ? ` (${card.facts.date})` : ""}`}
+                          aria-label={`Made ${ageShort(age)} ago`}
+                          title={`Made ${ageShort(age)} ago${card.facts?.date ? ` (${card.facts.date})` : ""}`}
                           className={
                             "ml-auto shrink-0 pl-1 text-[11px] font-semibold tabular-nums after:content-[attr(data-card-age)] " +
                             ageLook(age) +
@@ -719,6 +715,17 @@ export function OrderBoard({
                         {packOf(card) === "ready" ? "Can be packed" : "Not enough stock"}
                       </span>
                     )}
+                    {/* A ticket about it that is not done yet. */}
+                    {(card.tickets ?? []).map((ticket) => (
+                      <span
+                        key={ticket.id}
+                        data-card-ticket={ticket.name}
+                        title={`Ticket ${ticket.name}: ${ticket.words}`}
+                        className="mt-0.5 mr-1 inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 align-bottom text-[11px] font-semibold text-amber-900"
+                      >
+                        <Ticket className="size-3" /> {ticket.name}
+                      </span>
+                    ))}
                     {card.exported && (
                       <span
                         data-exported

@@ -42,6 +42,7 @@ const menu: Entry[] = [
       { label: "Order Board", href: "/orders?view=board" },
       { label: "Delivery Status", href: "/delivery-status" },
       { label: "Riders", href: "/riders" },
+      { label: "Tickets", href: "/tickets" },
     ],
   },
   {
@@ -93,6 +94,7 @@ function place(pathname: string, params: URLSearchParams): Place {
   }
   if (pathname === "/delivery-status") return { section: "Orders", item: "Delivery Status" };
   if (pathname === "/riders") return { section: "Orders", item: "Riders" };
+  if (pathname === "/tickets") return { section: "Orders", item: "Tickets" };
   if (pathname.startsWith("/riders/")) {
     return { section: "Orders", item: "Riders", page: "Rider's Report" };
   }
@@ -148,7 +150,7 @@ const logisticsMenu: Entry[] = menu
   .map((entry) => ({
     ...entry,
     href: "/orders?view=board",
-    items: entry.items?.filter((item) => ["Order Board", "Delivery Status", "Riders"].includes(item.label)),
+    items: entry.items?.filter((item) => ["Order Board", "Delivery Status", "Riders", "Tickets"].includes(item.label)),
   }));
 
 export function Nav({ manager, logistics = false }: { manager: boolean; logistics?: boolean }) {

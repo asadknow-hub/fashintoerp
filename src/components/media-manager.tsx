@@ -42,12 +42,12 @@ const THUMB_SIZE = 640;
 
 /* ---------- Sending files ---------- */
 
-function sendLocal(file: File, onProgress: (percent: number) => void) {
+function sendLocal(file: File, onProgress: (percent: number) => void, folder: string) {
   return new Promise<string>((resolve, reject) => {
     const body = new FormData();
     body.set("file", file);
     const request = new XMLHttpRequest();
-    request.open("POST", "/api/media/local");
+    request.open("POST", folder === "tickets" ? "/api/media/local?folder=tickets" : "/api/media/local");
     request.upload.onprogress = (event) =>
       event.lengthComputable && onProgress((event.loaded / event.total) * 100);
     request.onerror = () => reject(new Error("Upload failed."));
@@ -70,7 +70,7 @@ export async function storeFile(
   file: File,
   onProgress: (percent: number) => void,
 ) {
-  if (mode !== "blob") return sendLocal(file, onProgress);
+  if (mode !== "blob") return sendLocal(file, onProgress, folder);
   const blob = await upload(`${folder}/${file.name}`, file, {
     access: "public",
     handleUploadUrl: "/api/media/upload",

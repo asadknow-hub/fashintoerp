@@ -55,6 +55,14 @@ export function formatDateTime(date: Date, timeZone: string) {
   }).format(date);
 }
 
+// How long ago, said short: "25 m", "7 h", "3 d".
+export function ageShort(ms: number) {
+  const minutes = Math.max(0, Math.floor(ms / 60_000));
+  if (minutes < 60) return `${minutes} m`;
+  if (minutes < 24 * 60) return `${Math.floor(minutes / 60)} h`;
+  return `${Math.floor(minutes / (24 * 60))} d`;
+}
+
 export function variantLabel(v: { size: string | null; color: string | null }) {
   return [v.size, v.color].filter(Boolean).join(" / ") || "One size";
 }
