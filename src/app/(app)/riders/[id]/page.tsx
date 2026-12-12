@@ -133,7 +133,7 @@ export default async function RiderReportPage({ params, searchParams }: PageProp
   return (
     <>
       <Fresh at={builtAt()} />
-      <Live of="riders" stamp={stamp} every={6000} />
+      <Live of="riders" stamp={stamp} every={12000} />
       <PageHeader
         title={rider.name}
         subtitle="The rider's report: what he took out on each trip, and what became of it."

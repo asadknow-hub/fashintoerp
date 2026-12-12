@@ -253,7 +253,7 @@ export default async function RiderPage() {
       <Fresh at={builtAt()} />
       {/* What the office does (a new order, a handover confirmed) shows by
           itself within seconds. */}
-      <Live of="rider" stamp={stamp} every={4000} />
+      <Live of="rider" stamp={stamp} every={10000} />
       <header className="mb-3 flex items-center gap-2.5">
         <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-brand text-white">
           <Bike className="size-5" />

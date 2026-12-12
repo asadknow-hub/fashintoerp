@@ -822,7 +822,7 @@ export default async function OrdersPage({
     <>
       <Fresh at={builtAt()} />
       {/* The board follows what riders and the others do, within seconds. */}
-      {board && <Live of="board" stamp={boardStamp} every={8000} />}
+      {board && <Live of="board" stamp={boardStamp} every={15000} />}
       <RememberList href={here.size ? `/orders?${here}` : "/orders"} />
       {/* The top bar already says where this is; the page starts with its
           controls. (The heading stays for screen readers.) */}

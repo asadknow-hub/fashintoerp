@@ -15,7 +15,7 @@ type Person = {
   online: boolean;
 };
 
-const EVERY_MS = 45_000;
+const EVERY_MS = 90_000;
 
 const initials = (name: string) =>
   name

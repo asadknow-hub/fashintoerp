@@ -270,7 +270,7 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
     <>
       <Fresh at={builtAt()} />
       {/* What riders do on their phones shows here by itself within seconds. */}
-      <Live of="riders" stamp={stamp} every={6000} />
+      <Live of="riders" stamp={stamp} every={12000} />
       {head}
 
       {riders.length === 0 ? (

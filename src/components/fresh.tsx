@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { startTransition, useEffect } from "react";
+import { IDLE_AFTER, idleFor, onWake } from "@/components/idle";
 
 // Pages open at once from what the browser already holds (a page seen a
 // moment ago, or fetched while the mouse was still on its link). This makes
@@ -22,6 +23,9 @@ const OLD_ON_RETURN = 30_000;
 // A page left open on the screen (the Order Board on a packing desk): what
 // other people did shows up by itself, about once a minute.
 const OLD_ON_SCREEN = 60_000;
+// The same page with nobody at it (not touched for a couple of minutes):
+// every five minutes is enough, and it catches up the moment it is touched.
+const OLD_LEFT_ALONE = 5 * 60_000;
 const LOOK_EVERY = 30_000;
 // Never more often than this.
 const PAUSE = 1_500;
@@ -67,16 +71,18 @@ export function Fresh({ at }: { at: number }) {
     };
     check(OLD);
     const back = () => check(OLD_ON_RETURN);
+    const awake = onWake(back);
     document.addEventListener("visibilitychange", back);
     window.addEventListener("focus", back);
     // (Not under someone's fingers: a box being typed in is left alone.)
     const timer = window.setInterval(() => {
       const busy = document.activeElement;
       if (busy instanceof HTMLElement && busy.matches("input, textarea, select, [contenteditable]")) return;
-      check(OLD_ON_SCREEN);
+      check(idleFor() >= IDLE_AFTER ? OLD_LEFT_ALONE : OLD_ON_SCREEN);
     }, LOOK_EVERY);
     return () => {
       window.clearInterval(timer);
+      awake();
       document.removeEventListener("visibilitychange", back);
       window.removeEventListener("focus", back);
     };

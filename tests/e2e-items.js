@@ -2060,20 +2060,27 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await save();
     check("riders: an order can be moved to another rider", still.includes("Imran Rider") && order(c, "rider_name || '|' || status") === "Bilal Rider|confirmed", still + " " + order(c, "rider_name"));
     // Nobody refreshes anything: what one does shows on the others' screens by itself.
+    // (These are screens someone is at. One that nobody has touched for a
+    // couple of minutes asks the server only about once a minute.)
+    const inUse = async (...pages) => { for (const one of pages) await one.mouse.move(40 + Math.floor(Math.random() * 60), 3); };
+    await inUse(rider, staff);
     await card(c).waitFor({ timeout: 20000 });
     check("live: an order given to a rider shows on their phone by itself", (await card(c).getAttribute("data-state")) === "waiting");
     sql(`update orders set status = 'shipped', dispatched_at = now() where id = '${c}'`);
     await staff.locator(`[data-board]:visible [data-column="dispatched"] [data-card="${order(c, "number")}"]`).waitFor({ timeout: 25000 });
     await rider.locator(`[data-rider-order="${ref(c)}"][data-state="out"]`).waitFor({ timeout: 20000 });
+    await inUse(staff);
     sql(`update orders set status = 'confirmed', dispatched_at = null where id = '${c}'`);
     await staff.locator(`[data-board]:visible :is([data-column="awb"], [data-column="portal"]) [data-card="${order(c, "number")}"]`).waitFor({ timeout: 25000 });
     check("live: the board and the rider's phone follow a change made elsewhere, by themselves", true);
     await boss.goto(BASE + "/riders");
     await boss.locator("main:visible [data-riders]").waitFor();
+    await inUse(boss, rider);
     const given = sql(`insert into rider_handovers (rider_id, rider_name, amount, to_user_id, to_name, day, created_by_name) values ('${bilal}', 'Bilal Rider', 1, '${staffId}', '${staffName}', current_date, 'Bilal Rider') returning id`).split("\n")[0];
     await boss.locator('main:visible [data-handover="Bilal Rider"][data-confirmed="false"]').waitFor({ timeout: 25000 });
     await rider.locator("[data-rider-waiting]").waitFor({ timeout: 20000 });
     check("live: the office's Riders page and the rider's cash follow a handover by themselves", (await flat(rider.locator("[data-rider-waiting]"))).includes(aed(1)));
+    await inUse(rider);
     sql(`delete from rider_handovers where id = '${given}'`);
     await rider.locator("[data-rider-waiting]").waitFor({ state: "detached", timeout: 20000 });
     await staff.goto(BASE + "/orders?view=board");

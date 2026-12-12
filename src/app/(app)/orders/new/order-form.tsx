@@ -1,6 +1,7 @@
 "use client";
 
 import { askText, confirmBox } from "@/components/ask";
+import { IDLE_AFTER, idleFor, onWake } from "@/components/idle";
 import {
   ArrowUpRight,
   Building2,
@@ -973,11 +974,14 @@ function Editor({
       }
     };
     const first = setTimeout(ask, 400);
+    // (Not while the form is left alone: it asks again once it is touched.)
     const again = setInterval(() => {
-      if (document.visibilityState === "visible") ask();
+      if (document.visibilityState === "visible" && idleFor() < IDLE_AFTER) ask();
     }, 15000);
+    const awake = onWake(ask);
     return () => {
       stopped = true;
+      awake();
       clearTimeout(first);
       clearInterval(again);
     };

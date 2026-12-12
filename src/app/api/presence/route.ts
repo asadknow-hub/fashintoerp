@@ -7,9 +7,9 @@ import { manages } from "@/lib/roles";
 import { copyIfDue } from "@/lib/backup";
 
 // Someone whose screen checked in within this long is "online". Screens
-// check in about every 45 seconds; a tab in the background is slowed down by
+// check in about every 90 seconds; a tab in the background is slowed down by
 // the browser, so the window leaves room for that.
-const ONLINE_SECONDS = 150;
+const ONLINE_SECONDS = 240;
 
 // Every open screen calls this now and then to say "still here". An Owner or
 // the System Admin gets back who is online, and when everyone else was last
