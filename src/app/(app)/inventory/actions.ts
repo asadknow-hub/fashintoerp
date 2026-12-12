@@ -465,11 +465,33 @@ export async function addVariants(
     .where(eq(products.id, productId));
   if (!product) return { error: "Product not found." };
 
-  const existing = await db
+  const found = await db
     .select()
     .from(variants)
     .where(eq(variants.productId, productId))
     .orderBy(variants.createdAt);
+  // A product made with no sizes (or no colors) has blank pieces. While
+  // they hold nothing (no stock, never ordered, in no purchase batch), the
+  // first size (or color) it gets names them, so no blank piece is left
+  // beside the new ones.
+  const nameSize = !!size && found.length > 0 && found.every((v) => v.size === null);
+  const nameColor = !!color && found.length > 0 && found.every((v) => v.color === null);
+  let naming = false;
+  if (nameSize || nameColor) {
+    const ids = found.map((v) => v.id);
+    const [onOrders] = await db
+      .select({ lines: sql<number>`count(*)::int` })
+      .from(orderItems)
+      .where(inArray(orderItems.variantId, ids));
+    const [inBatches] = await db
+      .select({ lines: sql<number>`count(*)::int` })
+      .from(stockPurchaseLines)
+      .where(inArray(stockPurchaseLines.variantId, ids));
+    naming = found.every((v) => v.stock === 0) && onOrders.lines === 0 && inBatches.lines === 0;
+  }
+  const existing = naming
+    ? found.map((v) => ({ ...v, size: nameSize ? size : v.size, color: nameColor ? color : v.color }))
+    : found;
   const sizes = [...new Set(existing.map((v) => v.size))];
   const colors = [...new Set(existing.map((v) => v.color))];
   const combos =
@@ -484,11 +506,23 @@ export async function addVariants(
     (combo) =>
       !existing.some((v) => same(v.size, combo.size) && same(v.color, combo.color)),
   );
-  if (fresh.length === 0) return { error: "That size and color already exists." };
+  if (fresh.length === 0 && !naming) return { error: "That size and color already exists." };
 
   // New items start with the same prices as the first existing one.
   const template = existing[0];
   const taken = new Set<string>();
+  // (A blank piece that gets its name gets the SKU that goes with it.)
+  const named: { id: string; size: string | null; color: string | null; sku: string }[] = [];
+  if (naming) {
+    for (const piece of existing) {
+      named.push({
+        id: piece.id,
+        size: piece.size,
+        color: piece.color,
+        sku: await uniqueSku(skuFor(product.sku || productCode(product.name), piece.size, piece.color), taken),
+      });
+    }
+  }
   const rows: (typeof variants.$inferInsert)[] = [];
   for (const combo of fresh) {
     rows.push({
@@ -505,8 +539,16 @@ export async function addVariants(
   }
 
   await db.transaction(async (tx) => {
-    const created = await tx.insert(variants).values(rows).returning({ id: variants.id });
-    for (const variant of created) {
+    for (const piece of named) {
+      await tx
+        .update(variants)
+        .set({ size: piece.size, color: piece.color, sku: piece.sku })
+        .where(and(eq(variants.id, piece.id), eq(variants.productId, productId)));
+    }
+    const added = rows.length
+      ? await tx.insert(variants).values(rows).returning({ id: variants.id })
+      : [];
+    for (const variant of added) {
       await changeStock(tx, {
         variantId: variant.id,
         change: stock,
@@ -514,6 +556,13 @@ export async function addVariants(
         userId: user.id,
       });
     }
+    // (The named pieces are this product's new size or color too.)
+    if (stock > 0) {
+      for (const piece of named) {
+        await changeStock(tx, { variantId: piece.id, change: stock, reason: "opening", userId: user.id });
+      }
+    }
+    const created = [...named.map((piece) => ({ id: piece.id })), ...added];
     // Stock that arrives with a new size or color gets a purchase record too,
     // so its cost can be filled in.
     if (stock > 0) {
@@ -610,6 +659,8 @@ export async function removeOption(
   }
   const name = String(nameTyped ?? "");
   const what = part === "color" ? "color" : "size";
+  // (The blank one has no name of its own.)
+  const said = name || (part === "color" ? "No color" : "One size");
   let removed = 0;
   try {
     await db.transaction(async (tx) => {
@@ -619,16 +670,17 @@ export async function removeOption(
         .where(eq(variants.productId, productId))
         .orderBy(variants.id)
         .for("update");
-      const mine = all.filter((piece) => (part === "color" ? piece.color : piece.size) === name);
+      // (An empty name is the blank one: "One size", or no color.)
+      const mine = all.filter((piece) => ((part === "color" ? piece.color : piece.size) ?? "") === name);
       if (mine.length === 0) throw new StockError(`That ${what} is no longer on this product.`);
       if (mine.length === all.length) {
-        throw new StockError(`"${name}" is the only ${what} this product has. A product needs at least one.`);
+        throw new StockError(`"${said}" is the only ${what} this product has. A product needs at least one.`);
       }
       const ids = mine.map((piece) => piece.id);
       const inStock = mine.reduce((sum, piece) => sum + Math.abs(piece.stock), 0);
       if (inStock > 0) {
         throw new StockError(
-          `"${name}" still has stock (${mine.reduce((sum, piece) => sum + piece.stock, 0)} pieces). Bring it to 0 first, then remove it.`,
+          `"${said}" still has stock (${mine.reduce((sum, piece) => sum + piece.stock, 0)} pieces). Bring it to 0 first, then remove it.`,
         );
       }
       const [onOrders] = await tx
@@ -637,7 +689,7 @@ export async function removeOption(
         .where(inArray(orderItems.variantId, ids));
       if (onOrders.lines > 0) {
         throw new StockError(
-          `"${name}" is on orders (${onOrders.lines} order ${onOrders.lines === 1 ? "line" : "lines"}), so it can't be removed: those orders need it. It can stay with 0 stock.`,
+          `"${said}" is on orders (${onOrders.lines} order ${onOrders.lines === 1 ? "line" : "lines"}), so it can't be removed: those orders need it. It can stay with 0 stock.`,
         );
       }
       const [inBatches] = await tx
@@ -646,7 +698,7 @@ export async function removeOption(
         .where(inArray(stockPurchaseLines.variantId, ids));
       if (inBatches.units > 0) {
         throw new StockError(
-          `"${name}" is in a purchase batch with ${inBatches.units} ${inBatches.units === 1 ? "unit" : "units"}. Set those to 0 in the batch and save, then remove it.`,
+          `"${said}" is in a purchase batch with ${inBatches.units} ${inBatches.units === 1 ? "unit" : "units"}. Set those to 0 in the batch and save, then remove it.`,
         );
       }
       await tx.delete(variants).where(inArray(variants.id, ids));
@@ -660,7 +712,7 @@ export async function removeOption(
     area: "products",
     action: "product.option_removed",
     subject: await productSubject(productId),
-    summary: `Removed the ${what} "${name}" (${removed} ${removed === 1 ? "piece" : "pieces"} of the product, none in stock or on an order)`,
+    summary: `Removed the ${what} "${said}" (${removed} ${removed === 1 ? "piece" : "pieces"} of the product, none in stock or on an order)`,
     productId,
   });
   pagesChanged();

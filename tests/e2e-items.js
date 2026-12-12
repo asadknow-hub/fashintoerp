@@ -4366,6 +4366,77 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     sql(`delete from customers where id = '${who}'`);
   }
 
+  /* ---------- A product made with no sizes or colors: they are added from its Variants box ---------- */
+  {
+    const hoodie = sql("insert into products (name) values ('Blank Test Hoodie') returning id").split("\n")[0];
+    const blank = sql(`insert into variants (product_id, sku, price, stock) values ('${hoodie}', 'BLKTSTHOO', 120, 0) returning id`).split("\n")[0];
+    const pieces = () => sql(`select coalesce(string_agg(coalesce(color, 'no color') || '/' || coalesce(size, 'no size') || ':' || sku || ':' || stock, ' ' order by color nulls first, size nulls first), 'none') from variants where product_id = '${hoodie}'`);
+    const mainBox = boss.locator("main:visible");
+    const heads = async () => (await mainBox.locator("#variants thead th").allInnerTexts()).map((x) => x.replace(/\s+/g, " ").trim()).join("|");
+    const add = async (part, name) => {
+      await mainBox.locator(`[data-grid-add="${part}"]`).click();
+      const box = boss.locator("[data-ask-input]");
+      await box.waitFor();
+      await box.fill(name);
+      await boss.locator("[data-ask-yes]").click();
+      await boss.locator("[role=alertdialog]").waitFor({ state: "detached" });
+    };
+    await boss.goto(`${BASE}/inventory/${hoodie}`);
+    await mainBox.locator("[data-grid-adds]").waitFor();
+    const atStart = `${await heads()} / ${await flat(mainBox.locator("[data-grid-blank]"))} / ${await mainBox.locator("#variants [data-remove-option]").count()}`;
+    // The first size names the blank piece (it holds nothing): no "One size" is left beside it.
+    await add("size", "M");
+    await mainBox.locator('#variants button[aria-label="Rename the size M"]').waitFor({ state: "attached" });
+    const afterSize = `${await heads()} / ${pieces()} / ${sql(`select id from variants where product_id = '${hoodie}'`) === blank} / ${await mainBox.locator("[data-grid-blank]").count()}`;
+    // The first color names it too; after that a size is added for every color, and a color in every size.
+    await add("color", "Black");
+    await mainBox.locator('#variants button[aria-label="Rename the color Black"]').waitFor({ state: "attached" });
+    const afterColor = pieces();
+    await add("size", "L");
+    await mainBox.locator('#variants button[aria-label="Rename the size L"]').waitFor({ state: "attached" });
+    await add("color", "White");
+    await mainBox.locator('#variants button[aria-label="Rename the color White"]').waitFor({ state: "attached" });
+    const afterAll = `${await heads()} / ${pieces()}`;
+    // (a name it already has is refused, and says so)
+    await add("size", "m");
+    await mainBox.locator("[data-rename-error]").waitFor();
+    const twice = await flat(mainBox.locator("[data-rename-error]"));
+    check("variants: a product made with no sizes or colors says so and has 'Add a size' and 'Add a color' in its Variants box; the first ones name its blank piece, later ones are added for every color and size",
+      atStart === "Color|One size|Total / This product has no sizes or colors yet: add them here. / 0" && afterSize === "Color|M|Total / no color/M:BLATESHOO-M:0 / true / 0" && afterColor === "Black/M:BLATESHOO-BLA-M:0" && afterAll === "Color|M|L|Total / Black/L:BLATESHOO-BLA-L:0 Black/M:BLATESHOO-BLA-M:0 White/L:BLATESHOO-WHI-L:0 White/M:BLATESHOO-WHI-M:0" && twice === "That size and color already exists." && sql(`select count(*) from audit_log where product_id = '${hoodie}' and action = 'product.variants_added'`) === "4",
+      [atStart, afterSize, afterColor, afterAll, twice].join(" // "));
+    check("variants: staff are not offered the buttons", (await (async () => { await staff.goto(`${BASE}/inventory/${hoodie}`); await staff.locator("main:visible #variants").waitFor(); return staff.locator("main:visible [data-grid-add]").count(); })()) === 0);
+
+    // A blank piece that holds stock keeps it: the new size is added beside it, and the blank one can be removed once it is empty.
+    const cap = sql("insert into products (name) values ('Blank Test Cap') returning id").split("\n")[0];
+    const capBlank = sql(`insert into variants (product_id, sku, price, stock) values ('${cap}', 'BLKTSTCAP', 40, 3) returning id`).split("\n")[0];
+    const capPieces = () => sql(`select coalesce(string_agg(coalesce(size, 'no size') || ':' || stock, ' ' order by size nulls first), 'none') from variants where product_id = '${cap}'`);
+    await boss.goto(`${BASE}/inventory/${cap}`);
+    await mainBox.locator("[data-grid-adds]").waitFor();
+    await add("size", "S");
+    await mainBox.locator('#variants button[aria-label="Rename the size S"]').waitFor({ state: "attached" });
+    const kept = `${await heads()} / ${capPieces()}`;
+    const cross = mainBox.locator('#variants button[aria-label="Remove the size One size"]');
+    await cross.click({ force: true });
+    const sure = boss.locator("[role=alertdialog]");
+    const question = await flat(sure);
+    await sure.locator("[data-ask-yes]").click();
+    await mainBox.locator("[data-rename-error]").waitFor();
+    const refused = await flat(mainBox.locator("[data-rename-error]"));
+    sql(`update variants set stock = 0 where id = '${capBlank}'`);
+    await boss.reload();
+    await cross.waitFor({ state: "attached" });
+    await cross.click({ force: true });
+    await sure.locator("[data-ask-yes]").click();
+    await cross.waitFor({ state: "detached" });
+    check("variants: a blank piece that holds stock is kept beside the new size; once it is empty, its cross takes it off the product",
+      kept === "Color|S|One size|Total / no size:3 S:0" && question.includes("Remove the size _One size_ from this product".replace(/_/g, String.fromCharCode(34))) && refused.includes("One size") && refused.includes("still has stock (3 pieces)") && capPieces() === "S:0" && (await heads()) === "Color|S|Total",
+      [kept, question, refused, capPieces(), await heads()].join(" // "));
+
+    sql(`delete from audit_log where product_id in ('${hoodie}', '${cap}')`);
+    sql(`delete from variants where product_id in ('${hoodie}', '${cap}')`);
+    sql(`delete from products where id in ('${hoodie}', '${cap}')`);
+  }
+
   /* ---------- Delivery Status: split by delivery company and rider, and the parcels that come back (RTO) ---------- */
   {
     const company = sql("select id from delivery_companies where active order by created_at limit 1");

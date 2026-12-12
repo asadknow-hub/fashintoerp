@@ -1,7 +1,7 @@
 "use client";
 
 import { askText, confirmBox } from "@/components/ask";
-import { Ban, Pencil, Shirt, Truck, Warehouse } from "lucide-react";
+import { Ban, Pencil, Plus, Shirt, Truck, Warehouse } from "lucide-react";
 import {
   startTransition,
   useActionState,
@@ -13,6 +13,7 @@ import { Block } from "@/components/ui";
 import { colorDot } from "@/lib/colors";
 import { plainNumber } from "@/lib/format";
 import {
+  addVariants,
   adjustStockGrid,
   applyCount,
   deleteCount,
@@ -62,6 +63,51 @@ function RenameOption({
       className="ml-1 inline-flex size-5 cursor-pointer items-center justify-center rounded align-middle text-stone-400 opacity-0 group-hover/name:opacity-100 hover:bg-stone-200 hover:text-brand focus-visible:opacity-100 max-md:opacity-100"
     >
       <Pencil className="size-3" />
+    </button>
+  );
+}
+
+// "Add a size" and "Add a color", under the table: the new size is added
+// for every color of the product, the new color in every size. On a product
+// made with no sizes or colors, the first one names its blank piece.
+function AddOption({
+  productId,
+  part,
+  onError,
+}: {
+  productId: string;
+  part: "color" | "size";
+  onError: (message: string | null) => void;
+}) {
+  const [working, start] = useTransition();
+  return (
+    <button
+      type="button"
+      data-grid-add={part}
+      disabled={working}
+      onClick={async () => {
+        const typed = await askText(
+          part === "size"
+            ? "The new size (XL, say). It is added for every color of this product, with no stock."
+            : "The new color. It is added in every size of this product, with no stock.",
+          { title: part === "size" ? "Add a size" : "Add a color", yes: "Add" },
+        );
+        const name = (typed ?? "").trim().replace(/\s+/g, " ").slice(0, 40);
+        if (!name) return;
+        start(async () => {
+          const form = new FormData();
+          form.set(part, name);
+          form.set("stock", "0");
+          const result = await addVariants(productId, null, form);
+          onError(result?.error ?? null);
+        });
+      }}
+      className={
+        "inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-brand bg-white px-2.5 py-1 text-xs font-semibold text-brand hover:bg-brand-50 " +
+        (working ? "opacity-50" : "")
+      }
+    >
+      <Plus className="size-3.5" strokeWidth={2.4} /> {part === "size" ? "Add a size" : "Add a color"}
     </button>
   );
 }
@@ -525,6 +571,10 @@ export function StockGrid({
                         <RemoveOption productId={productId} part="size" name={size} onError={setRenameError} />
                       </>
                     )}
+                    {/* The blank one, beside real sizes: it can go when it holds nothing. */}
+                    {canEdit && size === null && sizes.length > 1 && (
+                      <RemoveOption productId={productId} part="size" name="" onError={setRenameError} />
+                    )}
                   </th>
                 ))}
                 <th className="th w-20 rounded-r-lg text-center">Total</th>
@@ -545,6 +595,9 @@ export function StockGrid({
                           <RenameOption productId={productId} part="color" name={color} onError={setRenameError} />
                           <RemoveOption productId={productId} part="color" name={color} onError={setRenameError} />
                         </>
+                      )}
+                      {canEdit && color === null && colors.length > 1 && (
+                        <RemoveOption productId={productId} part="color" name="" onError={setRenameError} />
                       )}
                     </span>
                   </th>
@@ -699,6 +752,18 @@ export function StockGrid({
               </tr>
             </tfoot>
           </table>
+          {/* New sizes and colors, for Owners and the System Admin. */}
+          {canEdit && !mode && (
+            <div className="mt-2 flex flex-wrap items-center gap-2" data-grid-adds>
+              <AddOption productId={productId} part="size" onError={setRenameError} />
+              <AddOption productId={productId} part="color" onError={setRenameError} />
+              {sizes.every((size) => size === null) && colors.every((color) => color === null) && (
+                <span className="text-xs text-stone-600" data-grid-blank>
+                  This product has no sizes or colors yet: add them here.
+                </span>
+              )}
+            </div>
+          )}
           {!mode && showing === "stock" && (
             <p className="mt-1.5 text-[11px] text-stone-500" data-story-hint>
               These are the pieces free to sell. Click any number to see the batches and orders behind it.

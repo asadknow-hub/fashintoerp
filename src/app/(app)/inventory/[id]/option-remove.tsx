@@ -23,18 +23,20 @@ export function RemoveOption({
   always?: boolean;
 }) {
   const [working, start] = useTransition();
+  // (The blank one, of a product made with no sizes or no colors: name "".)
+  const said = name || (part === "size" ? "One size" : "No color");
   return (
     <button
       type="button"
       data-remove-option={part}
-      aria-label={`Remove the ${part} ${name}`}
+      aria-label={`Remove the ${part} ${said}`}
       title={`Remove this ${part}`}
       disabled={working}
       onClick={async () => {
         const sure = await confirmBox(
           part === "size"
-            ? `Remove the size "${name}" from this product, in every color? This can be done only when it has no stock and was never ordered.`
-            : `Remove the color "${name}" from this product, in every size? This can be done only when it has no stock and was never ordered.`,
+            ? `Remove the size "${said}" from this product, in every color? This can be done only when it has no stock and was never ordered.`
+            : `Remove the color "${said}" from this product, in every size? This can be done only when it has no stock and was never ordered.`,
           { title: `Remove ${part}`, yes: "Yes, remove it", no: "Keep it", danger: true },
         );
         if (!sure) return;
