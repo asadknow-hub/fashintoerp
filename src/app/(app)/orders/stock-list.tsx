@@ -13,8 +13,8 @@ const few = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : ma
 // The small clipboard button in a list's heading on the Order Board. It
 // opens "What can be packed": which of that list's orders can be packed from
 // what is on the shelf right now, which ones cannot (and what they are short
-// of), the items to take off the shelf for the ones that can, and the orders
-// that are packed already.
+// of), the items of the list added up (for all its orders, or only for the
+// ones that can be packed), and the orders that are packed already.
 export function StockListButton({
   column,
   ids,
@@ -30,6 +30,9 @@ export function StockListButton({
   const [list, setList] = useState<StockList | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("ready");
+  // The items added up: for every order of the list, or only for the ones
+  // that can be packed.
+  const [onlyReady, setOnlyReady] = useState(false);
   const [, load] = useTransition();
 
   const show = () => {
@@ -37,6 +40,7 @@ export function StockListButton({
     setList(null);
     setError(null);
     setTab("ready");
+    setOnlyReady(false);
     load(async () => {
       try {
         const found = await stockList(ids);
@@ -57,10 +61,15 @@ export function StockListButton({
     ? [
         { key: "ready", label: "Can be packed", count: list.ready.length },
         { key: "short", label: "Not enough stock", count: list.short.length },
-        { key: "items", label: "Items to take", count: list.pieces },
+        { key: "items", label: "Items to take", count: list.all.pieces },
         { key: "packed", label: "Packed", count: list.done.length },
       ]
     : [];
+
+  // Some orders cannot be packed: the items can be seen for all of them, or
+  // only for the ones that can.
+  const twoSums = !!list && list.short.length > 0;
+  const items = list ? (twoSums && onlyReady ? { pieces: list.pieces, products: list.products } : list.all) : null;
 
   return (
     <>
@@ -171,9 +180,39 @@ export function StockListButton({
                 <Orders orders={list.done} empty="No order of this list is packed yet." />
               )}
 
-              {list && tab === "items" && (
+              {list && items && tab === "items" && (
                 <>
-                  {list.products.length === 0 && (
+                  {twoSums && (
+                    <div className="flex flex-wrap gap-2" data-items-of={onlyReady ? "ready" : "all"}>
+                      {[
+                        { only: false, label: `All ${few(list.orders, "order", "orders")}`, count: list.all.pieces },
+                        { only: true, label: `Only the ${list.ready.length} that can be packed`, count: list.pieces },
+                      ].map((one) => (
+                        <button
+                          key={String(one.only)}
+                          type="button"
+                          data-items-for={one.only ? "ready" : "all"}
+                          aria-pressed={onlyReady === one.only}
+                          onClick={() => setOnlyReady(one.only)}
+                          className={
+                            "cursor-pointer rounded-lg border px-3 py-1.5 text-sm font-semibold " +
+                            (onlyReady === one.only
+                              ? "border-brand bg-brand-50 text-brand-700"
+                              : "border-stone-200 bg-white text-stone-700 hover:bg-stone-50")
+                          }
+                        >
+                          {one.label} · <span className="tabular-nums">{one.count}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {twoSums && !onlyReady && (
+                    <p className="text-xs text-stone-600" data-items-note>
+                      {few(list.short.length, "order", "orders")} of these cannot be packed in full:
+                      what is missing is under &ldquo;Not enough stock&rdquo;.
+                    </p>
+                  )}
+                  {items.products.length === 0 && (
                     <p
                       className="py-6 text-center text-stone-600"
                       data-stock-list-none
@@ -181,7 +220,7 @@ export function StockListButton({
                       No items to take.
                     </p>
                   )}
-                  {list.products.map((product) => (
+                  {items.products.map((product) => (
                     <section
                       key={product.name}
                       data-stock-list-product={product.name}
@@ -209,13 +248,13 @@ export function StockListButton({
                       </ul>
                     </section>
                   ))}
-                  {list.products.length > 1 && (
+                  {items.products.length > 1 && (
                     <p
                       className="flex items-center justify-between rounded-lg bg-stone-100 px-3 py-2 font-bold"
                       data-stock-list-total
                     >
                       <span>All items</span>
-                      <span className="tabular-nums">{list.pieces}</span>
+                      <span className="tabular-nums">{items.pieces}</span>
                     </p>
                   )}
                 </>

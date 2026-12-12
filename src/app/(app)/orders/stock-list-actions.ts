@@ -6,8 +6,9 @@ import { openOrdersToPack, packableIds } from "@/lib/packable";
 
 // The clipboard button of a list on the Order Board: which of that list's
 // orders can be packed from what is on the shelf right now, which ones
-// cannot (and what they are short of), and the pieces to take off the shelf
-// for the ones that can, added up by product, color and size.
+// cannot (and what they are short of), and the pieces of the list added up
+// by product, color and size: for all its orders that are not packed yet,
+// and for only the ones that can be packed.
 //
 // On the shelf = the stock free to sell, plus the pieces of the orders that
 // are not packed yet (the pieces of a packed order are in its parcel). The
@@ -37,21 +38,68 @@ export type StockList = {
   done: PackOrder[];
   // What to take off the shelf for the orders that can be packed.
   pieces: number;
-  products: {
-    name: string;
-    pieces: number;
-    lines: { label: string; quantity: number }[];
-  }[];
+  products: ItemSum[];
+  // The same for every order of the list that is not packed yet, whether
+  // the shelf has all of it or not.
+  all: { pieces: number; products: ItemSum[] };
 };
 
-const nothing: StockList = { orders: 0, packed: 0, ready: [], short: [], done: [], pieces: 0, products: [] };
+type ItemSum = {
+  name: string;
+  pieces: number;
+  lines: { label: string; quantity: number }[];
+};
+
+const nothing: StockList = {
+  orders: 0,
+  packed: 0,
+  ready: [],
+  short: [],
+  done: [],
+  pieces: 0,
+  products: [],
+  all: { pieces: 0, products: [] },
+};
+
+// Pieces added up by product, then by color and size.
+type Take = Map<string, { name: string; lines: Map<string, { size: string | null; color: string | null; quantity: number }> }>;
+
+function addTo(take: Take, lines: { productId: string; product: string; variantId: string; size: string | null; color: string | null; quantity: number }[]) {
+  for (const line of lines) {
+    const product = take.get(line.productId) ?? { name: line.product, lines: new Map() };
+    take.set(line.productId, product);
+    const sum = product.lines.get(line.variantId) ?? { size: line.size, color: line.color, quantity: 0 };
+    sum.quantity += line.quantity;
+    product.lines.set(line.variantId, sum);
+  }
+}
+
+function summed(take: Take): ItemSum[] {
+  return [...take.values()]
+    .map((product) => {
+      const lines = [...product.lines.values()];
+      // By color, and within a color from the smallest size up.
+      const sizes = sortSizes([...new Set(lines.map((line) => line.size))]);
+      lines.sort(
+        (a, b) =>
+          (a.color ?? "").localeCompare(b.color ?? "") || sizes.indexOf(a.size) - sizes.indexOf(b.size),
+      );
+      return {
+        name: product.name,
+        pieces: lines.reduce((sum, line) => sum + line.quantity, 0),
+        lines: lines.map((line) => ({ label: variantLabel(line), quantity: line.quantity })),
+      };
+    })
+    .sort((a, b) => b.pieces - a.pieces || a.name.localeCompare(b.name));
+}
 
 export async function stockList(ids: string[]): Promise<StockList> {
   await requireDesk();
   const wanted = new Set((Array.isArray(ids) ? ids : []).filter(isUuid).slice(0, 2000));
   if (wanted.size === 0) return nothing;
   const list: StockList = { ...nothing, ready: [], short: [], done: [], products: [] };
-  const take = new Map<string, { name: string; lines: Map<string, { size: string | null; color: string | null; quantity: number }> }>();
+  const take: Take = new Map();
+  const takeAll: Take = new Map();
   for (const order of await openOrdersToPack()) {
     if (!wanted.has(order.id)) continue;
     if (order.packed) {
@@ -81,33 +129,14 @@ export async function stockList(ids: string[]): Promise<StockList> {
         left: line.left >= line.quantity ? null : line.left,
       })),
     });
-    if (!order.enough) continue;
-    for (const line of order.lines) {
-      const product = take.get(line.productId) ?? { name: line.product, lines: new Map() };
-      take.set(line.productId, product);
-      const sum = product.lines.get(line.variantId) ?? { size: line.size, color: line.color, quantity: 0 };
-      sum.quantity += line.quantity;
-      product.lines.set(line.variantId, sum);
-    }
+    addTo(takeAll, order.lines);
+    if (order.enough) addTo(take, order.lines);
   }
 
-  list.products = [...take.values()]
-    .map((product) => {
-      const lines = [...product.lines.values()];
-      // By color, and within a color from the smallest size up.
-      const sizes = sortSizes([...new Set(lines.map((line) => line.size))]);
-      lines.sort(
-        (a, b) =>
-          (a.color ?? "").localeCompare(b.color ?? "") || sizes.indexOf(a.size) - sizes.indexOf(b.size),
-      );
-      return {
-        name: product.name,
-        pieces: lines.reduce((sum, line) => sum + line.quantity, 0),
-        lines: lines.map((line) => ({ label: variantLabel(line), quantity: line.quantity })),
-      };
-    })
-    .sort((a, b) => b.pieces - a.pieces || a.name.localeCompare(b.name));
+  list.products = summed(take);
   list.pieces = list.products.reduce((sum, product) => sum + product.pieces, 0);
+  const everything = summed(takeAll);
+  list.all = { products: everything, pieces: everything.reduce((sum, product) => sum + product.pieces, 0) };
   return list;
 }
 

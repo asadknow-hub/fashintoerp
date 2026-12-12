@@ -4151,13 +4151,18 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     const short = await ordersSaid();
     const lines = (await box.locator("[data-pack-line]").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-pack-line")))).join();
     await tab("items");
-    const items = `${await box.locator("[data-stock-list-product]").getAttribute("data-stock-list-product")}: ${(await box.locator("[data-stock-list-line]").evaluateAll((rows) => rows.map((row) => row.innerText.replace(/\s+/g, " ").trim()))).join(", ")}`;
+    // (the items of all the orders of the list first; then only of the ones that can be packed)
+    const itemsSaid = async () => `${await box.locator("[data-stock-list-product]").getAttribute("data-stock-list-product")}: ${(await box.locator("[data-stock-list-line]").evaluateAll((rows) => rows.map((row) => row.innerText.replace(/\s+/g, " ").trim()))).join(", ")}`;
+    const itemsAll = `${await box.locator("[data-items-of]").getAttribute("data-items-of")} / ${(await box.locator("[data-items-for]").evaluateAll((all) => all.map((one) => one.innerText.replace(/\s+/g, " ").trim()))).join(" | ")} / ${await itemsSaid()} / ${await flat(box.locator("[data-items-note]"))}`;
+    await box.locator('[data-items-for="ready"]').click();
+    await box.locator('[data-items-of="ready"]').waitFor();
+    const items = await itemsSaid();
     // (the last tab: the ones of the list that are packed already)
     await tab("packed");
     const packedSaid = `${await box.locator("[data-stock-list]").getAttribute("data-stock-list-tab")} / ${await ordersSaid()}`;
-    check("board, what can be packed: the clipboard button of New says which orders can be packed from what is on the shelf (the oldest first), which cannot and what they are short of, the items to take, and under 'Packed' the ones packed already",
-      head.includes("What can be packed") && head.includes("New · 1 of 2 orders can be packed from the shelf") && tabs === "Can be packed · 1 | Not enough stock · 1 | Items to take · 2 | Packed · 1" && packedSaid === "packed / FOPACK4 · Pack Customer 1 piece 1 × Pack Test Dress · M" && hint === "No piece is counted twice: the shelf goes first to the orders whose airway bill is made, then to the oldest. 1 order of this list is already packed." && ready === "FOPACK1 · Pack Customer 2 pieces 2 × Pack Test Dress · M" && short === "FOPACK2 · Pack Customer 2 pieces 1 × Pack Test Dress · L 1 × Pack Test Dress · M none on the shelf" && lines === "ok,short" && items === "Pack Test Dress: M 2",
-      [tabs, hint, ready, short, lines, items, packedSaid].join(" / "));
+    check("board, what can be packed: the clipboard button of New says which orders can be packed from what is on the shelf (the oldest first), which cannot and what they are short of, the items of all its orders (or only of the ones that can be packed), and under 'Packed' the ones packed already",
+      head.includes("What can be packed") && head.includes("New · 1 of 2 orders can be packed from the shelf") && tabs === "Can be packed · 1 | Not enough stock · 1 | Items to take · 4 | Packed · 1" && itemsAll === "all / All 2 orders · 4 | Only the 1 that can be packed · 2 / Pack Test Dress: M 3, L 1 / 1 order of these cannot be packed in full: what is missing is under “Not enough stock”." && packedSaid === "packed / FOPACK4 · Pack Customer 1 piece 1 × Pack Test Dress · M" && hint === "No piece is counted twice: the shelf goes first to the orders whose airway bill is made, then to the oldest. 1 order of this list is already packed." && ready === "FOPACK1 · Pack Customer 2 pieces 2 × Pack Test Dress · M" && short === "FOPACK2 · Pack Customer 2 pieces 1 × Pack Test Dress · L 1 × Pack Test Dress · M none on the shelf" && lines === "ok,short" && items === "Pack Test Dress: M 2",
+      [tabs, hint, ready, short, lines, itemsAll, items, packedSaid].join(" / "));
     await shut();
 
     // On hold for packing: the L that the short order cannot use is there for the one on hold.
@@ -4228,7 +4233,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     const heldAfter = `${await box.locator("[data-stock-list]").getAttribute("data-stock-list-tab")} / ${await tabsSaid()} / ${await ordersSaid()}`;
     await shut();
     check("board, what can be packed: when stock comes in, the order that waited can be packed; with nothing to pack, the list opens on what is missing",
-      after === "Can be packed · 2 | Not enough stock · 0 | Items to take · 4 | Packed · 1 / FOPACK1 · Pack Customer 2 pieces 2 × Pack Test Dress · M | FOPACK2 · Pack Customer 2 pieces 1 × Pack Test Dress · L 1 × Pack Test Dress · M" && heldAfter === "short / Can be packed · 0 | Not enough stock · 1 | Items to take · 0 | Packed · 0 / FOPACK3 · Pack Customer 1 piece 1 × Pack Test Dress · L none on the shelf",
+      after === "Can be packed · 2 | Not enough stock · 0 | Items to take · 4 | Packed · 1 / FOPACK1 · Pack Customer 2 pieces 2 × Pack Test Dress · M | FOPACK2 · Pack Customer 2 pieces 1 × Pack Test Dress · L 1 × Pack Test Dress · M" && heldAfter === "short / Can be packed · 0 | Not enough stock · 1 | Items to take · 1 | Packed · 0 / FOPACK3 · Pack Customer 1 piece 1 × Pack Test Dress · L none on the shelf",
       after + " // " + heldAfter);
 
     // An airway bill printed for the one on hold: its piece is spoken for, so the older order with no airway bill waits instead.
@@ -4242,7 +4247,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     const lockedHeld = `${await tabsSaid()} / ${await ordersSaid()}`;
     await shut();
     check("board, what can be packed: an order whose airway bill is printed keeps its pieces, so they are not offered to another order (no piece is counted twice across the lists)",
-      locked === "Can be packed · 1 | Not enough stock · 1 | Items to take · 2 | Packed · 1 / FOPACK1 · Pack Customer 2 pieces 2 × Pack Test Dress · M" && waits === "FOPACK2 · Pack Customer 2 pieces 1 × Pack Test Dress · L none on the shelf 1 × Pack Test Dress · M" && lockedHeld === "Can be packed · 1 | Not enough stock · 0 | Items to take · 1 | Packed · 0 / FOPACK3 · Pack Customer 1 piece 1 × Pack Test Dress · L",
+      locked === "Can be packed · 1 | Not enough stock · 1 | Items to take · 4 | Packed · 1 / FOPACK1 · Pack Customer 2 pieces 2 × Pack Test Dress · M" && waits === "FOPACK2 · Pack Customer 2 pieces 1 × Pack Test Dress · L none on the shelf 1 × Pack Test Dress · M" && lockedHeld === "Can be packed · 1 | Not enough stock · 0 | Items to take · 1 | Packed · 0 / FOPACK3 · Pack Customer 1 piece 1 × Pack Test Dress · L",
       locked + " // " + waits + " // " + lockedHeld);
 
     sql(`delete from order_items where order_id in (${all})`);
