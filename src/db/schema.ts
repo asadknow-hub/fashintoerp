@@ -996,6 +996,16 @@ export const tickets = pgTable(
     // account is deleted later.
     assignedToId: uuid("assigned_to_id").references(() => users.id, { onDelete: "set null" }),
     assignedToName: text("assigned_to_name"),
+    // When the person it is given to said "I take it": until then the
+    // ticket can't be moved on. (Empty again when it is given to another.)
+    acceptedAt: timestamp("accepted_at", { withTimezone: true }),
+    // What a complaint is: "defective" (a defective item), "wrong_item"
+    // (the wrong item was sent), "size_change" or "color_change" (the
+    // customer asks for another size or color).
+    reason: text("reason"),
+    // How it started, for a complaint and a query: "whatsapp", "sms",
+    // "call" or "in_person".
+    startedVia: text("started_via"),
     createdById: uuid("created_by_id").references(() => users.id, { onDelete: "set null" }),
     createdByName: text("created_by_name").notNull(),
     createdAt: createdAt(),
@@ -1010,6 +1020,14 @@ export const tickets = pgTable(
     check("tickets_kind_known", sql`${t.kind} IN ('stock', 'complaint', 'request', 'query')`),
     check("tickets_order_needed", sql`${t.kind} IN ('request', 'query') OR ${t.orderId} IS NOT NULL`),
     check("tickets_status_known", sql`${t.status} IN ('open', 'waiting', 'solved')`),
+    check(
+      "tickets_reason_known",
+      sql`${t.reason} IS NULL OR ${t.reason} IN ('defective', 'wrong_item', 'size_change', 'color_change')`,
+    ),
+    check(
+      "tickets_started_known",
+      sql`${t.startedVia} IS NULL OR ${t.startedVia} IN ('whatsapp', 'sms', 'call', 'in_person')`,
+    ),
   ],
 ).enableRLS();
 

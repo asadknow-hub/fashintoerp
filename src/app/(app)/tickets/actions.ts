@@ -9,11 +9,17 @@ import { pagesChanged } from "@/lib/changed";
 import { isUuid, likeTerm, phoneTerms } from "@/lib/format";
 import { inFolder, isOurUrl, removeFile } from "@/lib/media";
 import {
+  asksWay,
+  awaitsAccept,
   isKind,
+  isReason,
+  isWay,
   kindLabel,
   needsOrder,
+  reasonLabel,
   statusLabel,
   ticketName,
+  wayLabel,
   type TicketDetail,
   type TicketKind,
   type TicketOrder,
@@ -83,6 +89,9 @@ export async function createTicket(input: {
   // Who asks, for a query with no order.
   contactName?: string;
   contactPhone?: string;
+  // What a complaint is, and how a complaint or a query started.
+  reason?: string | null;
+  startedVia?: string | null;
   problem: string;
   assignedToId?: string | null;
   photos?: string[];
@@ -95,6 +104,10 @@ export async function createTicket(input: {
   if (needsOrder(kind) && orderId === null) return { error: "Choose the order the ticket is about." };
   const contactName = orderId === null ? clean(input.contactName, 80) || null : null;
   const contactPhone = orderId === null ? clean(input.contactPhone, 30) || null : null;
+  const reason = kind === "complaint" && isReason(input.reason) ? input.reason : null;
+  if (kind === "complaint" && reason === null) return { error: "Choose what the complaint is." };
+  const startedVia = asksWay(kind) && isWay(input.startedVia) ? input.startedVia : null;
+  if (asksWay(kind) && startedVia === null) return { error: "Choose how it started." };
   const problem = clean(input.problem, 2000);
   if (problem.length < 3) {
     return { error: kind === "request" ? "Write what has to be done." : kind === "query" ? "Write what they ask." : "Write what the problem is." };
@@ -117,8 +130,12 @@ export async function createTicket(input: {
         contactName,
         contactPhone,
         problem,
+        reason,
+        startedVia,
         assignedToId: person?.id ?? null,
         assignedToName: person?.name ?? null,
+        // (A ticket someone makes for themselves is theirs at once.)
+        acceptedAt: person?.id === user.id ? sql`now()` : null,
         createdById: user.id,
         createdByName: user.name,
       })
@@ -132,7 +149,13 @@ export async function createTicket(input: {
     area: "orders",
     action: "ticket.created",
     ...(await about(orderId, made.number)),
-    summary: `Ticket ${ticketName(made.number)} made (${kindLabel[kind]}${person ? `, for ${person.name}` : ""}): ${problem}`,
+    summary: `Ticket ${ticketName(made.number)} made (${[
+      reason ? `${kindLabel[kind]}: ${reasonLabel[reason]}` : kindLabel[kind],
+      startedVia ? `by ${wayLabel[startedVia]}` : null,
+      person ? `for ${person.name}` : null,
+    ]
+      .filter(Boolean)
+      .join(", ")}): ${problem}`,
   });
   pagesChanged();
   return { ok: `Ticket ${ticketName(made.number)} is made.`, id: made.id };
@@ -166,6 +189,40 @@ const about = async (orderId: string | null, number: number) =>
 const step = (ticketId: string, user: { id: string; name: string }, body: string) =>
   db.insert(ticketNotes).values({ ticketId, kind: "step", body, userId: user.id, userName: user.name });
 
+// A ticket given to someone waits until that person accepts it: nobody
+// moves it on before.
+const notAccepted = (ticket: { status: string; assignedToId: string | null; assignedToName: string | null; acceptedAt: Date | null }) =>
+  awaitsAccept(ticket)
+    ? { error: `${ticket.assignedToName ?? "The person it is given to"} has to accept this ticket first.` }
+    : null;
+
+// "I take it": said by the person the ticket is given to, before the work.
+export async function acceptTicket(id: string): Promise<Outcome> {
+  const user = await requireDesk();
+  const ticket = await theTicket(id);
+  if (!ticket) return { error: "That ticket is no longer there." };
+  if (ticket.status === "solved") return { error: "This ticket is done already." };
+  if (ticket.assignedToId !== user.id) {
+    return { error: ticket.assignedToName ? `This ticket is given to ${ticket.assignedToName}.` : "This ticket is not given to anyone." };
+  }
+  if (ticket.acceptedAt) return { ok: "Accepted already." };
+  const taken = await db
+    .update(tickets)
+    .set({ acceptedAt: sql`now()` })
+    .where(and(eq(tickets.id, ticket.id), eq(tickets.assignedToId, user.id), sql`${tickets.acceptedAt} is null`))
+    .returning({ id: tickets.id });
+  if (taken.length === 0) return { ok: "Accepted already." };
+  await step(ticket.id, user, "Accepted");
+  await audit(user, {
+    area: "orders",
+    action: "ticket.accepted",
+    ...(await about(ticket.orderId, ticket.number)),
+    summary: `Ticket ${ticketName(ticket.number)} accepted by ${user.name}`,
+  });
+  pagesChanged();
+  return { ok: "Accepted." };
+}
+
 export async function addTicketNote(id: string, typed: string): Promise<Outcome> {
   const user = await requireDesk();
   const ticket = await theTicket(id);
@@ -185,6 +242,8 @@ export async function moveTicket(id: string, to: string): Promise<Outcome> {
   if (!ticket) return { error: "That ticket is no longer there." };
   if (ticket.status === "solved") return { error: "This ticket is done. Open it again first." };
   if (ticket.status === to) return { ok: "Nothing to change." };
+  const waits = notAccepted(ticket);
+  if (waits) return waits;
   await db.update(tickets).set({ status: to }).where(eq(tickets.id, ticket.id));
   await step(ticket.id, user, `Moved to ${statusLabel[to]}`);
   await audit(user, {
@@ -204,6 +263,8 @@ export async function solveTicket(id: string, typed: string, offHold: boolean): 
   const ticket = await theTicket(id);
   if (!ticket) return { error: "That ticket is no longer there." };
   if (ticket.status === "solved") return { ok: "This ticket is done already." };
+  const waits = notAccepted(ticket);
+  if (waits) return waits;
   const outcome = clean(typed, 1000);
   // (How a stock problem or a complaint ended is always written down.)
   if (outcome.length < 2 && ticket.kind !== "request" && ticket.kind !== "query") {
@@ -283,7 +344,12 @@ export async function assignTicket(id: string, userId: string | null): Promise<O
   if ((person?.id ?? null) === ticket.assignedToId) return { ok: "Nothing to change." };
   await db
     .update(tickets)
-    .set({ assignedToId: person?.id ?? null, assignedToName: person?.name ?? null })
+    .set({
+      assignedToId: person?.id ?? null,
+      assignedToName: person?.name ?? null,
+      // (The new person has to accept it; someone who takes it themselves has.)
+      acceptedAt: person?.id === user.id ? sql`now()` : null,
+    })
     .where(eq(tickets.id, ticket.id));
   await step(ticket.id, user, person ? `Given to ${person.name}` : "No longer given to anyone");
   await audit(user, {

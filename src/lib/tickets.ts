@@ -4,7 +4,16 @@ import { db } from "@/db";
 import { customers, orderItems, orders, products, ticketNotes, ticketPhotos, tickets, users, variants } from "@/db/schema";
 import { orderName, variantLabel } from "@/lib/format";
 import { roleName } from "@/lib/roles";
-import type { TicketCard, TicketKind, TicketMark, TicketOrder, TicketPerson, TicketStatus } from "@/lib/ticket-words";
+import type {
+  TicketCard,
+  TicketKind,
+  TicketMark,
+  TicketOrder,
+  TicketPerson,
+  TicketReason,
+  TicketStatus,
+  TicketWay,
+} from "@/lib/ticket-words";
 
 const statusWords: Record<string, string> = {
   new: "New",
@@ -27,6 +36,9 @@ const card = {
   problem: tickets.problem,
   assignedToId: tickets.assignedToId,
   assignedToName: tickets.assignedToName,
+  acceptedAt: tickets.acceptedAt,
+  reason: tickets.reason,
+  startedVia: tickets.startedVia,
   createdByName: tickets.createdByName,
   createdAt: tickets.createdAt,
   solvedAt: tickets.solvedAt,
@@ -59,6 +71,9 @@ async function cards(where: SQL | undefined, order: SQL[]): Promise<TicketCard[]
     problem: row.problem,
     assignedToId: row.assignedToId,
     assignedToName: row.assignedToName,
+    acceptedAt: row.acceptedAt ? row.acceptedAt.toISOString() : null,
+    reason: row.reason as TicketReason | null,
+    startedVia: row.startedVia as TicketWay | null,
     createdByName: row.createdByName,
     createdAt: row.createdAt.toISOString(),
     solvedAt: row.solvedAt ? row.solvedAt.toISOString() : null,

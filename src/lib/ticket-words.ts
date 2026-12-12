@@ -31,10 +31,40 @@ export const statusLabel: Record<TicketStatus, string> = {
   solved: "Done",
 };
 
+// What a complaint is.
+export const ticketReasons = ["defective", "wrong_item", "size_change", "color_change"] as const;
+export type TicketReason = (typeof ticketReasons)[number];
+export const reasonLabel: Record<TicketReason, string> = {
+  defective: "Defective item",
+  wrong_item: "Wrong item sent",
+  size_change: "Size change request",
+  color_change: "Color change request",
+};
+export const isReason = (value: unknown): value is TicketReason =>
+  typeof value === "string" && (ticketReasons as readonly string[]).includes(value);
+
+// How it started: the way the customer reached us.
+export const ticketWays = ["whatsapp", "sms", "call", "in_person"] as const;
+export type TicketWay = (typeof ticketWays)[number];
+export const wayLabel: Record<TicketWay, string> = {
+  whatsapp: "WhatsApp",
+  sms: "SMS",
+  call: "Call",
+  in_person: "In person",
+};
+export const isWay = (value: unknown): value is TicketWay =>
+  typeof value === "string" && (ticketWays as readonly string[]).includes(value);
+// A complaint and a query come from a customer: how they started is asked.
+export const asksWay = (kind: TicketKind) => kind === "complaint" || kind === "query";
+
 export const isKind = (value: unknown): value is TicketKind =>
   typeof value === "string" && (ticketKinds as readonly string[]).includes(value);
 // A stock problem and a complaint are always about an order.
 export const needsOrder = (kind: TicketKind) => kind === "stock" || kind === "complaint";
+
+// It is given to someone who has not accepted it yet: it can't be moved on.
+export const awaitsAccept = (ticket: { status: string; assignedToId: string | null; acceptedAt: string | Date | null }) =>
+  ticket.status !== "solved" && ticket.assignedToId !== null && ticket.acceptedAt === null;
 
 // "T-12"
 export const ticketName = (number: number) => `T-${number}`;
@@ -47,6 +77,11 @@ export type TicketCard = TicketMark & {
   problem: string;
   assignedToId: string | null;
   assignedToName: string | null;
+  // When the person it is given to accepted it (ISO); until then it waits.
+  acceptedAt: string | null;
+  // What a complaint is, and how a complaint or a query started.
+  reason: TicketReason | null;
+  startedVia: TicketWay | null;
   createdByName: string;
   // When it was made and done, as the database's clock has them (ISO).
   createdAt: string;

@@ -40,7 +40,7 @@ import { colorDot } from "@/lib/colors";
 import { formatDateTime, formatMoney, isUuid, orderName, starWords } from "@/lib/format";
 import { getPrefs } from "@/lib/settings";
 import { waitingForStock } from "@/lib/shelf";
-import { kindLabel, statusLabel, ticketName } from "@/lib/ticket-words";
+import { kindLabel, reasonLabel, statusLabel, ticketName } from "@/lib/ticket-words";
 import { ticketsOfOrder } from "@/lib/tickets";
 import { addOrderNote } from "../actions";
 import { backButtonLook } from "@/components/back-button";
@@ -640,7 +640,8 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                 (ticket.status === "solved" ? "bg-emerald-100 text-emerald-900" : "bg-amber-100 text-amber-900")
               }
             >
-              {ticketName(ticket.number)} · {kindLabel[ticket.kind]} · {statusLabel[ticket.status]}
+              {ticketName(ticket.number)} · {kindLabel[ticket.kind]}
+              {ticket.reason ? `: ${reasonLabel[ticket.reason]}` : ""} · {statusLabel[ticket.status]}
               {ticket.assignedToName && ticket.status !== "solved" ? ` · ${ticket.assignedToName}` : ""}
             </Link>
           ))}

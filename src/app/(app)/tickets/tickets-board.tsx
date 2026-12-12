@@ -5,12 +5,16 @@ import {
   CircleHelp,
   ClipboardCheck,
   ExternalLink,
+  Hand,
   Hourglass,
   ImagePlus,
   LoaderCircle,
   type LucideIcon,
+  MessageCircle,
+  MessageSquareText,
   MessageSquareWarning,
   PackageX,
+  Phone,
   Plus,
   RotateCcw,
   Search,
@@ -28,9 +32,12 @@ import { Modal } from "@/components/modal";
 import { ageShort, formatDateTime } from "@/lib/format";
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, type MediaMode } from "@/lib/media-rules";
 import {
+  asksWay,
+  awaitsAccept,
   kindHint,
   kindLabel,
   needsOrder,
+  reasonLabel,
   statusLabel,
   type TicketCard,
   type TicketDetail,
@@ -39,10 +46,16 @@ import {
   ticketName,
   type TicketOrder,
   type TicketPerson,
+  type TicketReason,
+  ticketReasons,
   type TicketStatus,
   ticketStatuses,
+  type TicketWay,
+  ticketWays,
+  wayLabel,
 } from "@/lib/ticket-words";
 import {
+  acceptTicket,
   addTicketNote,
   addTicketPhotos,
   assignTicket,
@@ -80,16 +93,68 @@ const asks: Record<TicketKind, string> = {
 const MOST_PHOTOS = 12;
 const failed = { error: "That did not go through. Check the connection and try again." };
 
-function KindChip({ kind }: { kind: TicketKind }) {
+const wayIcon: Record<TicketWay, LucideIcon> = {
+  whatsapp: MessageCircle,
+  sms: MessageSquareText,
+  call: Phone,
+  in_person: UserRound,
+};
+
+// What the ticket is; a complaint also says which ("Complaint · Defective item").
+function KindChip({ kind, reason = null }: { kind: TicketKind; reason?: TicketReason | null }) {
   const look = kindLook[kind];
   return (
     <span
       data-ticket-kind={kind}
-      className={"inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-semibold " + look.chip}
+      className={"inline-flex min-w-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-semibold " + look.chip}
     >
-      <look.icon className="size-3" />
-      {kindLabel[kind]}
+      <look.icon className="size-3 shrink-0" />
+      <span className="truncate">
+        {kindLabel[kind]}
+        {reason ? ` · ${reasonLabel[reason]}` : ""}
+      </span>
     </span>
+  );
+}
+
+// A row of buttons of which one is chosen.
+function Choice<T extends string>({
+  name,
+  options,
+  label,
+  icon,
+  value,
+  onChoose,
+}: {
+  name: string;
+  options: readonly T[];
+  label: Record<T, string>;
+  icon?: Record<T, LucideIcon>;
+  value: T | null;
+  onChoose: (one: T) => void;
+}) {
+  return (
+    <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4" role="group">
+      {options.map((one) => {
+        const Icon: LucideIcon | undefined = icon?.[one];
+        return (
+          <button
+            key={one}
+            type="button"
+            aria-pressed={value === one}
+            {...{ [`data-ticket-${name}`]: one }}
+            onClick={() => onChoose(one)}
+            className={
+              "flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-2 text-left text-xs font-semibold " +
+              (value === one ? "border-brand bg-brand-50 text-brand" : "border-stone-300 bg-white hover:bg-stone-50")
+            }
+          >
+            {Icon && <Icon className="size-4 shrink-0" />}
+            {label[one]}
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
@@ -259,6 +324,8 @@ function NewTicket({
   const [found, setFound] = useState<{ q: string; orders: TicketOrder[] } | null>(null);
   const [contactName, setContactName] = useState("");
   const [contactPhone, setContactPhone] = useState("");
+  const [reason, setReason] = useState<TicketReason | null>(null);
+  const [way, setWay] = useState<TicketWay | null>(null);
   const [problem, setProblem] = useState("");
   const [person, setPerson] = useState("");
   const [photos, setPhotos] = useState<string[]>([]);
@@ -293,6 +360,8 @@ function NewTicket({
   };
   const save = () => {
     if (needsOrder(kind) && !order) return setError("Choose the order the ticket is about.");
+    if (kind === "complaint" && !reason) return setError("Choose what the complaint is.");
+    if (asksWay(kind) && !way) return setError("Choose how it started.");
     if (problem.trim().length < 3) return setError("Write a few words about it first.");
     setError(null);
     work(async () => {
@@ -301,6 +370,8 @@ function NewTicket({
         orderId: order?.id ?? null,
         contactName,
         contactPhone,
+        reason: kind === "complaint" ? reason : null,
+        startedVia: asksWay(kind) ? way : null,
         problem,
         assignedToId: person || null,
         photos,
@@ -447,6 +518,38 @@ function NewTicket({
           </div>
         )}
 
+        {kind === "complaint" && (
+          <div data-ticket-reasons>
+            <span className="label">What is the complaint?</span>
+            <Choice
+              name="reason"
+              options={ticketReasons}
+              label={reasonLabel}
+              value={reason}
+              onChoose={(one) => {
+                setReason(one);
+                setError(null);
+              }}
+            />
+          </div>
+        )}
+        {asksWay(kind) && (
+          <div data-ticket-ways>
+            <span className="label">How did it start?</span>
+            <Choice
+              name="way"
+              options={ticketWays}
+              label={wayLabel}
+              icon={wayIcon}
+              value={way}
+              onChoose={(one) => {
+                setWay(one);
+                setError(null);
+              }}
+            />
+          </div>
+        )}
+
         <label className="block">
           <span className="label">{asks[kind]}</span>
           <textarea
@@ -508,6 +611,7 @@ function NewTicket({
 
 function TicketBox({
   id,
+  me,
   people,
   timezone,
   media,
@@ -515,6 +619,8 @@ function TicketBox({
   onClose,
 }: {
   id: string;
+  // Who is looking: the person a ticket is given to is the one who accepts it.
+  me: string;
   people: TicketPerson[];
   timezone: string;
   media: MediaMode;
@@ -561,6 +667,8 @@ function TicketBox({
     );
   }
   const done = ticket.status === "solved";
+  // Given to someone who has not said "I take it" yet: it waits for that.
+  const waits = awaitsAccept(ticket);
   const order = ticket.order;
   const canRelease = ticket.kind === "stock" && !!order?.onHold;
   const mustSay = ticket.kind === "stock" || ticket.kind === "complaint";
@@ -583,13 +691,25 @@ function TicketBox({
       <div className="grid gap-4 p-4 text-sm md:grid-cols-2" data-ticket-box={ticketName(ticket.number)} data-ticket-status={ticket.status}>
         <div className="min-w-0 space-y-3">
           <div className="flex flex-wrap items-center gap-2">
-            <KindChip kind={ticket.kind} />
+            <KindChip kind={ticket.kind} reason={ticket.reason} />
             <span
               data-ticket-status-chip
               className={"rounded px-1.5 py-0.5 text-[11px] font-semibold " + listLook[ticket.status].head}
             >
               {statusLabel[ticket.status]}
             </span>
+            {ticket.startedVia &&
+              (() => {
+                const Way = wayIcon[ticket.startedVia];
+                return (
+                  <span
+                    data-ticket-way-said={ticket.startedVia}
+                    className="inline-flex items-center gap-1 rounded bg-stone-100 px-1.5 py-0.5 text-[11px] font-semibold text-stone-700"
+                  >
+                    <Way className="size-3" /> Started by {wayLabel[ticket.startedVia]}
+                  </span>
+                );
+              })()}
           </div>
           <p className="whitespace-pre-wrap break-words" data-ticket-problem-said>
             {ticket.problem}
@@ -637,6 +757,16 @@ function TicketBox({
                 </option>
               ))}
             </select>
+            {ticket.assignedToId && !done && (
+              <span
+                data-ticket-accepted={waits ? "no" : "yes"}
+                className={"mt-1 block text-xs font-semibold " + (waits ? "text-amber-700" : "text-emerald-700")}
+              >
+                {waits
+                  ? "Not accepted yet"
+                  : `Accepted${ticket.acceptedAt ? ` ${formatDateTime(new Date(ticket.acceptedAt), timezone)}` : ""}`}
+              </span>
+            )}
           </label>
 
           <div>
@@ -721,7 +851,30 @@ function TicketBox({
             </p>
           )}
 
-          {closing && !done ? (
+          {waits ? (
+            // Nothing moves before the person it is given to takes it.
+            <div
+              data-ticket-waits
+              className="mt-auto flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs text-amber-900"
+            >
+              <Hand className="size-4 shrink-0" />
+              {ticket.assignedToId === me ? (
+                <>
+                  <span className="min-w-0 flex-1">
+                    <b>This ticket is given to you.</b> Accept it to start working on it.
+                  </span>
+                  <button type="button" disabled={working} onClick={() => run(() => acceptTicket(id))} className="btn" data-ticket-accept>
+                    {working && <LoaderCircle className="size-4 animate-spin" />}
+                    <Check className="size-4" /> Accept
+                  </button>
+                </>
+              ) : (
+                <span className="min-w-0 flex-1">
+                  <b>Waiting for {ticket.assignedToName ?? "them"} to accept it.</b> Until then it can&apos;t be moved on.
+                </span>
+              )}
+            </div>
+          ) : closing && !done ? (
             <form
               data-ticket-done-form
               className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3"
@@ -943,7 +1096,7 @@ export function TicketsBoard({
                         >
                           <span className="flex items-center gap-1.5">
                             <b className="text-sm tabular-nums">{ticketName(card.number)}</b>
-                            <KindChip kind={card.kind} />
+                            <KindChip kind={card.kind} reason={card.reason} />
                             {status !== "solved" && (
                               <span
                                 suppressHydrationWarning
@@ -986,6 +1139,14 @@ export function TicketsBoard({
                               <UserRound className="size-3 shrink-0" />
                               <span className="truncate">{card.assignedToName ?? "Nobody yet"}</span>
                             </span>
+                            {awaitsAccept(card) && (
+                              <span
+                                data-ticket-unaccepted
+                                className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 font-semibold text-amber-900"
+                              >
+                                Not accepted
+                              </span>
+                            )}
                             {card.notes > 0 && (
                               <span className="inline-flex items-center gap-0.5" title={`${card.notes} notes`}>
                                 <StickyNote className="size-3" /> {card.notes}
@@ -1028,6 +1189,7 @@ export function TicketsBoard({
         <TicketBox
           key={open}
           id={open}
+          me={me}
           people={people}
           timezone={timezone}
           media={media}
