@@ -21,11 +21,13 @@ const OLD = 20_000;
 // Coming back to the tab after a while: the same.
 const OLD_ON_RETURN = 30_000;
 // A page left open on the screen (the Order Board on a packing desk): what
-// other people did shows up by itself, about once a minute.
-const OLD_ON_SCREEN = 60_000;
+// other people did shows up by itself, about every two minutes. (The
+// screens that have to follow within seconds, like the Order Board, ask
+// for their "pulse" besides: see <Live>.)
+const OLD_ON_SCREEN = 2 * 60_000;
 // The same page with nobody at it (not touched for a couple of minutes):
-// every five minutes is enough, and it catches up the moment it is touched.
-const OLD_LEFT_ALONE = 5 * 60_000;
+// every ten minutes is enough, and it catches up the moment it is touched.
+const OLD_LEFT_ALONE = 10 * 60_000;
 const LOOK_EVERY = 30_000;
 // Never more often than this.
 const PAUSE = 1_500;

@@ -15,7 +15,14 @@ type Person = {
   online: boolean;
 };
 
-const EVERY_MS = 90_000;
+// How often a screen says "still here": while it is looked at, and while it
+// is open in the background (another tab is in front). Each time is a small
+// piece of work for the server, which is paid for.
+const EVERY_MS = 3 * 60_000;
+const EVERY_HIDDEN_MS = 6 * 60_000;
+// Coming back to the tab says so straight away, but not on every flick
+// between two tabs.
+const BACK_AFTER_MS = 60_000;
 
 const initials = (name: string) =>
   name
@@ -40,7 +47,9 @@ export function Online({ show }: { show: boolean }) {
 
   useEffect(() => {
     let stopped = false;
+    let checkedAt = 0;
     const check = async () => {
+      checkedAt = Date.now();
       try {
         const response = await fetch("/api/presence", { method: "POST", cache: "no-store" });
         if (!response.ok || stopped) return;
@@ -51,10 +60,13 @@ export function Online({ show }: { show: boolean }) {
       }
     };
     check();
-    const timer = setInterval(check, EVERY_MS);
+    const timer = setInterval(() => {
+      const every = document.visibilityState === "visible" ? EVERY_MS : EVERY_HIDDEN_MS;
+      if (Date.now() - checkedAt >= every - 5_000) check();
+    }, 60_000);
     // Coming back to the tab: say so straight away.
     const back = () => {
-      if (document.visibilityState === "visible") check();
+      if (document.visibilityState === "visible" && Date.now() - checkedAt >= BACK_AFTER_MS) check();
     };
     document.addEventListener("visibilitychange", back);
     return () => {

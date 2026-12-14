@@ -49,11 +49,12 @@ export function onWake(run: () => void) {
 }
 
 // How long a screen waits between two looks at the server: its usual pace
-// while someone is at it, about once a minute when left alone, and every
-// five minutes when left for long.
+// while someone is at it, every two minutes when left alone, and every
+// fifteen minutes when left for long. (It catches up the moment it is
+// touched again, so nobody at a screen ever sees it behind.)
 export function paceNow(usual: number) {
   const idle = idleFor();
-  if (idle >= LONG_IDLE) return Math.max(usual, 5 * 60_000);
-  if (idle >= IDLE_AFTER) return Math.max(usual, 60_000);
+  if (idle >= LONG_IDLE) return Math.max(usual, 15 * 60_000);
+  if (idle >= IDLE_AFTER) return Math.max(usual, 2 * 60_000);
   return usual;
 }

@@ -114,7 +114,7 @@ export async function RidersMapView({ timezone }: { timezone: string }) {
 
   return (
     <>
-      <Live of="riders-map" stamp={stamp} every={15000} />
+      <Live of="riders-map" stamp={stamp} every={30000} />
       <RidersMap riders={shown} />
     </>
   );

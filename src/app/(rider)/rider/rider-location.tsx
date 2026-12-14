@@ -40,8 +40,10 @@ const watch = (tell: () => void) => {
 };
 
 // The place is sent again after this long, or sooner once the rider moved.
-const EVERY = 30_000;
-const SOONER = 10_000;
+// (The office's map looks every half a minute: sending more often than
+// that is work for the server that nobody sees.)
+const EVERY = 60_000;
+const SOONER = 30_000;
 const MOVED_KM = 0.1;
 
 type Fix = "finding" | "on" | "blocked" | "lost";

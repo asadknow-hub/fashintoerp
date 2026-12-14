@@ -4,19 +4,19 @@ import { useRouter } from "next/navigation";
 import { startTransition, useEffect } from "react";
 import { onWake, paceNow } from "@/components/idle";
 
-// Keeps a screen up to date by itself. Every few seconds it asks for the
+// Keeps a screen up to date by itself. Every half a minute or so it asks for the
 // "pulse" of what the screen shows (a few bytes: see lib/pulse); the moment
 // that differs from the pulse the screen was built with, the screen is
 // fetched again behind the scenes and swapped in. Nothing is fetched while
 // nothing changed, and nothing at all while the tab is not looked at. A
-// screen nobody has touched for a couple of minutes asks only about once a
-// minute, and catches up the moment it is touched (see idle).
+// screen nobody has touched for a couple of minutes asks only every two
+// minutes, and catches up the moment it is touched (see idle).
 //
 // "stamp" is the pulse the page was built with.
 export function Live({
   of,
   stamp,
-  every = 5000,
+  every = 30000,
 }: {
   of: "rider" | "riders" | "riders-map" | "board";
   stamp: string;
