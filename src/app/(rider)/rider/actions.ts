@@ -3,11 +3,12 @@
 import { and, eq, ne, sql } from "drizzle-orm";
 import type { ActionState } from "@/components/action-form";
 import { db, type Tx } from "@/db";
-import { orders, riderHandovers, users } from "@/db/schema";
+import { deliveryCompanies, orders, riderHandovers, users } from "@/db/schema";
 import { audit } from "@/lib/audit";
 import { requireRider } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
 import { formatMoney, isUuid, orderName, orderOfOwnAwb, plainNumber } from "@/lib/format";
+import { notInExport } from "@/lib/order-close";
 import { cents, endTrip, goingCommission, riderCash } from "@/lib/riders";
 import { roleLabel } from "@/lib/roles";
 import type { Scanned } from "@/lib/scan";
@@ -16,7 +17,8 @@ import { getPrefs } from "@/lib/settings";
 
 // Everything a rider can do, from their own screen. Each of these asks for
 // the rider by name (requireRider) and touches only an order that is with
-// that very rider: nothing else of the system can be reached from here.
+// that very rider (or, by a scan of its parcel, one that nobody has taken
+// out yet): nothing else of the system can be reached from here.
 
 // An amount of money as typed ("169", "1,250.50"): 0 or more, or null.
 function money(typed: unknown) {
@@ -424,30 +426,139 @@ export async function riderSorts(orderIds: string[]): Promise<ActionState> {
 
 // "Scan": the rider points the phone at the barcode of a parcel's airway
 // bill. A parcel of theirs that is waiting is picked up by it; one they
-// already have is shown to them; anyone else's parcel is refused.
+// already have is shown to them. A parcel that is not on their list, and
+// has not gone out with anyone yet (it is still New, or waits with another
+// rider or a delivery company), becomes theirs by the scan and is picked
+// up: the one who holds the parcel is the one who takes it. One that has
+// already gone out, is closed or is on hold is refused.
 export async function riderScan(codeTyped: string): Promise<Scanned> {
   const rider = await requireRider();
   const typed = String(codeTyped ?? "").trim().slice(0, 40);
   if (!typed) return { error: "Nothing was scanned." };
   const number = orderOfOwnAwb(typed);
   const found = await db
-    .select({ id: orders.id, number: orders.number, ref: orders.trackingNumber, status: orders.status })
+    .select({
+      id: orders.id,
+      number: orders.number,
+      ref: orders.trackingNumber,
+      status: orders.status,
+      riderId: orders.riderId,
+    })
     .from(orders)
     .where(
-      and(
-        eq(orders.riderId, rider.id),
-        number !== null && number <= 2_000_000_000
-          ? eq(orders.number, number)
-          : sql`lower(btrim(${orders.trackingNumber})) = ${typed.toLowerCase()}`,
-      ),
+      number !== null && number <= 2_000_000_000
+        ? eq(orders.number, number)
+        : sql`lower(btrim(${orders.trackingNumber})) = ${typed.toLowerCase()}`,
     )
     .limit(2);
-  if (found.length !== 1) return { error: "This parcel is not on your list." };
+  if (found.length !== 1) return { error: "No order was found for this parcel." };
   const order = found[0];
   const name = orderName(order.ref, order.number);
+  if (order.riderId !== rider.id) return takenByScan(rider, order.id);
   if (order.status === "shipped") return { note: `${name} is already picked up.`, name, id: order.id };
   if (order.status === "delivered") return { note: `${name} is already delivered.`, name, id: order.id };
   const result = await riderPickedUp(order.id);
   if (result?.error) return { error: `${name}: ${result.error}`, name, id: order.id };
   return { ok: `${name} is picked up.`, name, id: order.id };
+}
+
+// A parcel that was not on the rider's list, scanned by them: given to them
+// and picked up in one go, when nobody has taken it out yet.
+async function takenByScan(rider: { id: string; name: string }, orderId: string): Promise<Scanned> {
+  let name = "";
+  let was = "";
+  try {
+    await db.transaction(async (tx) => {
+      const [order] = await tx
+        .select({
+          number: orders.number,
+          ref: orders.trackingNumber,
+          status: orders.status,
+          riderId: orders.riderId,
+          riderName: orders.riderName,
+          companyId: orders.deliveryCompanyId,
+          holdAt: orders.packHoldAt,
+        })
+        .from(orders)
+        .where(eq(orders.id, orderId))
+        .for("update");
+      if (!order) throw new Refused("No order was found for this parcel.");
+      name = orderName(order.ref, order.number);
+      const [company] = order.companyId
+        ? await tx
+            .select({ name: deliveryCompanies.name })
+            .from(deliveryCompanies)
+            .where(eq(deliveryCompanies.id, order.companyId))
+        : [];
+      const mine = order.riderId === rider.id;
+      const holder = mine
+        ? null
+        : order.riderId
+          ? `the rider ${order.riderName ?? "another rider"}`
+          : (company?.name ?? null);
+      if (order.status === "cancelled" || order.status === "returned") {
+        throw new Refused(`${name} is ${order.status}. Give the parcel back to the office.`);
+      }
+      if (order.status === "delivered") {
+        throw new Refused(`${name} is already marked as delivered. Ask the office.`);
+      }
+      if (order.status === "shipped") {
+        throw new Refused(
+          mine
+            ? `${name} is already picked up.`
+            : `${name} has already gone out${holder ? ` with ${holder}` : ""}. Ask the office.`,
+        );
+      }
+      if (order.holdAt) throw new Refused(`${name} is on hold. Ask the office before you take it.`);
+      was = mine ? "" : order.status === "new" ? "it was New" : holder ? `it was with ${holder}` : "it was waiting";
+      await tx
+        .update(orders)
+        .set({
+          status: "shipped",
+          portalAt: sql`coalesce(${orders.portalAt}, now())`,
+          dispatchedAt: sql`coalesce(${orders.dispatchedAt}, now())`,
+          deliveryCompanyId: null,
+          riderId: rider.id,
+          riderName: rider.name,
+          // (What another rider noted, wrote or planned is not this rider's.)
+          ...(mine
+            ? {}
+            : { riderCash: null, riderMessagedAt: null, riderMessaged2At: null, riderScheduledFor: null }),
+          riderFailedAt: null,
+          riderNote: null,
+          deliveryCharge: null,
+          ...notInExport,
+        })
+        .where(eq(orders.id, orderId));
+    });
+  } catch (err) {
+    if (err instanceof Refused) {
+      pagesChanged();
+      // (Not theirs: there is no card of it on their screen to show.)
+      return { error: err.message };
+    }
+    throw err;
+  }
+  if (was) {
+    await audit(rider, {
+      area: "orders",
+      action: "order.rider_assigned",
+      subject: `Order ${name}`,
+      summary: `Assigned to the rider ${rider.name}: they scanned the parcel (${was})`,
+      orderId,
+    });
+  }
+  await audit(rider, {
+    area: "orders",
+    action: "order.dispatched",
+    subject: `Order ${name}`,
+    summary: `Picked up by the rider ${rider.name}`,
+    orderId,
+  });
+  pagesChanged();
+  return {
+    ok: was ? `${name} is picked up. It was not on your list: now it is.` : `${name} is picked up.`,
+    name,
+    id: orderId,
+  };
 }

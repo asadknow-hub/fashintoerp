@@ -3502,10 +3502,32 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       };
       const fromPhoto = await give(photo);
       const fromBlank = await give(blank);
-      check("rider scan: a photo of the label is read instead of the camera; a photo with no barcode says so", (await flat(pop.locator("label:has([data-scan-photo])"))) === "Take a photo of the barcode instead" && (await pop.locator("[data-scan-other]").count()) === 0 && fromPhoto === "error: This parcel is not on your list." && fromBlank.startsWith("error: No barcode found in that photo."), fromPhoto + " | " + fromBlank);
-      const notMine = await typeIn(pop, awb(s2));
+      // (FOSCAN2 is New, on nobody's list: the rider who scans the parcel takes it.)
+      const taken = order(s2, "status || '|' || coalesce(rider_name, 'no rider') || '|' || (dispatched_at is not null)");
+      const takenLog = sql(`select string_agg(summary, ' / ' order by at) from audit_log where order_id = '${s2}' and action in ('order.rider_assigned', 'order.dispatched')`);
+      check("rider scan: a photo of the label is read instead of the camera; a New parcel on nobody's list becomes the rider's and is picked up; a photo with no barcode says so", (await flat(pop.locator("label:has([data-scan-photo])"))) === "Take a photo of the barcode instead" && (await pop.locator("[data-scan-other]").count()) === 0 && fromPhoto.startsWith("ok: FOSCAN2 is picked up. It was not on your list: now it is.") && fromBlank.startsWith("error: No barcode found in that photo.") && taken === "shipped|Bilal Rider|true" && takenLog === "Assigned to the rider Bilal Rider: they scanned the parcel (it was New) / Picked up by the rider Bilal Rider", [fromPhoto, fromBlank, taken, takenLog].join(" | "));
+      // A parcel waiting with another rider, or with a delivery company, is taken the same way; one that has gone out, is on hold or is cancelled is not.
+      const otherRider = sql(`insert into users (name, email, password_hash, role) select 'Scan Other Rider', 'scan.other.rider@example.com', password_hash, 'rider' from users where id = '${bilal}' returning id`).split("\n")[0];
+      const courier = sql("select id || '|' || name from delivery_companies where active order by created_at limit 1").split("|");
+      const x1 = parcel("FOSCAN6", ", status, portal_at, rider_id, rider_name", `, 'confirmed', now(), '${otherRider}', 'Scan Other Rider'`);
+      const x2 = parcel("FOSCAN7", ", status, portal_at, delivery_company_id", `, 'confirmed', now(), '${courier[0]}'`);
+      const x3 = parcel("FOSCAN8", ", status, portal_at, dispatched_at, delivery_company_id", `, 'shipped', now(), now(), '${courier[0]}'`);
+      const x4 = parcel("FOSCAN9", ", pack_hold_at, pack_hold_by_name", ", now(), 'Someone'");
+      const extras = [x1, x2, x3, x4].map((id) => `'${id}'`).join(", ");
+      const whose = (id) => order(id, "status || '|' || coalesce(rider_name, 'no rider') || '|' || (delivery_company_id is null)");
+      const assigned = (id) => sql(`select summary from audit_log where order_id = '${id}' and action = 'order.rider_assigned'`);
+      const fromRider = await typeIn(pop, awb(x1));
+      const fromCompany = await typeIn(pop, "foscan7");
+      check("rider scan: a parcel that waits with another rider or a delivery company becomes the rider's by the scan, and its history says whose it was", fromRider.startsWith("ok: FOSCAN6 is picked up. It was not on your list: now it is.") && whose(x1) === "shipped|Bilal Rider|true" && assigned(x1) === "Assigned to the rider Bilal Rider: they scanned the parcel (it was with the rider Scan Other Rider)" && fromCompany.startsWith("ok: FOSCAN7 is picked up.") && whose(x2) === "shipped|Bilal Rider|true" && assigned(x2) === `Assigned to the rider Bilal Rider: they scanned the parcel (it was with ${courier[1]})`, [fromRider, whose(x1), assigned(x1), fromCompany, whose(x2), assigned(x2)].join(" | "));
+      const goneOut = await typeIn(pop, awb(x3));
+      const held = await typeIn(pop, awb(x4));
+      const closedOne = await typeIn(pop, awb(s3));
+      const unknown = await typeIn(pop, "FL99999999");
       const already = await typeIn(pop, awb(s1));
-      check("rider scan: a parcel that is not the rider's is refused, and one already picked up says so", notMine === "error: This parcel is not on your list." && already.startsWith("note: FOSCAN1 is already picked up.") && order(s2, "status || '|' || coalesce(rider_name, 'no rider')") === "new|no rider", notMine + " | " + already);
+      check("rider scan: a parcel that has gone out with someone else, is on hold or is cancelled is refused and stays as it was; an unknown one and one already picked up say so", goneOut.startsWith(`error: FOSCAN8 has already gone out with ${courier[1]}. Ask the office.`) && whose(x3) === "shipped|no rider|false" && held.startsWith("error: FOSCAN9 is on hold. Ask the office before you take it.") && whose(x4) === "new|no rider|true" && closedOne.startsWith("error: FOSCAN3 is cancelled. Give the parcel back to the office.") && order(s3, "status") === "cancelled" && unknown === "error: No order was found for this parcel." && already.startsWith("note: FOSCAN1 is already picked up."), [goneOut, whose(x3), held, whose(x4), closedOne, unknown, already].join(" | "));
+      sql(`delete from audit_log where order_id in (${extras})`);
+      sql(`delete from orders where id in (${extras})`);
+      sql(`delete from users where id = '${otherRider}'`);
       // "Show" closes the pop-up on the order's card, now among those on the way.
       await pop.locator("[data-scan-show]").click();
       await pop.waitFor({ state: "hidden" });
