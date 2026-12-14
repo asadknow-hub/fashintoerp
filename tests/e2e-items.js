@@ -3540,6 +3540,45 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       fs.rmSync(photo, { force: true });
       fs.rmSync(blank, { force: true });
     }
+    // Nobody lines a parcel up: a label that lies turned and away from the
+    // middle of the camera's picture is read just the same.
+    {
+      const s6 = parcel("FOSCAN10");
+      const turned = `${os.tmpdir()}/awb-turned-${crypto.randomUUID()}.mjpeg`;
+      const label = await boss.context().newPage();
+      await label.goto(`${BASE}/awb?ids=${s6}`);
+      await label.locator("svg[data-awb-bars]").first().waitFor();
+      const flatBars = await label.locator("svg[data-awb-bars]").first().boundingBox();
+      await label.evaluate(([x, y]) => {
+        document.body.style.transformOrigin = `${x}px ${y}px`;
+        document.body.style.transform = "rotate(37deg)";
+      }, [flatBars.x + flatBars.width / 2, flatBars.y + flatBars.height / 2]);
+      const bars = await label.locator("svg[data-awb-bars]").first().boundingBox();
+      const clip = { x: Math.max(0, bars.x - 240), y: Math.max(0, bars.y - 110), width: 640, height: 360 };
+      fs.writeFileSync(turned, await label.screenshot({ type: "jpeg", quality: 80, clip }));
+      await label.close();
+      const where = `${Math.round(bars.width)}x${Math.round(bars.height)} at ${Math.round(bars.x - clip.x)},${Math.round(bars.y - clip.y)}`;
+      const looking = await chromium.launch({ args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", `--use-file-for-fake-video-capture=${turned}`] });
+      try {
+        const desk = await looking.newContext({ storageState: await boss.context().storageState(), viewport: { width: 1280, height: 800 } });
+        const office = await desk.newPage();
+        office.on("pageerror", (err) => errors.push(String(err)));
+        await office.goto(`${BASE}/orders?view=board`);
+        await office.locator("main:visible [data-scan-pack]").click();
+        const seen = dialog(office);
+        await seen.locator('[data-scanner][data-scan-camera="on"]').waitFor({ timeout: 30000 });
+        const hint = await flat(seen.locator("[data-scan-hint]"));
+        const read = await seen.locator('[data-scan-result="ok"]').waitFor({ timeout: 20000 }).then(() => flat(seen.locator("[data-scan-result]")), () => "not read");
+        await office.waitForTimeout(1200);
+        check("scan to pack: a label that lies turned and off the middle of the camera's picture is read, once; nothing has to be lined up", hint === "Show the barcode to the camera. Any angle works." && read === "FOSCAN10 · Scan Customer is packed." && packing(s6) === `true|${bossName}` && (await seen.locator("[data-scan-line]").count()) === 1, [hint, read, packing(s6), where].join(" | "));
+        await desk.close();
+      } finally {
+        await looking.close();
+        fs.rmSync(turned, { force: true });
+      }
+      sql(`delete from audit_log where order_id = '${s6}'`);
+      sql(`delete from orders where id = '${s6}'`);
+    }
     sql(`delete from audit_log where order_id in (${all})`);
     sql(`delete from orders where id in (${all})`);
     sql(`delete from customers where id = '${who}'`);

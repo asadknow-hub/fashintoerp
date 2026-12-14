@@ -246,3 +246,102 @@ export function readCode128(picture: Picture, also: { sideways?: boolean; all?: 
   }
   return null;
 }
+
+/* ---------- Anywhere in the picture, at any angle ---------- */
+
+// The picture in greys, worked out once for a look (0 black to 255 white).
+function greys(picture: Picture) {
+  const { data, width, height } = picture;
+  const grey = new Uint8Array(width * height);
+  for (let at = 0, n = 0; n < grey.length; at += 4, n++) {
+    grey[n] = (data[at] * 77 + data[at + 1] * 151 + data[at + 2] * 28) >> 8;
+  }
+  return grey;
+}
+
+// The barcode in a frame of the camera, wherever it is in the picture and
+// whichever way it is turned: nobody has to line the parcel up. The picture
+// is crossed by lines at every angle (ten degrees apart; a line reads the
+// barcode when it is within a few degrees of it), close enough together
+// that a barcode has more than one of them through it. `sure` says that two
+// lines read the same number; a number read by one line only is for the
+// caller to hold against its next look. `turn` (the number of the look)
+// shifts the lines a little each time, so that what falls between the lines
+// of one look is under those of the next.
+export function findCode128(picture: Picture, turn = 0): { text: string; sure: boolean } | null {
+  const { width, height } = picture;
+  if (width < 80 || height < 80) return null;
+  const grey = greys(picture);
+  const centreX = (width - 1) / 2;
+  const centreY = (height - 1) / 2;
+  const gap = Math.max(14, Math.min(width, height) * 0.04);
+  const shift = turn % 2 ? 0.5 : 0;
+  const once = new Set<string>();
+  // (Reused for every line.)
+  const light = new Float32Array(Math.ceil(Math.hypot(width, height) * 1.4) + 8);
+  // Level first, then more and more turned: most parcels are held nearly straight.
+  const angles: number[] = [];
+  for (let step = 0; step <= 9; step++) {
+    const lean = step * 10 + (turn % 2 ? 5 : 0);
+    angles.push(lean);
+    if (lean !== 0 && lean !== 180 - lean) angles.push(180 - lean);
+  }
+  for (const degrees of angles) {
+    const angle = (degrees * Math.PI) / 180;
+    const alongX = Math.cos(angle);
+    const alongY = Math.sin(angle);
+    // How far the picture reaches to either side of a line through its middle.
+    const reach = (Math.abs(alongY) * width + Math.abs(alongX) * height) / 2;
+    const count = Math.floor(reach / gap);
+    for (let n = 0; n <= count * 2; n++) {
+      // From the middle outwards: 0, 1, -1, 2, -2…
+      const place = (n % 2 ? 1 : -1) * Math.ceil(n / 2) + shift;
+      const fromX = centreX - alongY * place * gap;
+      const fromY = centreY + alongX * place * gap;
+      // The stretch of the line that is inside the picture.
+      let low = -Infinity;
+      let high = Infinity;
+      if (Math.abs(alongX) > 1e-6) {
+        const a = (0 - fromX) / alongX;
+        const b = (width - 1 - fromX) / alongX;
+        low = Math.max(low, Math.min(a, b));
+        high = Math.min(high, Math.max(a, b));
+      } else if (fromX < 0 || fromX > width - 1) continue;
+      if (Math.abs(alongY) > 1e-6) {
+        const a = (0 - fromY) / alongY;
+        const b = (height - 1 - fromY) / alongY;
+        low = Math.max(low, Math.min(a, b));
+        high = Math.min(high, Math.max(a, b));
+      } else if (fromY < 0 || fromY > height - 1) continue;
+      if (!(high - low > 100)) continue;
+      // Four points to every three dots of the picture, each weighed from
+      // the four dots around it.
+      const points = Math.min(light.length, Math.floor((high - low) / 0.75));
+      for (let at = 0; at < points; at++) {
+        const x = fromX + alongX * (low + at * 0.75);
+        const y = fromY + alongY * (low + at * 0.75);
+        const left = Math.min(width - 2, Math.max(0, x | 0));
+        const top = Math.min(height - 2, Math.max(0, y | 0));
+        const fx = x - left;
+        const fy = y - top;
+        const spot = top * width + left;
+        light[at] =
+          (grey[spot] * (1 - fx) + grey[spot + 1] * fx) * (1 - fy) +
+          (grey[spot + width] * (1 - fx) + grey[spot + width + 1] * fx) * fy;
+      }
+      const runs = runsOf(light.subarray(0, points));
+      if (runs.length < 20) continue;
+      let text = readRuns(runs);
+      if (!text) {
+        // The label the other way up: the same line from its other end.
+        const back = [...runs].reverse();
+        text = readRuns(back.length % 2 === 0 ? [0, ...back] : back);
+      }
+      if (!text) continue;
+      if (once.has(text)) return { text, sure: true };
+      once.add(text);
+    }
+  }
+  // (Two different numbers, each seen once: neither can be trusted.)
+  return once.size === 1 ? { text: [...once][0], sure: false } : null;
+}

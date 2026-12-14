@@ -2,12 +2,14 @@
 
 import { Camera, CameraOff, Check, CircleAlert, Info, LoaderCircle, PackageCheck, PackageX, RotateCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { readCode128 } from "@/lib/barcode-read";
+import { findCode128, readCode128 } from "@/lib/barcode-read";
 import type { Scanned } from "@/lib/scan";
 
 // Scanning the barcode of our own airway bills: with the camera of a phone
 // or a laptop held over the label, with a hand scanner (it types the number
-// and presses Enter), or by typing the number. Each scan is given to
+// and presses Enter), or by typing the number. The camera reads the barcode
+// wherever it is in its picture and whichever way it is turned: nobody has
+// to line a parcel up. Each scan is given to
 // `onScan`, and what came of it is said aloud by a sound, in colour, and in
 // the list of what was scanned since the pop-up opened.
 
@@ -32,7 +34,11 @@ export type OtherWay = {
 
 // What the browser's own barcode reader looks like, where there is one
 // (Android phones have it; iPhones read with ours).
-type Detector = { detect: (image: CanvasImageSource) => Promise<{ rawValue: string }[]> };
+type Detector = {
+  detect: (
+    image: CanvasImageSource,
+  ) => Promise<{ rawValue: string; boundingBox?: { x: number; y: number; width: number; height: number } }[]>;
+};
 type DetectorMaker = { new (options: { formats: string[] }): Detector; getSupportedFormats?: () => Promise<string[]> };
 
 // What our labels say: "FL" and the order's number.
@@ -40,6 +46,11 @@ const OURS = /^FL\d{1,10}$/;
 // A parcel still under the camera is not scanned again: only once it has
 // been away this long.
 const AWAY = 3000;
+// A number that only one line across the picture read counts once the same
+// number is read again within this long.
+const AGAIN = 700;
+// Between two looks at the camera's picture.
+const REST = 60;
 
 // What a promise comes to, or nothing when it takes longer than this. (A
 // phone's own barcode reader can hang where its parts are not installed.)
@@ -167,62 +178,78 @@ export function Scanner({
     let stream: MediaStream | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const canvas = document.createElement("canvas");
-    // The number seen in the last look (one is taken as read only when two
-    // looks in a row agree), and when each parcel was last under the camera.
-    let last = "";
+    // The number last read and when (one that a single line read is taken
+    // only when it is read again soon after), and when each parcel was last
+    // under the camera.
+    let last = { code: "", at: 0 };
     const seen = new Map<string, number>();
     let detector: Detector | null = null;
     let silent = 0;
+    let turn = 0;
 
     const look = async () => {
       const film = video.current;
       if (gone || !film) return;
       if (!working.current && film.readyState >= 2 && film.videoWidth > 0) {
-        // The middle half of the picture, where the red line is.
-        const band = Math.round(film.videoHeight * 0.5);
-        const scale = Math.min(1, 1280 / film.videoWidth);
-        canvas.width = Math.round(film.videoWidth * scale);
-        canvas.height = Math.round(band * scale);
+        // All of the picture that is on the screen (it fills its box, so
+        // its edges are cut off: a parcel lying there is not the one meant).
+        const fill = Math.max(film.clientWidth / film.videoWidth, film.clientHeight / film.videoHeight) || 1;
+        const wide = Math.min(film.videoWidth, Math.round(film.clientWidth / fill) || film.videoWidth);
+        const high = Math.min(film.videoHeight, Math.round(film.clientHeight / fill) || film.videoHeight);
+        const scale = Math.min(1, 1280 / Math.max(wide, high));
+        const width = Math.max(1, Math.round(wide * scale));
+        const height = Math.max(1, Math.round(high * scale));
+        if (canvas.width !== width) canvas.width = width;
+        if (canvas.height !== height) canvas.height = height;
         const paper = canvas.getContext("2d", { willReadFrequently: true });
         if (paper) {
-          paper.drawImage(
-            film,
-            0,
-            (film.videoHeight - band) / 2,
-            film.videoWidth,
-            band,
-            0,
-            0,
-            canvas.width,
-            canvas.height,
-          );
+          paper.drawImage(film, (film.videoWidth - wide) / 2, (film.videoHeight - high) / 2, wide, high, 0, 0, width, height);
           let text: string | null = null;
+          // (Read by two lines across the picture, or by the phone's own reader twice.)
+          let sure = false;
           if (detector) {
             try {
               const found = await within(detector.detect(canvas), 800);
               // No answer twice: it is left alone, and ours reads instead.
               if (found === undefined && ++silent >= 2) detector = null;
-              text = found?.map((one) => one.rawValue.trim().toUpperCase()).find((one) => OURS.test(one)) ?? null;
+              // The one nearest the middle, when more than one label is in the picture.
+              const ours = (found ?? [])
+                .map((one) => ({
+                  code: one.rawValue.trim().toUpperCase(),
+                  far: one.boundingBox
+                    ? Math.hypot(
+                        one.boundingBox.x + one.boundingBox.width / 2 - width / 2,
+                        one.boundingBox.y + one.boundingBox.height / 2 - height / 2,
+                      )
+                    : 0,
+                }))
+                .filter((one) => OURS.test(one.code))
+                .sort((a, b) => a.far - b.far);
+              text = ours[0]?.code ?? null;
             } catch {
               detector = null;
             }
           }
-          text ??= readCode128(paper.getImageData(0, 0, canvas.width, canvas.height));
+          if (!text) {
+            const read = findCode128(paper.getImageData(0, 0, width, height), turn++);
+            text = read?.text ?? null;
+            sure = read?.sure ?? false;
+          }
           const code = text?.trim().toUpperCase() ?? "";
           if (gone) return;
           if (code && OURS.test(code)) {
             const now = Date.now();
             const before = seen.get(code);
             if (before !== undefined && now - before < AWAY) seen.set(code, now);
-            else if (code === last) {
+            else if (sure || (code === last.code && now - last.at < AGAIN)) {
               seen.set(code, now);
               void sendNow.current(code);
             }
-            last = code;
-          } else last = "";
+            last = { code, at: now };
+          }
         }
       }
-      timer = setTimeout(look, 140);
+      timer = setTimeout(look, REST);
     };
 
     const start = async () => {
@@ -262,6 +289,18 @@ export function Scanner({
         return;
       }
       film.srcObject = stream;
+      // Kept sharp by itself, where the camera can: parcels come and go fast.
+      try {
+        const track = stream.getVideoTracks()[0];
+        const can = track?.getCapabilities?.() as { focusMode?: string[] } | undefined;
+        if (can?.focusMode?.includes("continuous")) {
+          void track
+            .applyConstraints({ advanced: [{ focusMode: "continuous" } as MediaTrackConstraintSet] })
+            .catch(() => {});
+        }
+      } catch {
+        // (It focuses the way it always did.)
+      }
       try {
         await film.play();
       } catch {
@@ -317,7 +356,14 @@ export function Scanner({
             // (Ours reads it.)
           }
         }
-        const read: string | null = code ?? readCode128(paper.getImageData(0, 0, canvas.width, canvas.height), { sideways: true, all: true });
+        const picture = paper.getImageData(0, 0, canvas.width, canvas.height);
+        // Whichever way the photo was taken: two lines across it have to agree.
+        for (const turn of [0, 1]) {
+          if (code) break;
+          const found = findCode128(picture, turn);
+          if (found?.sure) code = found.text;
+        }
+        const read: string | null = code ?? readCode128(picture, { sideways: true, all: true });
         code = read && OURS.test(read.trim().toUpperCase()) ? read.trim().toUpperCase() : null;
       }
       photo.close();
@@ -376,20 +422,13 @@ export function Scanner({
         <video ref={video} playsInline muted className="size-full object-cover" />
         {camera === "on" ? (
           <>
-            <span className="pointer-events-none absolute inset-x-[6%] top-1/2 h-0.5 -translate-y-1/2 bg-rose-500/90 shadow-[0_0_8px_rgba(244,63,94,.9)]" />
-            <span
-              className={
-                "pointer-events-none absolute inset-x-[4%] top-[28%] bottom-[28%] rounded-xl border-2 shadow-[0_0_0_1px_rgba(0,0,0,.35)] " +
-                (red ? "border-rose-500" : "border-white/80")
-              }
-            />
-            <p className="pointer-events-none absolute inset-x-0 bottom-2 text-center">
+            <p className="pointer-events-none absolute inset-x-0 bottom-2 text-center" data-scan-hint>
               <span
                 className={
                   "rounded-full px-2.5 py-1 text-xs font-bold text-white " + (red ? "bg-rose-600" : "bg-black/60")
                 }
               >
-                {red && other ? other.hint : "Hold the barcode on the red line"}
+                {red && other ? other.hint : "Show the barcode to the camera. Any angle works."}
               </span>
             </p>
           </>
