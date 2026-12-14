@@ -1,6 +1,6 @@
 // RideNow's own files: its settlement statement (an Excel sheet) on Delivery
-// Receipts, and its export of every shipment (a CSV file) for Delivery
-// Status and Compare Snapshot. Run after the other suites, on the data they
+// Receipts, and its export of every shipment (a CSV file) for "Update from
+// File". Run after the other suites, on the data they
 // leave behind (server on port 3000). Everything in the sample files is
 // made up (see make-ridenow-samples.py).
 const { chromium } = require("playwright");
@@ -151,7 +151,7 @@ const sample = (name) => __dirname + "/" + name;
   const twice = looked.notes?.find((group) => group.key === "twice")?.lines[0];
   const unchanged = `${order("FO98111", "status")}|${order("FO98113", "status")}`;
   check("ridenow export: their CSV is read (the summary under it is no shipment) and known as RideNow's by its tracking numbers; each order is under what it will become, and nothing changes yet",
-    wouldDo === "RideNow 8 6 / portal=FO98111 | dispatched=FO98112 | delivered=FO98113 | cancelled=FO98116 / twice=FO98112 | notOurs=FO98198 / false" && unchanged === "new|shipped",
+    wouldDo === "RideNow 8 6 / portal=FO98111 | dispatched=FO98112 | delivered=FO98113 | cancelled=FO98116 / twice=FO98112 | notInFile=FO98104 | notOurs=FO98198 / false" && unchanged === "new|shipped",
     wouldDo + " // " + unchanged);
   check("ridenow export: an order booked twice is said (to have the extra one removed), but the booking nobody collected does not hold the order back",
     !!twice && twice.note === "FO98112 is in their file 2 times (RN90000002-1002, RN90000003-1003). Ask them to remove the extra one, so it is not delivered or charged twice." && twice.their === "Out for delivery",
@@ -166,19 +166,18 @@ const sample = (name) => __dirname + "/" + name;
   check("ridenow export: 'Customer cancelled the order' as the reason of a failed attempt cancels nothing: they still hold the parcel",
     order("FO98115", "status || '|' || coalesce(courier_kind, '-')") === "shipped|out", order("FO98115", "status || '|' || coalesce(courier_kind, '-')"));
 
-  /* ---------- The same file in Compare Snapshot ---------- */
-  const snap = await (await boss.request.post(BASE + "/api/snapshot", { multipart: { file: csv } })).json();
-  const inGroup = (key) => (snap.groups?.find((group) => group.key === key)?.rows ?? []).map((one) => one.ours?.name ?? one.theirs[0]?.ref).join("+");
-  const theirWords = (snap.groups ?? []).flatMap((group) => group.rows).flatMap((one) => one.theirs.map((line) => line.status));
-  check("ridenow export: Compare Snapshot reads the same file: the order booked twice and the shipment that is no order are pointed out",
-    snap.shipments === 8 && inGroup("twice") === "FO98112" && inGroup("notOurs").includes("FO98198") && !theirWords.some((word) => /_/.test(word)),
-    JSON.stringify({ shipments: snap.shipments, groups: (snap.groups ?? []).map((group) => `${group.key}=${group.rows.map((one) => one.ours?.name ?? one.theirs[0]?.ref).join("+")}`) }));
+  /* ---------- The one upload, wherever it is opened ---------- */
   // The boxes that take the file let a CSV be chosen.
   await boss.goto(BASE + "/delivery-status");
   await boss.locator("main:visible [data-upload-status]").click();
   const takes = await boss.locator("[data-status-upload] input[type=file]").getAttribute("accept");
   check("ridenow export: the upload box takes a CSV file as well as Excel", takes.includes(".csv") && takes.includes(".xlsx"), takes);
-  await boss.keyboard.press("Escape");
+  // Dropped in with no company chosen, the file says itself that it is RideNow's.
+  await boss.locator("[data-status-upload] input[type=file]").setInputFiles(csv);
+  await boss.locator("[data-status-upload] [data-upload-summary]").waitFor();
+  const whose = await flat(boss.locator("[data-status-upload] [data-upload-company]"));
+  check("ridenow export: put into the upload with no company chosen, the file is known as RideNow's", whose === "RideNow" && (await flat(boss.locator("[data-status-upload] [data-upload-file]"))).includes("8 shipments"), whose);
+  await boss.locator('[role=dialog]:visible button:has-text("Cancel")').last().click();
 
   tidy();
   sql(`delete from sessions where token_hash = '${hash}'`);

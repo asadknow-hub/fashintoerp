@@ -126,7 +126,7 @@ const chunks = <T,>(rows: T[], size = 400) =>
   );
 
 const moveOrder: StatusMove[] = ["portal", "dispatched", "delivered", "cancelled", "opened", "returned"];
-const noteOrder: NoteKey[] = ["conflict", "notPicked", "ownRider", "twice", "cod", "pickup", "notOurs"];
+const noteOrder: NoteKey[] = ["conflict", "notPicked", "ownRider", "twice", "cod", "pickup", "notInFile", "notOurs"];
 
 // Sets the file against the orders and says what it would do. With `apply`
 // it also does it, in one go: either every order is brought up to date or
@@ -212,7 +212,7 @@ export async function updateFromFile(
         action: "orders.delivery_status_upload",
         subject: "Delivery Status",
         summary: (
-          `Uploaded ${company.name}'s Excel (${input.fileName}): ${shipments.length} shipments, ${plan.matched} matched to orders, ` +
+          `Uploaded ${company.name}'s file (${input.fileName}): ${shipments.length} shipments, ${plan.matched} matched to orders, ` +
           (plan.changed
             ? `${plan.changed} ${plan.changed === 1 ? "order" : "orders"} brought up to date (${said})`
             : "no order needed changing")
@@ -378,6 +378,7 @@ async function study(
     twice: [],
     cod: [],
     pickup: [],
+    notInFile: [],
     notOurs: [],
   };
   const ignored: PlanLine[] = [];
@@ -385,6 +386,8 @@ async function study(
   const fixes = new Map<string, Fix>();
   // What they said about every order of ours in the file, changed or not.
   const seen: Moved[] = [];
+  // The orders their file says something about.
+  const spoken = new Set<string>();
   let same = 0;
   let matched = 0;
 
@@ -422,6 +425,7 @@ async function study(
     const pickups = order.n === null ? [] : (backByNumber.get(order.n) ?? []);
     if (rows.length === 0 && pickups.length === 0) continue;
     matched++;
+    spoken.add(order.id);
     const name = orderName(order.ref, order.number);
     const here = stageName[order.status] ?? order.status;
     const { lines: telling, their }: { lines: Shipment[]; their: Shipment } =
@@ -618,6 +622,41 @@ async function study(
     }
   }
 
+  // Orders that should be with them, of which their file says nothing. (An
+  // order with no company yet goes with the only one there is; one with a
+  // rider of our own is not theirs to list.)
+  const withThem = await tx.execute<{ id: string; number: number; ref: string | null; status: string; customer: string }>(sql`
+    select o.id, o.number, o.tracking_number as ref, o.status, c.name as customer
+    from orders o
+    join customers c on c.id = o.customer_id
+    where o.status in ('confirmed', 'packed', 'shipped') and o.rider_id is null
+      and (o.delivery_company_id = ${company.id}
+        or (o.delivery_company_id is null and (select count(*) from delivery_companies where active) = 1))
+    order by o.number`);
+  for (const order of withThem) {
+    if (spoken.has(order.id)) continue;
+    const name = orderName(order.ref, order.number);
+    const here = stageName[order.status] ?? order.status;
+    note(
+      "notInFile",
+      order.id,
+      "",
+      {
+        order: name,
+        orderId: order.id,
+        customer: order.customer,
+        was: here,
+        their: "Not in their file",
+        day: null,
+        note:
+          order.status === "shipped"
+            ? "You have it as Dispatched, but their file has no such shipment."
+            : "You have it as created in their system, but their file has no such shipment.",
+      },
+      order.id,
+    );
+  }
+
   // Shipments of theirs that no order answers to.
   for (const one of lines) {
     if (one.number !== null && orderOfNumber.has(one.number)) continue;
@@ -719,14 +758,16 @@ async function setIgnored(tx: Tx, line: Keyed, ignore: boolean, by: By) {
   }
   const what =
     line.note === "notOurs"
-      ? `the shipment ${line.line.order} in ${company.name}'s Excel, which no order answers to`
+      ? `the shipment ${line.line.order} in ${company.name}'s file, which no order answers to`
       : line.note === "twice"
-        ? `that it is in ${company.name}'s Excel ${line.said} times`
+        ? `that it is in ${company.name}'s file ${line.said} times`
         : line.note === "cod"
-          ? `that ${company.name}'s Excel has another COD for it (${formatMoney(line.said)})`
+          ? `that ${company.name}'s file has another COD for it (${formatMoney(line.said)})`
           : line.note === "pickup"
-            ? `that ${company.name}'s Excel has a return pick-up for it`
-            : `that ${company.name}'s Excel says “${line.line.their}” while it is ${line.line.was} here`;
+            ? `that ${company.name}'s file has a return pick-up for it`
+            : line.note === "notInFile"
+              ? `that it is with ${company.name} here, but not in their file`
+              : `that ${company.name}'s file says “${line.line.their}” while it is ${line.line.was} here`;
   await tx.insert(auditLog).values({
     userId: user.id,
     userName: user.name,
@@ -757,7 +798,7 @@ async function applyFix(tx: Tx, fix: Fix, by: By) {
   const name = orderName(order.ref, order.number);
   const dated = (day: string | null) =>
     sql`least(now(), greatest(${orders.createdAt}, coalesce((${day}::date + time '12:00') at time zone ${timezone}, now())))`;
-  const word = `as ${company.name}'s Excel says “${their.status}”${their.day ? ` on ${their.day}` : ""}`;
+  const word = `as ${company.name}'s file says “${their.status}”${their.day ? ` on ${their.day}` : ""}`;
   const record = (action: string, summary: string) =>
     tx.insert(auditLog).values({
       userId: user.id,
@@ -899,7 +940,7 @@ async function applyMoves(tx: Tx, moves: Record<StatusMove, Moved[]>, by: By) {
   // business's time zone), never before the order was taken or after now.
   const dated = (day: string | null) =>
     sql`least(now(), greatest(${orders.createdAt}, coalesce((${day}::date + time '12:00') at time zone ${timezone}, now())))`;
-  const from = `from ${company.name}'s Excel`;
+  const from = `from ${company.name}'s file`;
   const history: (typeof auditLog.$inferInsert)[] = [];
   const record = (one: Moved, action: string, summary: string) =>
     history.push({
@@ -1069,7 +1110,7 @@ export function guessCompany<T extends { id: string; name: string }>(shipments: 
   return fits.length === 1 ? fits[0] : null;
 }
 
-// The last time each company's Excel was uploaded.
+// The last time each company's file was uploaded.
 export async function lastUploads() {
   return db
     .selectDistinctOn([deliveryStatusUploads.companyName], {

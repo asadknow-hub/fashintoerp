@@ -46,6 +46,8 @@ import { getPrefs } from "@/lib/settings";
 import { waitingForStock } from "@/lib/shelf";
 import { kindLabel, statusLabel, ticketName } from "@/lib/ticket-words";
 import { activeTickets } from "@/lib/tickets";
+import { updatesFromFile } from "@/lib/roles";
+import { UploadStatus } from "../delivery-status/upload-status";
 import { RememberList } from "./list-place";
 import { OrderActions, type OrderCard } from "./order-actions";
 import { BoardCities } from "./board-cities";
@@ -56,7 +58,6 @@ import { EditInstruction } from "./instruction-edit";
 import { FindDuplicates } from "./find-duplicates";
 import { ItemCount } from "./item-count";
 import { ProductFilter } from "./product-filter";
-import { CompareSnapshot } from "./compare-snapshot";
 import { CreateAwb } from "./create-awb";
 import { ScanPack } from "./scan-pack";
 import { AwbWaiting, ExportAwb } from "./export-awb";
@@ -866,7 +867,12 @@ export default async function OrdersPage({
               a narrow laptop they take a line of their own, on the right. */}
           <div className="m-slide flex shrink-0 items-center gap-2 md:order-3 md:ml-auto md:max-w-full md:flex-wrap md:justify-end" data-board-tools>
             <FindDuplicates />
-            <CompareSnapshot />
+            {updatesFromFile(user.role) && (
+              <UploadStatus
+                quiet
+                companies={companies.filter((one) => one.active).map((one) => ({ id: one.id, name: one.name }))}
+              />
+            )}
             <ExportAwb waiting={awbWaiting} />
             <BoardMap />
             <CreateAwb />

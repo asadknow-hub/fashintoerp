@@ -46,6 +46,10 @@ export const homeOf = (role: Role) =>
 // activity log, editing and deleting orders.
 export const manages = (role: Role) => role === "admin" || role === "owner";
 
+// Who uploads a delivery company's file and brings the orders up to date
+// with it: Owners, the System Admin and the Logistics Manager.
+export const updatesFromFile = (role: Role) => manages(role) || role === "logistics";
+
 // Whose account someone may edit or delete: only the ones below them.
 export const canManage = (me: Role, them: Role) =>
   me === "admin" ? them !== "admin" : me === "owner" && (them === "staff" || them === "logistics" || them === "rider");

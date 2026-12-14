@@ -42,6 +42,10 @@ const noteLooks: Record<NoteKey, { title: string; hint: string }> = {
     title: "Coming back from the customer",
     hint: "They have a return pick-up for an order that is simply Delivered in your system.",
   },
+  notInFile: {
+    title: "Not in their file",
+    hint: "With them in your system, but this file has no such shipment. (A file of only some days leaves older orders out.) Not changed.",
+  },
   notOurs: {
     title: "Not in your system",
     hint: "Shipments in their file that no order of yours answers to.",
@@ -61,13 +65,22 @@ type Ask =
 const dayWords = (day: string) =>
   new Date(day + "T00:00:00Z").toLocaleDateString("en-US", { timeZone: "UTC", day: "numeric", month: "short" });
 
-// "Upload Excel" on the Delivery Status page. The delivery company's own
-// export is chosen; the pop-up first says what it would do to the orders,
+// "Update from File", on the order board and the Delivery Status page: the
+// one place a delivery company's file goes. Their own export is chosen (it
+// says itself whose it is); the pop-up first says what it would do to the
+// orders,
 // and "Update the orders" then does it, everywhere in the system. A line
 // the two sides disagree about has its own buttons: "Mark as …" puts the
 // order where their file has it, "Ignore" stops listing it. The file is
 // read and thrown away.
-export function UploadStatus({ companies }: { companies: { id: string; name: string }[] }) {
+export function UploadStatus({
+  companies,
+  quiet = false,
+}: {
+  companies: { id: string; name: string }[];
+  // Among the board's other tools, the button is not the main one.
+  quiet?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   // The company picked by hand ("" = work it out from the file). The one a
   // file was worked out to be from is in the plan, and is not carried over
@@ -198,12 +211,17 @@ export function UploadStatus({ companies }: { companies: { id: string; name: str
 
   return (
     <>
-      <button type="button" data-upload-status onClick={() => setOpen(true)} className="btn shrink-0 whitespace-nowrap">
-        <Upload className="size-4" /> Upload Excel
+      <button
+        type="button"
+        data-upload-status
+        onClick={() => setOpen(true)}
+        className={(quiet ? "btn-secondary" : "btn") + " shrink-0 whitespace-nowrap"}
+      >
+        <Upload className="size-4" /> Update from File
       </button>
       {open && (
         <Modal
-          title="Upload the delivery company's Excel"
+          title="Update orders from the delivery company's file"
           subtitle="Brings every order up to date with what the delivery company says"
           onClose={close}
           wide="xl"

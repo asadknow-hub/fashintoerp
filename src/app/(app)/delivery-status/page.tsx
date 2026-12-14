@@ -14,7 +14,7 @@ import { IntentLink as Link } from "@/components/intent-link";
 import { db } from "@/db";
 import { customers, deliveryCompanies, orders, users } from "@/db/schema";
 import { requireDesk } from "@/lib/auth";
-import { manages } from "@/lib/roles";
+import { updatesFromFile } from "@/lib/roles";
 import { type DeliveryStage, deliveryStages } from "@/lib/delivery-stages";
 import { actionDay, lastUploads, stageOf } from "@/lib/delivery-status";
 import { formatDateTime, formatMoney, isUuid, orderName } from "@/lib/format";
@@ -58,7 +58,7 @@ const dayWords = (day: string) =>
 // out, as a board. One list for each place a parcel can be: dispatched,
 // cancelled, opened and refused, on its way back, exchanged, delivered.
 //
-//   - "Upload Excel" takes the delivery company's own export and brings the
+//   - "Update from File" takes the delivery company's own export and brings the
 //     orders up to date with it, everywhere in the system; each order keeps
 //     what they said about it and the day they give.
 //   - The lists can be narrowed to one delivery company or one of our own
@@ -222,7 +222,7 @@ export default async function DeliveryStatusPage({ searchParams }: PageProps<"/d
     ReturnsWatch({ whereAll, companyId, riderId, since, until, timezone, currency, show: rto, href }),
   ]);
 
-  const canUpload = manages(user.role);
+  const canUpload = updatesFromFile(user.role);
   const active = companies.filter((company) => company.active);
   // The filter offers the companies in use, and the one being looked at.
   const offered = companies.filter((company) => company.active || company.id === companyId);
@@ -249,7 +249,7 @@ export default async function DeliveryStatusPage({ searchParams }: PageProps<"/d
         <div className="min-w-0 flex-1">
           <h1 className="text-2xl leading-tight font-extrabold tracking-tight">Delivery Status</h1>
           <p className="text-sm text-stone-600">
-            Where the delivery company has every order, as their own Excel says.
+            Where the delivery company has every order, as their own file says.
           </p>
         </div>
         {canUpload && (
@@ -264,8 +264,8 @@ export default async function DeliveryStatusPage({ searchParams }: PageProps<"/d
       >
         {shownUploads.length === 0 ? (
           <span className="text-stone-600">
-            {picked ? `No Excel of ${picked.name} has been uploaded yet.` : "No Excel has been uploaded yet."}
-            {canUpload && " Use Upload Excel to bring the orders up to date."}
+            {picked ? `No file of ${picked.name} has been uploaded yet.` : "No file has been uploaded yet."}
+            {canUpload && " Use Update from File to bring the orders up to date."}
           </span>
         ) : (
           shownUploads.slice(0, 3).map((one) => (

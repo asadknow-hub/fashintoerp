@@ -1,9 +1,10 @@
 import { asc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { deliveryCompanies } from "@/db/schema";
-import { getUser } from "@/lib/auth";
+import { getDesk } from "@/lib/auth";
 import { type Act, guessCompany, updateFromFile } from "@/lib/delivery-status";
 import { isUuid } from "@/lib/format";
+import { updatesFromFile } from "@/lib/roles";
 import { getPrefs } from "@/lib/settings";
 import { readSnapshot } from "@/lib/snapshot";
 
@@ -13,16 +14,19 @@ const MAX_BYTES = 8 * 1024 * 1024;
 const refuse = (error: string, status = 200, more: object = {}) =>
   Response.json({ error, ...more }, { status });
 
-// "Upload Excel" on the Delivery Status page: takes the delivery company's
-// Excel export and answers with what it would do to the orders; sent again
+// "Update from File", on the order board and the Delivery Status page:
+// takes the delivery company's own export (Turbo Dash: Excel, RideNow: CSV)
+// and answers with what it would do to the orders; sent again
 // with `apply`, it does it. Sent with `fix`, `ignore` or `unignore`, one
 // button of the pop-up is carried out on one line, and the answer is how
-// things stand after it. The file is not kept. Owners and the System Admin
-// only.
+// things stand after it. The file is not kept. Owners, the System Admin
+// and the Logistics Manager only.
 export async function POST(request: Request) {
-  const user = await getUser();
+  const user = await getDesk();
   if (!user) return refuse("Please sign in again.", 401);
-  if (user.role === "staff") return refuse("Only an Owner or the System Admin can do this.", 403);
+  if (!updatesFromFile(user.role)) {
+    return refuse("Only an Owner, the System Admin or the Logistics Manager can do this.", 403);
+  }
   let form: FormData;
   try {
     form = await request.formData();

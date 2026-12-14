@@ -12,7 +12,7 @@ export const deliveryStages = [
 
 export type DeliveryStage = (typeof deliveryStages)[number]["key"];
 
-// What an upload of the delivery company's Excel does to an order.
+// What an upload of the delivery company's file does to an order.
 //   portal     – booked with them: "Created in delivery system"
 //   dispatched – in their hands
 //   delivered  – with the customer
@@ -53,8 +53,9 @@ export type PlanLine = {
 //   twice     – more than one parcel of theirs for one order
 //   cod       – they would collect another amount than the order says
 //   pickup    – they are collecting it back from the customer
+//   notInFile – with them in the system, but their file has no such shipment
 //   notOurs   – no order answers to their shipment
-export type NoteKey = "conflict" | "notPicked" | "ownRider" | "twice" | "cod" | "pickup" | "notOurs";
+export type NoteKey = "conflict" | "notPicked" | "ownRider" | "twice" | "cod" | "pickup" | "notInFile" | "notOurs";
 
 export type StatusPlan = {
   company: string;

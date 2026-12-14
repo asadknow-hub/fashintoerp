@@ -21,7 +21,7 @@ database. Run them before every change goes live.
   hold, who can. It brings its own made-up orders and takes them out again.
 - `e2e-ridenow.js` — RideNow's own files: its settlement statement (an
   Excel sheet) on Delivery Receipts, and its export of every shipment (a
-  CSV file) on Delivery Status and Compare Snapshot. It brings its own
+  CSV file) for "Update from File". It brings its own
   made-up company and orders and takes them out again.
 - `sample-ridenow-statement.xlsx`, `sample-ridenow-statement-bad.xlsx`,
   `sample-ridenow-shipments.csv` — made-up RideNow files, laid out like
