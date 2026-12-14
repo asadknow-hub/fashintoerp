@@ -6,6 +6,7 @@ import { startTransition, useActionState, useEffect, useState, useTransition } f
 import { confirmBox } from "@/components/ask";
 import { CopyButton } from "@/components/copy-button";
 import { Modal } from "@/components/modal";
+import { type CancelReason, cancelReasonLabel, cancelReasons } from "@/lib/cancel-words";
 import {
   type HeldPiece,
   paidForPicked,
@@ -330,6 +331,8 @@ export function StepsModal({
   const [returnCharge, setReturnCharge] = useState<string | null>(null);
   const [opened, setOpened] = useState(false);
   const [cancelFee, setCancelFee] = useState<string | null>(null);
+  // Why it is cancelled: one of the presets, chosen before it can be.
+  const [why, setWhy] = useState<CancelReason | null>(null);
 
   // Saved: the page behind already shows the change.
   if (result !== seen.result || returned !== seen.returned || cancelled !== seen.cancelled) {
@@ -584,6 +587,39 @@ export function StepsModal({
                 ? "No money is collected and no delivery charge is taken. The parcel comes back with the driver: its items go back into stock when you mark them received on the order."
                 : "No money is collected and no delivery charge is taken. Its items go straight back into stock."}
             </p>
+            <div data-cancel-reasons>
+              <span className="label">Why is it cancelled?</span>
+              <div className="flex flex-wrap gap-2">
+                {cancelReasons.map((one) => (
+                  <button
+                    key={one}
+                    type="button"
+                    data-cancel-reason={one}
+                    aria-pressed={why === one}
+                    onClick={() => setWhy(one)}
+                    className={
+                      "rounded-lg border px-3 py-1.5 text-sm font-semibold " +
+                      (why === one
+                        ? "border-brand bg-brand-50 text-brand-700"
+                        : "border-stone-300 bg-white text-stone-700 hover:bg-stone-50")
+                    }
+                  >
+                    {cancelReasonLabel[one]}
+                  </button>
+                ))}
+              </div>
+              <input type="hidden" name="reason" value={why ?? ""} />
+              {why === "other" && (
+                <input
+                  name="note"
+                  aria-label="Why it is cancelled"
+                  maxLength={200}
+                  placeholder="Write why, in a few words"
+                  autoFocus
+                  className="input mt-2 w-full"
+                />
+              )}
+            </div>
             {out && !order.riderId && (
               <div className={row}>
                 <input

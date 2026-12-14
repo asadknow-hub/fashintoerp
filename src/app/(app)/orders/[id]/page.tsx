@@ -18,6 +18,7 @@ import {
   UserRound,
   Wallet,
 } from "lucide-react";
+import { cancelWhy } from "@/lib/cancel-words";
 import { giftWords } from "@/lib/gift";
 import { IntentLink as Link } from "@/components/intent-link";
 import { notFound, redirect } from "next/navigation";
@@ -376,7 +377,13 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
     order.status === "returned"
       ? { label: "Returned", note: when(order.returnedAt) ?? "", tone: "rose" as const, icon: Undo2 }
       : order.status === "cancelled"
-        ? { label: "Cancelled", note: when(order.cancelledAt) ?? "", tone: "rose" as const, icon: Ban }
+        ? {
+            label: "Cancelled",
+            note: when(order.cancelledAt) ?? "",
+            why: cancelWhy(order.cancelReason, order.cancelNote),
+            tone: "rose" as const,
+            icon: Ban,
+          }
         : liveSwaps.length > 0
           ? {
               label: "Exchanged",
@@ -717,6 +724,11 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                   {ending.label}
                 </span>
                 <span className="mt-0.5 block text-xs text-stone-500">{ending.note}</span>
+                {"why" in ending && ending.why && (
+                  <span className="mt-0.5 block text-xs font-semibold text-rose-700" data-cancel-why>
+                    {ending.why}
+                  </span>
+                )}
               </li>
             </ol>
           </section>

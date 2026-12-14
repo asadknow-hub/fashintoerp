@@ -916,6 +916,8 @@ async function applyFix(tx: Tx, fix: Fix, by: By) {
       status: reached ? "delivered" : "shipped",
       cancelledAt: null,
       cancelFee: null,
+      cancelReason: null,
+      cancelNote: null,
       portalAt: sql`coalesce(${orders.portalAt}, ${dated(their.day)})`,
       dispatchedAt: sql`coalesce(${orders.dispatchedAt}, ${dated(their.day)})`,
       deliveredAt: reached ? dated(their.day) : null,

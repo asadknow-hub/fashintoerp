@@ -1091,10 +1091,25 @@ const waMessage = (id, text) => ({
   const cancelBox = page.locator("[role=dialog]:visible");
   const cancelText = (await cancelBox.innerText()).replace(/\s+/g, " ");
   check("cancel: before dispatch there is no opened-parcel question, and the items go straight back", (await cancelBox.getAttribute("aria-label")) === "Cancel Order FO778" && cancelText.includes("Its items go straight back into stock.") && (await cancelBox.locator("input[name=opened]").count()) === 0, cancelText);
+  const askDb = (query) => execSync(`PGPASSWORD=erp psql -h localhost -U erp fashinto -Atc "${query}"`).toString().trim();
+  // why: one of the presets has to be chosen first; "Other" asks for a few words
+  const reasons = (await cancelBox.locator("[data-cancel-reasons] [data-cancel-reason]").allInnerTexts()).join(" | ");
+  await cancelBox.locator('button[type=submit]:has-text("Cancel Order")').click();
+  await cancelBox.locator('[role=alert]:has-text("Choose why it is cancelled.")').waitFor();
+  await cancelBox.locator('[data-cancel-reason="other"]').click();
+  await cancelBox.locator('button[type=submit]:has-text("Cancel Order")').click();
+  await cancelBox.locator('[role=alert]:has-text("Write why it is cancelled.")').waitFor();
+  const notYet = askDb("select status || '|' || coalesce(cancel_reason, '-') from orders where tracking_number = 'FO778'");
+  const noteBox = await cancelBox.locator('input[name="note"]').count();
+  await cancelBox.locator('[data-cancel-reason="no_stock"]').click();
+  check("cancel: it asks why, with the presets; nothing is cancelled until one is chosen, and 'Other' needs a few words", reasons === "Changed mind | Stock not available | Defective item | Other" && notYet !== "cancelled|-" && !notYet.startsWith("cancelled") && noteBox === 1 && (await cancelBox.locator('input[name="note"]').count()) === 0 && (await cancelBox.locator('[data-cancel-reason="no_stock"]').getAttribute("aria-pressed")) === "true", reasons + " / " + notYet);
   await cancelBox.locator('button[type=submit]:has-text("Cancel Order")').click();
   await cancelBox.waitFor({ state: "detached" });
   await pageOf.locator('h1:has-text("Cancelled")').waitFor();
   const cancelledRoad = (await pageOf.locator("[data-order-road]").innerText()).replace(/\s+/g, " ");
+  const whySaved = askDb("select cancel_reason || '|' || coalesce(cancel_note, '-') from orders where tracking_number = 'FO778'");
+  const whyLogged = askDb("select summary from audit_log where action = 'order.cancelled' and order_id = (select id from orders where tracking_number = 'FO778')");
+  check("cancel: the reason is kept on the order, shown on its page and written in its history", whySaved === "no_stock|-" && (await pageOf.locator("[data-cancel-why]").innerText()).trim() === "Stock not available" && whyLogged === "Cancelled the order (Stock not available); its pieces went back into stock", whySaved + " / " + whyLogged);
   check("cancel: the order page shows it as cancelled, with nothing left to do", cancelledRoad.includes("Cancelled") && (await pageOf.locator("[data-outcome-actions]").count()) === 0 && (await pageOf.locator("[data-items-back]").count()) === 0 && (await pageOf.locator("[data-order-payout]").count()) === 0, cancelledRoad);
   await page.goto(BASE + "/inventory");
   await page.waitForSelector("text=Linen Shirt");
@@ -3016,6 +3031,8 @@ const waMessage = (id, text) => ({
   await boardSteps.locator("label:has-text('Customer opened the parcel, then cancelled')").click();
   const openedFee = await boardSteps.locator('input[aria-label="Charge for the opened parcel"]').inputValue();
   check("cancel: after dispatch it asks whether the parcel was opened, charged at the company's rate", presetCompany.includes("Aramex") && cancelIntro.includes("No money is collected and no delivery charge is taken.") && cancelIntro.includes("The parcel comes back with the driver") && openedFee === "10.00", cancelIntro + " | " + openedFee);
+  await boardSteps.locator('[data-cancel-reason="other"]').click();
+  await boardSteps.locator('input[name="note"]').fill("Wrong address given");
   await boardSteps.locator('button[type=submit]:has-text("Cancel Order")').click();
   await boardSteps.waitFor({ state: "detached" });
   await refuserRow.locator("text=Cancelled").waitFor();

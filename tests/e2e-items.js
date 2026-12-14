@@ -313,6 +313,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
   // an order cancelled by staff, for the numbers below
   const fifth = await newOrder(staff, "Canceller", "+971 55 123 0005", [["Black", "S", 1]], 90);
   await main(staff).locator('button:has-text("Cancel Order")').first().click();
+  await dialog(staff).locator('[data-order-cancel] [data-cancel-reason="changed_mind"]').click();
   await dialog(staff).locator('[data-order-cancel] button[type=submit]').click();
   await dialog(staff).waitFor({ state: "detached" });
   check("cancel: still works as before", order(fifth, "status") === "cancelled");
@@ -356,6 +357,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     check("chain: the new exchange lists the piece coming back from the first order as well", (await earlier.count()) === 1 && (await flat(earlier)).includes("M White") && (await flat(earlier)).includes("Order " + order(a, "tracking_number")), (await earlier.count()) ? await flat(earlier) : "not shown");
     // C is cancelled: nothing comes back for it any more
     await main(staff).locator('button:has-text("Cancel Order")').first().click();
+    await dialog(staff).locator('[data-order-cancel] [data-cancel-reason="defective"]').click();
     await dialog(staff).locator('[data-order-cancel] button[type=submit]').click();
     await dialog(staff).waitFor({ state: "detached" });
     check("chain: cancelling that exchange puts its pieces back with the customer (kept from the first order, plain on the second)", order(c, "status") === "cancelled" && why(a) === "LS-BLA-M:waiting:B LS-WHI-M:kept:-" && why(b) === "LS-BLA-L:waiting:-", why(a) + " / " + why(b));

@@ -61,6 +61,7 @@ import {
   undoExchange,
 } from "@/lib/held-pieces";
 import { GIFT_SIZES, giftWords } from "@/lib/gift";
+import { cancelWhy, isCancelReason } from "@/lib/cancel-words";
 import { cancelOpen, inStockOrder, liveExchange, notInExport } from "@/lib/order-close";
 import { nextRefNumber } from "@/lib/order-ref";
 import { getPrefs } from "@/lib/settings";
@@ -1762,6 +1763,11 @@ export async function cancelOrder(
   if (opened && (text(form, "cancelFee") === "" || fee === null)) {
     return { error: "Enter what the delivery company charges for the opened parcel." };
   }
+  // Why: one of the presets, or "Other" with a few words.
+  const reason = text(form, "reason");
+  if (!isCancelReason(reason)) return { error: "Choose why it is cancelled." };
+  const note = reason === "other" ? text(form, "note").slice(0, 200) : "";
+  if (reason === "other" && note === "") return { error: "Write why it is cancelled." };
 
   let wasOut = false;
   try {
@@ -1786,6 +1792,10 @@ export async function cancelOrder(
         throw new StockError("The parcel has not been dispatched, so it can't have been opened.");
       }
       wasOut = await cancelOpen(tx, user.id, orderId, order, fee);
+      await tx
+        .update(orders)
+        .set({ cancelReason: reason, cancelNote: note || null })
+        .where(eq(orders.id, orderId));
     });
   } catch (err) {
     // The screen was behind: it is brought up to date, so a second try
@@ -1799,7 +1809,7 @@ export async function cancelOrder(
     action: "order.cancelled",
     subject: await orderSubject(orderId),
     summary:
-      "Cancelled the order" +
+      `Cancelled the order (${cancelWhy(reason, note)})` +
       (opened ? ` after the customer opened the parcel, ${formatMoney(fee)} charged` : "") +
       (wasOut ? "; its pieces are on their way back" : "; its pieces went back into stock"),
     orderId,
@@ -2496,6 +2506,8 @@ export async function correctJourney(
           ...(target === "returned" && order.status === "returned" ? {} : { refundSentAt: null }),
           cancelledAt: target === "cancelled" ? dated(orders.cancelledAt, days.cancelledOn) : null,
           cancelFee,
+          // (An order that is no longer cancelled has no reason for it.)
+          ...(target === "cancelled" ? {} : { cancelReason: null, cancelNote: null }),
         })
         .where(eq(orders.id, orderId));
 

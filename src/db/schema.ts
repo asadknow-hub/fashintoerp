@@ -476,6 +476,10 @@ export const orders = pgTable(
     // (they charge when the customer opened the parcel before refusing it).
     cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
     cancelFee: money("cancel_fee"),
+    // Why it was cancelled, as chosen in "Cancel Order" (see cancel-words.ts),
+    // and what was written for "Other".
+    cancelReason: text("cancel_reason"),
+    cancelNote: text("cancel_note"),
     // Set on an order that replaces another one: the order it is an
     // exchange for.
     exchangeOfId: uuid("exchange_of_id"),
@@ -550,6 +554,10 @@ export const orders = pgTable(
       sql`${t.riderId} IS NULL OR ${t.deliveryCompanyId} IS NULL`,
     ),
     check("orders_rider_cash_not_negative", sql`${t.riderCash} IS NULL OR ${t.riderCash} >= 0`),
+    check(
+      "orders_cancel_reason_known",
+      sql`${t.cancelReason} IS NULL OR ${t.cancelReason} IN ('changed_mind', 'no_stock', 'defective', 'other')`,
+    ),
   ],
 ).enableRLS();
 
