@@ -3,10 +3,12 @@ import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { customers, deliveryCompanies, orders } from "@/db/schema";
 import { formatMoney, orderName } from "@/lib/format";
+import { readCsv } from "@/lib/csv-read";
 import { excelDay, readXlsx } from "@/lib/xlsx";
 
 // "Compare Snapshot" on the Order Board: the delivery company's own export
-// of every shipment it has for us (an Excel file), set against the orders
+// of every shipment it has for us (Turbo Dash's Excel file, or RideNow's
+// CSV file), set against the orders
 // in the system. The point is to catch orders the two sides have at
 // different steps: above all an order still waiting "to be picked up" here
 // that they already hold. The file is read and thrown away; nothing is
@@ -65,7 +67,18 @@ export type Shipment = {
   // An exchange they booked by hand has no FO number: its "shipper ref"
   // names the tracking number of the shipment it exchanges.
   exchangeOf: string | null;
+  // Why an attempt failed, in their words ("No answer"), when they say so.
+  // Shown beside the status; it never decides anything.
+  reason?: string;
+  // A booking nobody picked up, of an order they hold another parcel for:
+  // the same order booked twice. It counts as an extra line to have
+  // removed, but says nothing about where the order's parcel is.
+  spare?: boolean;
 };
+
+// What they say about a shipment, with why when they say why.
+export const wording = (one: Pick<Shipment, "status" | "reason">) =>
+  one.reason ? `${one.status}: ${one.reason}` : one.status;
 
 // The FO number in what they printed, if it is one: "FO041" → "41". A zero
 // typed for the letter ("F0041") is the same number.
@@ -99,11 +112,122 @@ function writtenDay(text: string) {
   return !Number.isNaN(real.getTime()) && real.toISOString().slice(0, 10) === day ? day : null;
 }
 
-export function readSnapshot(bytes: Uint8Array): Shipment[] | { error: string } {
-  const unreadable = {
-    error:
-      "This file could not be read as the delivery company's export. Upload the Excel file (.xlsx) exactly as you downloaded it.",
+const unreadable = {
+  error:
+    "This file could not be read as the delivery company's export. Upload the file exactly as you downloaded it (Turbo Dash: Excel, RideNow: CSV).",
+};
+
+/* ---------- RideNow's export: a CSV file ---------- */
+
+// Their columns, whatever the capitals and spaces.
+const rideNowColumns = {
+  date: "date",
+  tracking: "tracking",
+  ref: "sellerref",
+  name: "recipient",
+  cod: "cod",
+  fee: "shippingfee",
+  delivered: "delivereddate",
+  returned: "returneddate",
+  status: "status",
+  reason: "failurereason",
+  warehouse: "warehouse",
+} as const;
+
+// "13/12/2026" or "13/12/2026, 18:42:07" → 2026-12-13 (day/month/year).
+function slashDay(text: string) {
+  const match = /^(\d{1,2})\/(\d{1,2})\/(\d{4})\b/.exec(text.trim());
+  if (!match) return null;
+  return writtenDay(`${match[3]}-${match[2].padStart(2, "0")}-${match[1].padStart(2, "0")}`);
+}
+
+// "OUT_FOR_DELIVERY" → "Out for delivery". Their statuses, as they stand on
+// 14 Dec 2026: CREATED (booked, not collected), RECEIVED, AT_WAREHOUSE,
+// IN_TRANSIT, OUT_FOR_DELIVERY, RESCHEDULED, FAILED (all: in their hands),
+// DELIVERED, CANCELLED. Written out like this, theirKind reads each right.
+const plainStatus = (status: string) => {
+  const words = status.replace(/[_\s]+/g, " ").trim().toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
+
+function readRideNowExport(bytes: Uint8Array): Shipment[] | { error: string } {
+  let rows: string[][];
+  try {
+    rows = readCsv(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    return unreadable;
+  }
+  const tidy = (cell: string) => cell.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const head = rows.findIndex((row) => {
+    const names = row.map(tidy);
+    return names.includes("tracking") && names.includes("sellerref") && names.includes("status");
+  });
+  if (head < 0) return unreadable;
+  const names = rows[head].map(tidy);
+  const at = Object.fromEntries(
+    Object.entries(rideNowColumns).map(([key, name]) => [key, names.indexOf(name)]),
+  ) as Record<keyof typeof rideNowColumns, number>;
+  // (No control characters: the database refuses them in text.)
+  const cell = (row: string[], index: number) =>
+    index >= 0 ? (row[index] ?? "").replace(/[\u0000-\u001f]/g, " ").trim() : "";
+  const figure = (text: string) => {
+    const value = Number(text.replace(/,/g, ""));
+    return text !== "" && Number.isFinite(value) && value >= 0 ? value : null;
   };
+  const shipments: Shipment[] = [];
+  for (const row of rows.slice(head + 1)) {
+    // Under the shipments the file sums itself up: that is not a shipment.
+    if (/^export summary$/i.test(cell(row, 0))) break;
+    const tracking = cell(row, at.tracking).toUpperCase();
+    const said = cell(row, at.status);
+    if (!tracking && !said) continue;
+    const ref = cell(row, at.ref).toUpperCase().replace(/\s+/g, "");
+    const status = plainStatus(said);
+    const kind = theirKind(status);
+    const reason = cell(row, at.reason).slice(0, 80);
+    shipments.push({
+      ref,
+      number: foNumber(ref),
+      tracking,
+      status: status || "—",
+      kind,
+      cod: figure(cell(row, at.cod)),
+      // The day of the step their file speaks of: the day it was delivered
+      // or came back, else the day it was booked.
+      day:
+        (kind === "delivered" ? slashDay(cell(row, at.delivered)) : null) ??
+        (kind === "back" ? slashDay(cell(row, at.returned)) : null) ??
+        slashDay(cell(row, at.date)),
+      name: cell(row, at.name),
+      charge: figure(cell(row, at.fee)),
+      // (They do not count the times a driver went. A parcel that reached
+      // their warehouse did leave us: cancelled after that, it comes back.)
+      attempts: cell(row, at.warehouse) !== "" ? 1 : null,
+      back: false,
+      exchangeOf: null,
+      ...(reason ? { reason } : {}),
+    });
+    if (shipments.length > MAX_SHIPMENTS) {
+      return { error: "That file has too many rows to be the delivery company's export." };
+    }
+  }
+  if (shipments.length === 0) return unreadable;
+  // The same order booked twice: while they hold (or delivered) a parcel
+  // for it, a booking nobody collected is a spare one.
+  const held = new Set(
+    shipments.flatMap((one) => (one.number !== null && (one.kind === "out" || one.kind === "delivered") ? [one.number] : [])),
+  );
+  for (const one of shipments) {
+    if (one.kind === "waiting" && one.number !== null && held.has(one.number)) one.spare = true;
+  }
+  return shipments;
+}
+
+/* ---------- Reading the file, whoever it is from ---------- */
+
+export function readSnapshot(bytes: Uint8Array): Shipment[] | { error: string } {
+  // An Excel file is a zip (it starts with "PK"); RideNow's is plain text.
+  if (!(bytes.length > 4 && bytes[0] === 0x50 && bytes[1] === 0x4b)) return readRideNowExport(bytes);
   let rows: string[][];
   try {
     rows = readXlsx(bytes);
@@ -269,7 +393,7 @@ export async function compareSnapshot(shipments: Shipment[]): Promise<SnapshotRe
   const theirSide = (one: Shipment) => ({
     ref: one.ref || "no FO number",
     tracking: one.tracking,
-    status: one.status,
+    status: wording(one),
     cod: money(one.cod),
     day: one.day,
     name: one.name,

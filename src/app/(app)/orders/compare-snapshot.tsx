@@ -132,14 +132,14 @@ export function CompareSnapshot() {
               <span className="min-w-0 flex-1 text-xs text-stone-700">
                 {fileName
                   ? `${fileName}${result ? ` · ${result.shipments} shipments` : ""}`
-                  : "Download the Excel export of all your shipments from the delivery company's system, then choose it here. The file is only read, not kept."}
+                  : "Download the export of all your shipments from the delivery company's system (Turbo Dash: Excel, RideNow: CSV), then choose it here. The file is only read, not kept."}
               </span>
               <input
                 ref={input}
                 type="file"
-                accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv"
                 className="sr-only"
-                aria-label="The delivery company's Excel file"
+                aria-label="The delivery company's file"
                 onChange={(event) => {
                   const file = event.target.files?.[0];
                   if (file) compare(file);
@@ -147,7 +147,7 @@ export function CompareSnapshot() {
                 }}
               />
               <button type="button" disabled={reading} onClick={() => input.current?.click()} className="btn btn-sm">
-                {reading ? "Comparing…" : fileName ? "Choose another file" : "Choose the Excel file"}
+                {reading ? "Comparing…" : fileName ? "Choose another file" : "Choose the file"}
               </button>
             </div>
             {reading && (

@@ -18,7 +18,7 @@ export async function POST(request: Request) {
     return refuse("No file was sent.");
   }
   const file = form.get("file");
-  if (!(file instanceof File) || file.size === 0) return refuse("Choose the Excel file first.");
+  if (!(file instanceof File) || file.size === 0) return refuse("Choose the file first.");
   if (file.size > MAX_BYTES) return refuse("That file is too big to be a snapshot.");
   const shipments = readSnapshot(new Uint8Array(await file.arrayBuffer()));
   if ("error" in shipments) return refuse(shipments.error);

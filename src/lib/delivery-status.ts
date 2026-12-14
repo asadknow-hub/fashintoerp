@@ -14,7 +14,7 @@ import type { NoteKey, PlanLine, StatusMove, StatusPlan } from "@/lib/delivery-s
 import type { DeliveryStage } from "@/lib/delivery-stages";
 import { formatMoney, orderName } from "@/lib/format";
 import { forgetKept, undoExchange } from "@/lib/held-pieces";
-import { liveLines, type Shipment, theirKind } from "@/lib/snapshot";
+import { liveLines, type Shipment, theirKind, wording } from "@/lib/snapshot";
 import { changeStock, piecesShort, StockError } from "@/lib/stock";
 
 // "Delivery Status": the delivery company's own export of every shipment it
@@ -246,8 +246,11 @@ const among = (numbers: string[]) =>
 // the parcel's last word (a parcel that came back and was sent again is on
 // its way again).
 function lastWord(rows: Shipment[]) {
-  const live = rows.filter((row) => courierKind(row.status) !== "cancelled");
-  const lines = live.length > 0 ? live : rows;
+  // (A spare booking of an order they hold another parcel for says nothing.)
+  const real = rows.filter((row) => !row.spare);
+  const telling = real.length > 0 ? real : rows;
+  const live = telling.filter((row) => courierKind(row.status) !== "cancelled");
+  const lines = live.length > 0 ? live : telling;
   const latest = [...lines].sort(
     (a, b) =>
       (b.day ?? "").localeCompare(a.day ?? "") ||
@@ -436,7 +439,7 @@ async function study(
       orderId: order.id,
       customer: order.customer,
       was,
-      their: of.status,
+      their: wording(of),
       day: of.day,
       note: text,
     });
@@ -625,7 +628,7 @@ async function study(
       orderId: null,
       customer: one.name,
       was: "—",
-      their: one.status,
+      their: wording(one),
       day: one.day,
       note:
         one.number !== null
@@ -677,7 +680,7 @@ async function keepTheirWord(tx: Tx, seen: Moved[]) {
       from (values ${sql.join(
         part.map(
           (one) =>
-            sql`(${one.order.id}::uuid, ${one.their.status.slice(0, 120)}::text, ${one.kind}::text, ${one.their.day}::text)`,
+            sql`(${one.order.id}::uuid, ${wording(one.their).slice(0, 120)}::text, ${one.kind}::text, ${one.their.day}::text)`,
         ),
         sql`, `,
       )}) as v(id, status, kind, day)
@@ -1058,7 +1061,11 @@ export function guessCompany<T extends { id: string; name: string }>(shipments: 
       .filter(Boolean)
       .map((word) => word[0].toUpperCase())
       .join("");
-  const fits = companies.filter((company) => initials(company.name) === top[0]);
+  // ("RideNow", written as one word, is "RN" by its capitals.)
+  const capitals = (name: string) => name.replace(/[^A-Z]/g, "");
+  const fits = companies.filter(
+    (company) => initials(company.name) === top[0] || capitals(company.name) === top[0],
+  );
   return fits.length === 1 ? fits[0] : null;
 }
 

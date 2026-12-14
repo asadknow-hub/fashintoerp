@@ -1,0 +1,13 @@
+﻿"Date","Tracking","Seller ref","Recipient","Phone","Second phone","City","Address","Map URL","Map latitude","Map longitude","COD","COD status","Shipping fee","Driver collects shipping","Driver cash expected","Payable","Delivered date","Returned date","POD link","Reconciliation reference","Status","Failure reason","Driver","Warehouse","Service"
+"13/12/2026","RN90000001-1001","FO98111","Sample Person 1, Jr","+971500000000","","Abu Dhabi","Villa 1, ""Sample"" Street","","","","99.00","PENDING","15.00","No","99.00","84.00","","","","","CREATED","","","","STANDARD"
+"13/12/2026","RN90000002-1002","FO98112","Sample Person 2, Jr","+971500000001","","Abu Dhabi","Villa 2, ""Sample"" Street","","","","139.00","PENDING","15.00","No","139.00","124.00","","","","","OUT_FOR_DELIVERY","","Sample Driver","AUH-Sample","STANDARD"
+"13/12/2026","RN90000003-1003","FO98112","Sample Person 3, Jr","+971500000002","","Abu Dhabi","Villa 3, ""Sample"" Street","","","","139.00","PENDING","15.00","No","139.00","124.00","","","","","CREATED","","","","STANDARD"
+"13/12/2026","RN90000004-1004","FO98113","Sample Person 4, Jr","+971500000003","","Abu Dhabi","Villa 4, ""Sample"" Street","","","","159.00","PENDING","15.00","No","159.00","144.00","12/12/2026, 14:05:11","","","","DELIVERED","","Sample Driver","AUH-Sample","STANDARD"
+"13/12/2026","RN90000005-1005","FO98114","Sample Person 5, Jr","+971500000004","","Abu Dhabi","Villa 5, ""Sample"" Street","","","","99.00","PENDING","15.00","No","99.00","84.00","","","","","FAILED","No answer","Sample Driver","AUH-Sample","STANDARD"
+"13/12/2026","RN90000006-1006","FO98115","Sample Person 6, Jr","+971500000005","","Abu Dhabi","Villa 6, ""Sample"" Street","","","","99.00","PENDING","15.00","No","99.00","84.00","","","","","RECEIVED","Customer cancelled the order","Sample Driver","AUH-Sample","STANDARD"
+"13/12/2026","RN90000007-1007","FO98116","Sample Person 7, Jr","+971500000006","","Abu Dhabi","Villa 7, ""Sample"" Street","","","","69.00","PENDING","15.00","No","69.00","54.00","","","","","CANCELLED","","Sample Driver","AUH-Sample","STANDARD"
+"13/12/2026","RN90000008-1008","FO98198","Sample Person 8, Jr","+971500000007","","Abu Dhabi","Villa 8, ""Sample"" Street","","","","99.00","PENDING","15.00","No","99.00","84.00","","","","","AT_WAREHOUSE","","Sample Driver","AUH-Sample","STANDARD"
+
+"Export summary",""
+"Rows exported","8"
+"Raw COD total (all rows)","902.00"

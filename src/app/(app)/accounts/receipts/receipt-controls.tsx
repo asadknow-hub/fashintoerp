@@ -29,9 +29,9 @@ export type Payment = { day: string | null; method: "bank" | "cash" | null; proo
   amount?: string | null;
 };
 
-// The box that takes the PDF a delivery company sent. The file is read by
-// the system and opens as a statement "to check": nothing changes until it
-// is accepted there.
+// The box that takes the statement a delivery company sent (a PDF, or
+// RideNow's Excel sheet). The file is read by the system and opens as a
+// statement "to check": nothing changes until it is accepted there.
 export function UploadStatement({ companies }: { companies: { id: string; name: string }[] }) {
   const router = useRouter();
   const file = useRef<HTMLInputElement>(null);
@@ -44,6 +44,17 @@ export function UploadStatement({ companies }: { companies: { id: string; name: 
 
   const [picked, setPicked] = useState<string | null>(null);
   const [over, setOver] = useState(false);
+  // Who it is from. An Excel sheet is RideNow's, a PDF is not: choosing the
+  // file chooses the company with it (it can still be changed by hand).
+  const [from, setFrom] = useState(usual);
+  const rideNow = companies.find((company) => /ride[^a-z0-9]*now/i.test(company.name))?.id;
+  const chose = (name: string | undefined) => {
+    setPicked(name ?? null);
+    if (!name) return;
+    const sheet = /\.xlsx$/i.test(name);
+    if (sheet && rideNow) setFrom(rideNow);
+    else if (!sheet && from === rideNow) setFrom(usual === rideNow ? (companies.find((one) => one.id !== rideNow)?.id ?? usual) : usual);
+  };
 
   return (
     <form
@@ -78,8 +89,8 @@ export function UploadStatement({ companies }: { companies: { id: string; name: 
       }}
     >
       <div className="block min-w-0">
-        <span className="label">Upload Statement (PDF)</span>
-        {/* The whole strip is the file box: click it, or drop the PDF on it. */}
+        <span className="label">Upload Statement (PDF or Excel)</span>
+        {/* The whole strip is the file box: click it, or drop the file on it. */}
         <label
           data-drop
           onDragOver={(event) => {
@@ -93,7 +104,7 @@ export function UploadStatement({ companies }: { companies: { id: string; name: 
             const dropped = event.dataTransfer.files;
             if (!dropped.length || !file.current) return;
             file.current.files = dropped;
-            setPicked(dropped[0].name);
+            chose(dropped[0].name);
           }}
           className={
             "flex h-10 cursor-pointer items-center gap-2.5 rounded-lg border px-3 text-sm " +
@@ -105,7 +116,7 @@ export function UploadStatement({ companies }: { companies: { id: string; name: 
             <span className="min-w-0 truncate font-semibold text-stone-900">{picked}</span>
           ) : (
             <span className="min-w-0 truncate text-stone-600">
-              <b className="font-semibold text-brand">Choose PDF file</b> or drag and drop
+              <b className="font-semibold text-brand">Choose file</b> or drag and drop
             </span>
           )}
           <input
@@ -113,9 +124,9 @@ export function UploadStatement({ companies }: { companies: { id: string; name: 
             type="file"
             name="file"
             required
-            accept="application/pdf,.pdf"
-            aria-label="The statement they sent (PDF)"
-            onChange={(event) => setPicked(event.target.files?.[0]?.name ?? null)}
+            accept="application/pdf,.pdf,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            aria-label="The statement they sent (PDF or Excel)"
+            onChange={(event) => chose(event.target.files?.[0]?.name)}
             className="sr-only"
           />
         </label>
@@ -123,7 +134,7 @@ export function UploadStatement({ companies }: { companies: { id: string; name: 
       {companies.length > 0 ? (
         <label className="block">
           <span className="label">From</span>
-          <select name="companyId" defaultValue={usual} className="input h-10">
+          <select name="companyId" value={from} onChange={(event) => setFrom(event.target.value)} className="input h-10">
             {companies.map((company) => (
               <option key={company.id} value={company.id}>
                 {company.name}
@@ -132,7 +143,7 @@ export function UploadStatement({ companies }: { companies: { id: string; name: 
           </select>
         </label>
       ) : (
-        <input type="hidden" name="companyId" value={usual} />
+        <input type="hidden" name="companyId" value={from} />
       )}
       <button
         type="submit"
@@ -143,7 +154,7 @@ export function UploadStatement({ companies }: { companies: { id: string; name: 
       </button>
       <p className="flex items-start gap-1.5 text-xs text-stone-500 md:col-span-3">
         <Info className="mt-px size-3.5 shrink-0" />
-        Upload the PDF exactly as they sent it. It will be read line by line and matched against
+        Upload the file exactly as they sent it (Turbo Dash: PDF, RideNow: Excel). It will be read line by line and matched against
         your orders; nothing changes until you accept it.
       </p>
       {companies.length === 0 && (

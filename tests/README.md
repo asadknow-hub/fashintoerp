@@ -19,6 +19,14 @@ database. Run them before every change goes live.
 - `e2e-tickets.js` — Tickets (stock problems, complaints, requests,
   queries): making one, the duplicate warning, notes, photos, done and off
   hold, who can. It brings its own made-up orders and takes them out again.
+- `e2e-ridenow.js` — RideNow's own files: its settlement statement (an
+  Excel sheet) on Delivery Receipts, and its export of every shipment (a
+  CSV file) on Delivery Status and Compare Snapshot. It brings its own
+  made-up company and orders and takes them out again.
+- `sample-ridenow-statement.xlsx`, `sample-ridenow-statement-bad.xlsx`,
+  `sample-ridenow-shipments.csv` — made-up RideNow files, laid out like
+  the real ones (`make-ridenow-samples.py` builds them). Never put a real
+  one here: it holds customers' names and numbers.
 - `report-checks.js` — every tab of the Reports page, set against figures
   counted straight from the database. Both suites call it, each on the data
   it has at that point.

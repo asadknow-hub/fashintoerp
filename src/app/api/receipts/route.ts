@@ -4,15 +4,18 @@ import { deliveryCompanies, deliveryReceiptLines, deliveryReceipts } from "@/db/
 import { audit } from "@/lib/audit";
 import { getUser } from "@/lib/auth";
 import { formatMoney, isUuid } from "@/lib/format";
+import { awbFormatOf } from "@/lib/awb";
 import { orderFor, ordersByRef } from "@/lib/receipts";
+import { looksLikeXlsx, readRideNow } from "@/lib/ridenow";
 import { readTurboDash } from "@/lib/turbodash";
 
 const MAX_BYTES = 8 * 1024 * 1024;
 const refuse = (error: string, status = 400) => Response.json({ error }, { status });
 
-// Takes the PDF statement a delivery company sent, reads it, and keeps it as
-// a receipt "to check": nothing about any order changes until someone
-// accepts it on its page. Owners and the System Admin only.
+// Takes the statement a delivery company sent (Turbo Dash's PDF, or
+// RideNow's Excel sheet), reads it, and keeps it as a receipt "to check":
+// nothing about any order changes until someone accepts it on its page.
+// Owners and the System Admin only.
 export async function POST(request: Request) {
   const user = await getUser();
   if (!user) return refuse("Please sign in again.", 401);
@@ -26,7 +29,7 @@ export async function POST(request: Request) {
   }
   const file = form.get("file");
   const companyId = String(form.get("companyId") ?? "");
-  if (!(file instanceof File) || file.size === 0) return refuse("Choose the PDF statement first.");
+  if (!(file instanceof File) || file.size === 0) return refuse("Choose the statement first.");
   if (file.size > MAX_BYTES) return refuse("That file is too big to be a statement.");
   if (!isUuid(companyId)) return refuse("Choose the delivery company.");
   const [company] = await db
@@ -35,7 +38,19 @@ export async function POST(request: Request) {
     .where(eq(deliveryCompanies.id, companyId));
   if (!company) return refuse("That delivery company no longer exists.");
 
-  const statement = await readTurboDash(new Uint8Array(await file.arrayBuffer()));
+  // Whose statement it is shows in the file itself: RideNow sends an Excel
+  // sheet, Turbo Dash a PDF. It has to be the company that was chosen, or
+  // its lines would be settled under the wrong name.
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const fromRideNow = looksLikeXlsx(bytes);
+  const forRideNow = awbFormatOf(company.name) === "ridenow";
+  if (fromRideNow && !forRideNow) {
+    return refuse(`This is an Excel sheet, as RideNow sends it, but "${company.name}" is chosen. Choose RideNow under "From".`);
+  }
+  if (!fromRideNow && forRideNow) {
+    return refuse("RideNow's statement is an Excel sheet (.xlsx). Upload that file, or choose the company this file is from.");
+  }
+  const statement = fromRideNow ? readRideNow(bytes) : await readTurboDash(bytes);
   if ("error" in statement) return refuse(statement.error);
 
   const [already] = await db

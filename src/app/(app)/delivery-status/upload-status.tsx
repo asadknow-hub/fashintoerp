@@ -244,14 +244,14 @@ export function UploadStatus({ companies }: { companies: { id: string; name: str
                           </>
                         )
                       : file.name
-                    : "Download the Excel export of all your shipments from the delivery company's system, then choose it here. The file is only read, not kept."}
+                    : "Download the export of all your shipments from the delivery company's system (Turbo Dash: Excel, RideNow: CSV), then choose it here. The file is only read, not kept."}
                 </span>
                 <input
                   ref={input}
                   type="file"
-                  accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                  accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv"
                   className="sr-only"
-                  aria-label="The delivery company's Excel file"
+                  aria-label="The delivery company's file"
                   onChange={(event) => {
                     const chosen = event.target.files?.[0];
                     if (chosen) {
@@ -268,7 +268,7 @@ export function UploadStatus({ companies }: { companies: { id: string; name: str
                     onClick={() => input.current?.click()}
                     className={file ? "btn-secondary btn-sm" : "btn btn-sm"}
                   >
-                    {file ? "Choose another file" : "Choose the Excel file"}
+                    {file ? "Choose another file" : "Choose the file"}
                   </button>
                 )}
               </div>
