@@ -7,6 +7,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { confirmBox } from "@/components/ask";
 import { Modal } from "@/components/modal";
+import { awbPicked, setAwbSelect } from "./awb-select";
 import { assignFromMap, type BoardMapState, boardMapState, type MapOrder, type MapSpot } from "./board-map-actions";
 
 const few = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -25,6 +26,8 @@ export function BoardMap() {
   const [error, setError] = useState<string | null>(null);
   const [said, setSaid] = useState<{ ok: string; errors: string[] } | null>(null);
   const [ticked, setTicked] = useState<Set<string>>(new Set());
+  // It was opened with orders ticked on the board (said until the ticks are changed).
+  const [fromBoard, setFromBoard] = useState(false);
   // The dot that was clicked: only its orders are listed.
   const [spot, setSpot] = useState<string | null>(null);
   const [to, setTo] = useState("");
@@ -45,7 +48,9 @@ export function BoardMap() {
     setState(null);
     setError(null);
     setSaid(null);
-    setTicked(new Set());
+    // (The orders ticked on the board are ticked here to start with.)
+    setTicked(new Set(awbPicked()));
+    setFromBoard(awbPicked().length > 0);
     setSpot(null);
     setTo("");
     setDoubts(false);
@@ -57,6 +62,7 @@ export function BoardMap() {
   const inSpot = (key: string) => orders.filter((order) => (order.spot ?? OFF) === key);
   const tick = (ids: string[], add: boolean) => {
     setSaid(null);
+    setFromBoard(false);
     setTicked((now) => {
       const next = new Set(now);
       for (const id of ids) {
@@ -134,6 +140,9 @@ export function BoardMap() {
           errors: result.errors,
         });
         setTicked(new Set());
+        setFromBoard(false);
+        // (The board's ticks have done their work.)
+        if (result.done > 0) setAwbSelect(false);
         setSpot(null);
         setState(await boardMapState());
       } catch {
@@ -213,6 +222,11 @@ export function BoardMap() {
                   {tickedNow.length > 0 && (
                     <p className="mt-0.5 text-xs text-stone-600" data-map-where>
                       {places(tickedNow)}
+                    </p>
+                  )}
+                  {fromBoard && tickedNow.length > 0 && (
+                    <p className="mt-0.5 text-xs font-semibold text-brand-700" data-map-board>
+                      These are the orders you ticked on the board.
                     </p>
                   )}
                   <div className="mt-2 flex gap-2">

@@ -21,7 +21,7 @@ import { Fragment, useEffect, useState, useTransition } from "react";
 import { ageShort } from "@/lib/format";
 import { setOrderProgress } from "./actions";
 import { type Company, type OrderCard, type Stage, StepsModal, type Way } from "./order-actions";
-import { awbRound, setAwbSelect, useAwbSelect } from "./awb-select";
+import { awbRound, setAwbPicked, setAwbSelect, useAwbSelect } from "./awb-select";
 import { printOwnAwbs } from "./own-awb-actions";
 import { StockListButton } from "./stock-list";
 import { packable } from "./stock-list-actions";
@@ -372,6 +372,11 @@ export function OrderBoard({
   const tickedNow = selecting
     ? [NEW, PREPARE, HOLD, RIDERS].flatMap(laneOrder).filter((card) => canTick(card) && ticked.has(card.id))
     : [];
+  // The board's other tools (Export for AWB, the Map) open with these.
+  const tickedKey = tickedNow.map((card) => card.id).join(",");
+  useEffect(() => {
+    setAwbPicked(tickedKey ? tickedKey.split(",") : []);
+  }, [tickedKey]);
 
   // What a list answers when a row is dragged over it and dropped on it.
   const zone = (lane: Lane) => ({
@@ -475,6 +480,10 @@ export function OrderBoard({
               // ("Assigned for AWB" counts the ones that were packed from it
               // too: they are in their rider's or company's list by now.)
               ids={(lane.prepare ? [...mine, ...inLane(RIDERS), ...inLane(COMPANY)] : mine).map((card) => card.id)}
+              // (With orders of it ticked on the board, it is about those.)
+              picked={(lane.prepare ? [...mine, ...inLane(RIDERS), ...inLane(COMPANY)] : mine)
+                .filter((card) => selecting && canTick(card) && ticked.has(card.id))
+                .map((card) => card.id)}
               onTick={
                 tickable.length > 0
                   ? (ids) => tickForAwb(ids.filter((id) => tickable.includes(id)))
@@ -856,6 +865,11 @@ export function OrderBoard({
                   ? "Tick the orders on the board."
                   : `${tickedNow.length} ${tickedNow.length === 1 ? "order" : "orders"} ticked`}
               </span>
+              {tickedNow.length > 0 && (
+                <span className="block text-[11px] text-stone-500 max-md:hidden" data-board-print-also>
+                  Export for AWB, Map and the stock lists open with these.
+                </span>
+              )}
             </span>
             <span className="ml-auto flex items-center gap-2">
               <button

@@ -1,11 +1,12 @@
 "use client";
 
-import { Check, Download, FileSpreadsheet, LoaderCircle, TriangleAlert } from "lucide-react";
+import { Check, Download, FileSpreadsheet, ListChecks, LoaderCircle, PauseCircle, TriangleAlert } from "lucide-react";
 import { useEffect, useState, useTransition } from "react";
 import { confirmBox } from "@/components/ask";
 import { IntentLink as Link } from "@/components/intent-link";
 import { Modal } from "@/components/modal";
 import { type AwbState, awbFileAgain, awbState, cancelAwb, confirmAwb, exportAwb } from "./awb-actions";
+import { awbPicked, setAwbSelect } from "./awb-select";
 
 // What opens the pop-up from somewhere else on the page (the line that says
 // an export is waiting to be confirmed).
@@ -91,6 +92,15 @@ function Line({
           </Link>
           <span className="font-semibold">{order.customer}</span>
           <Place city={order.city} area={order.area} />
+          {"held" in order && order.held && (
+            <span
+              data-awb-held
+              title="Its packing is on hold: it is in the board's “On hold for packing”"
+              className="flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-[11px] leading-none font-bold text-amber-900"
+            >
+              <PauseCircle className="size-3" /> On hold
+            </span>
+          )}
           {"with" in order && order.with && (
             <span
               data-awb-with
@@ -113,13 +123,16 @@ function Line({
 }
 
 // The lists of the pop-up, named as the board names them.
-type Tab = "new" | "hold" | "riders" | "assigned";
+type Tab = "new" | "riders" | "assigned";
 
 // "Export for AWB" on the Order Board: the New orders as the file the
 // delivery company's system takes in one upload (each company has its own),
 // and, once that upload is done, the step that moves them to "Assigned to
-// Delivery Companies". The orders are shown list by list, as on the board,
-// each with its city, and can be narrowed to some cities.
+// Delivery Companies". The orders nobody has yet are one list: the New ones,
+// then the ones whose packing is on hold (marked, and not ticked to start
+// with), so that none is overlooked and all can go into one file. Orders
+// ticked on the board are the ones ticked here, at the top of the list. Each order has its city,
+// and the list can be narrowed to some cities.
 export function ExportAwb({ waiting }: { waiting: number }) {
   const [open, setOpen] = useState(false);
   const [state, setState] = useState<AwbState | null>(null);
@@ -131,18 +144,33 @@ export function ExportAwb({ waiting }: { waiting: number }) {
   const [tab, setTab] = useState<Tab>("new");
   const [cities, setCities] = useState<Set<string>>(new Set());
   const [companyId, setCompanyId] = useState("");
+  // Opened with orders ticked on the board: how many of them are ticked
+  // here, and how many are not New any more (so not in the list).
+  const [board, setBoard] = useState<{ here: number; other: number; ids: Set<string> } | null>(null);
   const [working, work] = useTransition();
 
-  const load = () =>
+  // (`fromBoard`: the orders ticked on the board when the pop-up was opened.)
+  const load = (fromBoard: readonly string[] = []) =>
     work(async () => {
       try {
         const next = await awbState();
         setState(next);
+        const mine = next.waiting ? [] : fromBoard.filter((id) => next.fresh.some((order) => order.id === id));
+        setBoard(
+          !next.waiting && fromBoard.length > 0
+            ? { here: mine.length, other: fromBoard.length - mine.length, ids: new Set(mine) }
+            : null,
+        );
         // Ticked to start with: every order of the export that waits; else
-        // the New ones (not the ones whose packing is on hold).
+        // the ones ticked on the board; else the New ones (not the ones
+        // whose packing is on hold).
         setOn(
           new Set(
-            (next.waiting ? next.waiting.orders : next.fresh.filter((order) => !order.held)).map((order) => order.id),
+            next.waiting
+              ? next.waiting.orders.map((order) => order.id)
+              : mine.length > 0
+                ? mine
+                : next.fresh.filter((order) => !order.held).map((order) => order.id),
           ),
         );
         setCities(new Set());
@@ -161,7 +189,7 @@ export function ExportAwb({ waiting }: { waiting: number }) {
     setError(null);
     setSaid(null);
     setTab("new");
-    load();
+    load(awbPicked());
   };
   useEffect(() => {
     window.addEventListener(OPEN, show);
@@ -179,11 +207,15 @@ export function ExportAwb({ waiting }: { waiting: number }) {
   const tabs: { key: Tab; title: string; orders: (Row | Booked)[]; ticks: boolean }[] =
     state && !state.waiting
       ? [
-          { key: "new" as const, title: "New", orders: state.fresh.filter((order) => !order.held), ticks: true },
           {
-            key: "hold" as const,
-            title: "On hold for packing",
-            orders: state.fresh.filter((order) => order.held),
+            key: "new" as const,
+            title: state.fresh.some((order) => order.held) ? "New and On hold" : "New",
+            // (The ones ticked on the board first; the ones on hold after the others.)
+            orders: [
+              ...state.fresh.filter((order) => board?.ids.has(order.id)),
+              ...state.fresh.filter((order) => !board?.ids.has(order.id) && !order.held),
+              ...state.fresh.filter((order) => !board?.ids.has(order.id) && order.held),
+            ],
             ticks: true,
           },
           { key: "riders" as const, title: "Assigned to Riders", orders: state.riders, ticks: false },
@@ -203,6 +235,10 @@ export function ExportAwb({ waiting }: { waiting: number }) {
   // What goes into the file (or is confirmed): the ticked orders of the list
   // on the screen, and no other.
   const ticked = ticks ? list.filter((order) => !problemOf(order) && on.has(order.id)) : [];
+  // The ones of the list whose packing is on hold, and those of them that
+  // could be ticked and are not.
+  const onHold = step === 1 && ticks ? list.filter((order) => "held" in order && order.held) : [];
+  const holdLeft = onHold.filter((order) => !problemOf(order) && !on.has(order.id));
   const tick = (ids: string[], add: boolean) =>
     setOn((now) => {
       const next = new Set(now);
@@ -370,6 +406,53 @@ export function ExportAwb({ waiting }: { waiting: number }) {
                 ))}
               </div>
             )}
+            {step === 1 && board && showing?.key === "new" && (
+              <p
+                data-awb-board
+                className="flex items-start gap-2 rounded-xl border border-brand-200 bg-brand-50 px-3 py-2 text-xs font-semibold text-brand-700"
+              >
+                <ListChecks className="mt-px size-4 shrink-0" />
+                <span>
+                  {board.here > 0
+                    ? `Ticked here: the ${board.here} ${board.here === 1 ? "order" : "orders"} you ticked on the board.`
+                    : "None of the orders you ticked on the board is New, so the New orders are ticked as usual."}
+                  {board.other > 0 &&
+                    ` ${board.other} ${board.other === 1 ? "order" : "orders"} you ticked ${board.other === 1 ? "is" : "are"} already given out: not in this list.`}
+                </span>
+              </p>
+            )}
+            {onHold.length > 0 && (
+              <p
+                data-awb-hold-note
+                className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-950"
+              >
+                <PauseCircle className="size-4 shrink-0" />
+                <span className="min-w-0 flex-1">
+                  {onHold.length} {onHold.length === 1 ? "order is" : "orders are"} on hold for packing (marked “On
+                  hold”)
+                  {holdLeft.length === 0
+                    ? "."
+                    : holdLeft.length === onHold.length
+                      ? ": not ticked."
+                      : `. ${holdLeft.length} of them ${holdLeft.length === 1 ? "is" : "are"} not ticked.`}
+                </span>
+                {holdLeft.length > 0 && (
+                  <button
+                    type="button"
+                    data-awb-hold-tick
+                    onClick={() =>
+                      tick(
+                        holdLeft.map((order) => order.id),
+                        true,
+                      )
+                    }
+                    className="cursor-pointer underline"
+                  >
+                    Tick {holdLeft.length === 1 ? "it" : `the ${holdLeft.length}`} too
+                  </button>
+                )}
+              </p>
+            )}
             {state && list.length === 0 && !said && (
               <p className="py-6 text-center text-stone-600" data-awb-none>
                 There are no New orders to export.
@@ -519,6 +602,8 @@ export function ExportAwb({ waiting }: { waiting: number }) {
                       if ("error" in file) return setError(file.error);
                       save(file.file, file.name);
                       setSaid(null);
+                      // (The board's ticks have done their work.)
+                      setAwbSelect(false);
                       load();
                     })
                   }

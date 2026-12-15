@@ -1467,15 +1467,22 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await box.waitFor();
     const tabOf = (key) => boss.locator(`[data-awb] [data-awb-tab="${key}"]`);
     const tabNames = (await boss.locator("[data-awb] [data-awb-tab]").allInnerTexts()).map((name) => name.replace(/\s*\(\d+\)$/, "")).join("|");
-    const newTab = (await lineOf("FO952").count()) === 1 && (await lineOf("FO955").count()) === 0 && (await lineOf("FO951").count()) === 0;
+    // (the one on hold is in the same list as the New ones: at its end, marked, and not ticked)
+    const newTab = (await lineOf("FO952").count()) === 1 && (await lineOf("FO955").count()) === 1 && (await lineOf("FO951").count()) === 0;
+    const heldLine = `${await boss.locator("[data-awb] [data-awb-order]").last().getAttribute("data-awb-order")}|${await flat(lineOf("FO955").locator("[data-awb-held]"))}|${await lineOf("FO952").locator("[data-awb-held]").count()}|${await lineOf("FO955").locator("input").isChecked()}|${await lineOf("FO952").locator("input").isChecked()}`;
+    const holdNote = await flat(boss.locator("[data-awb-hold-note]"));
+    const countWithout = await flat(boss.locator("[data-awb-count]"));
+    await boss.locator("[data-awb-hold-tick]").click();
+    const holdTicked = `${await lineOf("FO955").locator("input").isChecked()}|${await flat(boss.locator("[data-awb-hold-note]"))}|${await boss.locator("[data-awb-hold-tick]").count()}`;
+    const countWith = await flat(boss.locator("[data-awb-count]"));
+    await lineOf("FO955").locator("input").uncheck();
     const cityOf = async (ref) => flat(lineOf(ref).locator("[data-awb-city]"));
     const citiesSaid = (await cityOf("FO952")) + "|" + (await cityOf("FO956"));
-    await tabOf("hold").click();
-    const holdTab = (await lineOf("FO955").count()) === 1 && (await lineOf("FO952").count()) === 0 && !(await lineOf("FO955").locator("input").isChecked()) && (await flat(boss.locator("[data-awb-count]"))).startsWith("0 of ") && (await boss.locator("[data-awb-download]").isDisabled());
+    const holdTab = heldLine === "FO955|On hold|0|false|true" && holdNote === "1 order is on hold for packing (marked “On hold”): not ticked. Tick it too" && holdTicked === "true|1 order is on hold for packing (marked “On hold”).|0" && Number(countWith.split(" ")[0]) === Number(countWithout.split(" ")[0]) + 1 && (await tabOf("hold").count()) === 0;
     await tabOf("assigned").click();
     const given = lineOf("FO951");
     const assignedTab = (await given.count()) === 1 && (await given.locator("input").count()) === 0 && (await flat(given.locator("[data-awb-with]"))) === firstCompany && (await cityOf("FO951")) === "Dubai" && (await flat(boss.locator("[data-awb-shown]"))).includes("already given out") && (await boss.locator("[data-awb-download]").isDisabled());
-    check("awb: the pop-up shows the board's lists one at a time: New, On hold (not ticked), and what is already given out (only shown)", tabNames.startsWith("New|On hold for packing|") && tabNames.endsWith("Assigned to Delivery Companies") && newTab && holdTab && assignedTab, `${tabNames} ${newTab} ${holdTab} ${assignedTab}`);
+    check("awb: the orders nobody has yet are one list: the New ones, then the ones on hold for packing (marked, not ticked, one click ticks them too); what is already given out is only shown", tabNames.startsWith("New and On hold|") && tabNames.endsWith("Assigned to Delivery Companies") && newTab && holdTab && assignedTab, `${tabNames} ${newTab} ${assignedTab} | ${heldLine} | ${holdNote} | ${holdTicked} | ${countWithout} | ${countWith}`);
     await tabOf("new").click();
     // narrowed to a city: only its orders are on the screen, and only they would go into the file
     await boss.locator('[data-awb] [data-awb-city-pick="Abu Dhabi"]').click();
@@ -4297,6 +4304,53 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       const back = `${await tickedNames()} / ${await newList.locator("[data-board-ticks-ready]").count()}`;
       await board.locator('[data-column="hold"] [data-board-ticks-ready]').click();
       const both = `${await tickedNames()} / ${await flat(bar.locator("[data-board-print-count]"))}`;
+      // The ticks are not only for printing: the board's other tools open with them.
+      // (FOPACK1 of New and FOPACK3 of On hold are ticked.)
+      {
+        sql(`update orders set country = 'United Arab Emirates', city = 'Dubai', area = 'Marina', street = 'Tower 1' where id in (${all})`);
+        // (An export left waiting by an earlier check is put aside meanwhile.)
+        const leftWaiting = sql("select id from orders where awb_exported_at is not null").split("\n").filter(Boolean).map((id) => `'${id}'`).join(", ");
+        sql("update orders set awb_exported_at = null where awb_exported_at is not null");
+        const also = await flat(bar.locator("[data-board-print-also]"));
+        // "What can be packed" of New: about the ticked one only, until the whole list is asked for.
+        await openList("new");
+        const narrow = `${await flat(box.locator("[data-stock-list-narrow]"))} / ${(await flat(box)).includes("New · 1 of 1 order can be packed from the shelf")} / ${await ordersSaid()}`;
+        await box.locator("[data-stock-list-whole]").click();
+        await box.locator("[data-stock-list-narrow]").waitFor({ state: "detached" });
+        await box.locator("[data-pack-tab]").first().waitFor();
+        const whole = (await flat(box)).includes("New · 1 of 2 orders can be packed from the shelf");
+        await shut();
+        // The Map: the ticked orders are ticked there.
+        await boss.locator("main:visible [data-board-map]").click();
+        await box.locator("[data-map-chosen]").waitFor();
+        const onMap = `${await flat(box.locator("[data-map-chosen]"))} / ${await flat(box.locator("[data-map-board]"))}`;
+        await shut();
+        // Export for AWB: only the ticked ones are ticked, the one on hold among them.
+        await boss.locator("main:visible [data-export-awb]").click();
+        await box.locator('[data-awb][data-awb-step="1"]').waitFor();
+        const tickedThere = (await box.locator("[data-awb-order]:has(input:checked)").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-awb-order")))).join() + "|" + (await box.locator("[data-awb-order]").evaluateAll((rows) => rows.slice(0, 2).map((row) => row.getAttribute("data-awb-order")))).join();
+        const boardSaid = `${await flat(box.locator("[data-awb-board]"))} / ${await flat(box.locator("[data-awb-count]"))} / ${await flat(box.locator('[data-awb-order="FOPACK3"] [data-awb-held]'))} / ${await flat(box.locator("[data-awb-download]"))}`;
+        // Downloaded: the two are exported, and the ticks on the board have done their work.
+        await Promise.all([boss.waitForEvent("download"), box.locator("[data-awb-download]").click()]);
+        await box.locator('[data-awb][data-awb-step="2"]').waitFor();
+        const exported = sql("select string_agg(tracking_number, ',' order by tracking_number) from orders where status = 'new' and awb_exported_at is not null");
+        await bar.waitFor({ state: "detached" });
+        await box.locator("[data-awb-cancel]").click();
+        await boss.locator("[data-ask]").waitFor();
+        await boss.locator("[data-ask] [data-ask-yes]").click();
+        await box.locator("[data-awb-said]").waitFor();
+        await shut();
+        check("board: the orders ticked on the board are the ones the other tools open with: 'What can be packed' is about them (or the whole list), the Map has them ticked, and Export for AWB has only them ticked, at the top of its list, an order on hold too; after the export the ticking is over",
+          also === "Export for AWB, Map and the stock lists open with these." && narrow === "Only the 1 order ticked on the board. Show the whole list (3) / true / FOPACK1 · Pack Customer 2 pieces 2 × Pack Test Dress · M" && whole && onMap === "2 orders ticked / These are the orders you ticked on the board." && tickedThere === "FOPACK1,FOPACK3|FOPACK1,FOPACK3" && /^Ticked here: the 2 orders you ticked on the board\. \/ 2 of \d+ orders ticked \/ On hold \/ Download .+ for 2 orders$/.test(boardSaid) && exported === "FOPACK1,FOPACK3" && sql("select count(*) from orders where awb_exported_at is not null") === "0",
+          [also, narrow, whole, onMap, tickedThere, boardSaid, exported].join(" | "));
+        if (leftWaiting) sql(`update orders set awb_exported_at = now() where id in (${leftWaiting})`);
+        // (ticked again, as they were)
+        await openList("new");
+        await box.locator("[data-pack-tick]").click();
+        await box.waitFor({ state: "hidden" });
+        await bar.waitFor();
+        await board.locator('[data-column="hold"] [data-board-ticks-ready]').click();
+      }
       await bar.locator("[data-board-print-done]").click();
       await bar.waitFor({ state: "detached" });
       check("board, what can be packed: 'Tick these on the board for AWB' turns the tick boxes on with those orders ticked; each row says if it can be packed, and a list can tick only the ones that can",

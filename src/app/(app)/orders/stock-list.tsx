@@ -18,10 +18,14 @@ const few = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : ma
 export function StockListButton({
   column,
   ids,
+  picked = [],
   onTick,
 }: {
   column: string;
   ids: string[];
+  // The ones of them that are ticked on the board: with any, the list is
+  // about those (and can be widened to all of them).
+  picked?: string[];
   // Ticks these orders on the board, to print their airway bills (only on a
   // list whose orders can have our own airway bill).
   onTick?: (ids: string[]) => void;
@@ -34,16 +38,20 @@ export function StockListButton({
   // that can be packed.
   const [onlyReady, setOnlyReady] = useState(false);
   const [, load] = useTransition();
+  // How many ticked orders the list is narrowed to (0: it is the whole list).
+  const [narrow, setNarrow] = useState(0);
 
-  const show = () => {
+  const show = (whole = false) => {
+    const wanted = picked.length > 0 && !whole ? picked : ids;
     setOpen(true);
     setList(null);
     setError(null);
     setTab("ready");
     setOnlyReady(false);
+    setNarrow(wanted === picked ? picked.length : 0);
     load(async () => {
       try {
-        const found = await stockList(ids);
+        const found = await stockList(wanted);
         setList(found);
         // Nothing can be packed: straight to what is missing.
         if (found.ready.length === 0 && found.short.length > 0) setTab("short");
@@ -76,7 +84,7 @@ export function StockListButton({
       <button
         type="button"
         data-stock-list-button
-        onClick={show}
+        onClick={() => show()}
         aria-label={`${column}: what can be packed`}
         title="What can be packed from the shelf"
         className="-my-1 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md bg-white/70 text-stone-700 shadow-sm hover:bg-white hover:text-stone-900"
@@ -104,6 +112,24 @@ export function StockListButton({
               {error && (
                 <p role="alert" className="font-semibold text-rose-700">
                   {error}
+                </p>
+              )}
+              {narrow > 0 && (
+                <p
+                  data-stock-list-narrow
+                  className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-brand-200 bg-brand-50 px-3 py-2 text-xs font-semibold text-brand-700"
+                >
+                  <span className="min-w-0 flex-1">
+                    Only the {few(narrow, "order", "orders")} ticked on the board.
+                  </span>
+                  <button
+                    type="button"
+                    data-stock-list-whole
+                    onClick={() => show(true)}
+                    className="cursor-pointer underline"
+                  >
+                    Show the whole list ({ids.length})
+                  </button>
                 </p>
               )}
               {list === null && !error && (
