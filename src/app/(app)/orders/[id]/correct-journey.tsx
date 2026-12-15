@@ -75,6 +75,9 @@ export function CorrectJourney({
   currency: string;
 }) {
   const [open, setOpen] = useState(false);
+  // The state the pop-up was opened on: if someone else moves the order
+  // meanwhile, saving stays refused until it is opened again.
+  const [was, setWas] = useState(status);
   const [result, save, saving] = useActionState(correctJourney.bind(null, orderId), null);
   const [, startTransition] = useTransition();
   const [seen, setSeen] = useState(result);
@@ -96,6 +99,7 @@ export function CorrectJourney({
     setOut(sentOut);
     setOpened(cancelFee !== null);
     setFee(null);
+    setWas(status);
     setOpen(true);
   };
 
@@ -164,7 +168,7 @@ export function CorrectJourney({
                 startTransition(() => save(data));
               }}
             >
-              <input type="hidden" name="was" value={status} />
+              <input type="hidden" name="was" value={was} />
               {exchangedWith && <input type="hidden" name="separate" value="on" />}
               <div className="space-y-3 p-4 text-sm">
                 {exchangedWith && (

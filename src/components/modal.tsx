@@ -46,7 +46,9 @@ export function Modal({
       data-modal
       className="fixed inset-0 z-50 flex cursor-default items-start justify-center overflow-y-auto bg-stone-900/45 p-3 max-sm:items-end max-sm:p-0 sm:p-6"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        // (A press on this layer's own scrollbar, when the pop-up is taller
+        // than the window, is not a press beside the pop-up.)
+        if (event.target === event.currentTarget && event.clientX < event.currentTarget.clientWidth) onClose();
       }}
     >
       <div

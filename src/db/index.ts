@@ -106,12 +106,16 @@ export const connectionLost = (error: unknown) => LOST.has(causeOf(error)?.code 
 export const cancelled = (error: unknown) => causeOf(error)?.code === "57014";
 
 // Drops every connection this copy of the app holds, so the next question
-// opens new ones. Questions still being answered get a few seconds.
-function reconnect() {
+// opens new ones. Questions still being answered get a few seconds; after
+// a mere lull they get as long as a long piece of work takes (the daily
+// safety copy, a big file being applied), since nothing is known to be
+// wrong with their connection: only the idle ones are in doubt, and those
+// close at once.
+function reconnect(grace = 5) {
   const old = globalForDb.pg;
   globalForDb.pg = undefined;
   globalForDb.orm = undefined;
-  if (old) void old.end({ timeout: 5 }).catch(() => {});
+  if (old) void old.end({ timeout: grace }).catch(() => {});
 }
 
 // For questions that only read, and so can safely be asked twice: if the
@@ -141,7 +145,7 @@ export async function readAgain<T>(read: () => Promise<T>): Promise<T> {
     // (Marked at once, so the questions asked alongside this one don't each
     // replace the connections again.)
     globalForDb.lastAnswer = sinceStart();
-    reconnect();
+    reconnect(120);
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {

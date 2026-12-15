@@ -441,6 +441,9 @@ export function EditOrder({
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  // The state the order was in when deleting was asked for: if someone else
+  // moves it meanwhile, the delete stays refused until it is asked again.
+  const [deleteWas, setDeleteWas] = useState(status);
   const [result, save, saving] = useActionState(editOrder.bind(null, orderId), null);
   // What the last save said when the pop-up was opened: only what a save
   // says after that is shown (an old refusal is not, on opening it again).
@@ -494,6 +497,7 @@ export function EditOrder({
           data-delete-order-button
           onClick={() => {
             setOpen(true);
+            setDeleteWas(status);
             setDeleting(true);
           }}
           className="btn-secondary btn-sm whitespace-nowrap text-rose-700"
@@ -517,7 +521,7 @@ export function EditOrder({
       {open && deleting && (
         <Modal title={`Delete Order ${name}?`} onClose={close}>
           <form onSubmit={send(remove, removing || !!gone?.go)} data-delete-order>
-            <input type="hidden" name="was" value={status} />
+            <input type="hidden" name="was" value={deleteWas} />
             <div className="space-y-3 p-4 text-sm">
               <p className="rounded-lg bg-rose-50 px-3 py-2 text-rose-800">
                 This removes the order for good, with everything recorded on it. It can&apos;t be
@@ -677,7 +681,10 @@ export function EditOrder({
               {canDelete && (
                 <button
                   type="button"
-                  onClick={() => setDeleting(true)}
+                  onClick={() => {
+                    setDeleteWas(status);
+                    setDeleting(true);
+                  }}
                   className="btn-secondary text-rose-700"
                 >
                   <Trash2 className="size-4" /> Delete Order

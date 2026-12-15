@@ -7,6 +7,7 @@ import { confirmBox } from "@/components/ask";
 import { CopyButton } from "@/components/copy-button";
 import { Modal } from "@/components/modal";
 import { type CancelReason, cancelReasonLabel, cancelReasons } from "@/lib/cancel-words";
+import { plainNumber } from "@/lib/format";
 import {
   type HeldPiece,
   paidForPicked,
@@ -243,6 +244,17 @@ export function StepsModal({
   onClose: () => void;
 }) {
   const [result, run, pending] = useActionState(setOrderProgress.bind(null, order.id), null);
+  // The state the pop-up was opened on. The ticks below are from then too,
+  // so if someone else moves the order meanwhile, saving stays refused until
+  // the pop-up is opened again (the page under it may refresh; this does not).
+  const [openedOn] = useState(order.status);
+  // Likewise who it was with, and whether it was packed or on hold: someone
+  // else (a packer's scan, say) may change those while this is open.
+  const [openedWith] = useState({
+    carrier: `${order.companyId ?? ""}|${order.riderId ?? ""}`,
+    packed: !!order.packing?.packedAt,
+    hold: !!order.packing?.holdAt,
+  });
   const [returned, sendBack, returning] = useActionState(createReturn.bind(null, order.id), null);
   const [cancelled, cancel, cancelling] = useActionState(cancelOrder.bind(null, order.id), null);
   const [seen, setSeen] = useState({ result, returned, cancelled });
@@ -333,6 +345,8 @@ export function StepsModal({
   const [cancelFee, setCancelFee] = useState<string | null>(null);
   // Why it is cancelled: one of the presets, chosen before it can be.
   const [why, setWhy] = useState<CancelReason | null>(null);
+  // (Kept while the pop-up is open: going Back and choosing again keeps it.)
+  const [whyNote, setWhyNote] = useState("");
 
   // Saved: the page behind already shows the change.
   if (result !== seen.result || returned !== seen.returned || cancelled !== seen.cancelled) {
@@ -371,8 +385,9 @@ export function StepsModal({
   // A return: the customer is paid back what they paid, less the part of
   // the delivery cost they cover; the company's charge for the trip comes
   // off the payout; the gap between the two is what the return costs.
-  const covers = Math.max(Number(returnFeeShown) || 0, 0);
-  const tripCost = Math.max(Number(returnChargeShown) || 0, 0);
+  // (Read as the server reads them: "12,5" is twelve and a half.)
+  const covers = Math.max(Number(plainNumber(returnFeeShown)) || 0, 0);
+  const tripCost = Math.max(Number(plainNumber(returnChargeShown)) || 0, 0);
   const pieces = held && !("error" in held) ? held.pieces : [];
   const paidInAll = held && !("error" in held) ? held.paid : order.paid;
   const picked = new Map(Object.entries(picks).filter(([, count]) => count > 0));
@@ -613,6 +628,8 @@ export function StepsModal({
                 <input
                   name="note"
                   aria-label="Why it is cancelled"
+                  value={whyNote}
+                  onChange={(event) => setWhyNote(event.target.value)}
                   maxLength={200}
                   placeholder="Write why, in a few words"
                   autoFocus
@@ -696,7 +713,8 @@ export function StepsModal({
           startTransition(() => run(data));
         }}
       >
-        <input type="hidden" name="was" value={order.status} />
+        <input type="hidden" name="was" value={openedOn} />
+        <input type="hidden" name="wasCarrier" value={openedWith.carrier} />
         <div className={facts ? "md:grid md:grid-cols-2 md:divide-x md:divide-stone-200" : ""}>
         {facts && <Facts order={order} facts={facts} />}
         <div className="space-y-2.5 p-4 text-sm">
@@ -867,6 +885,8 @@ export function StepsModal({
           {order.packing && order.dispatchedAt === null && (
             <div data-packing className="grid grid-cols-2 gap-2">
               <input type="hidden" name="packing" value="1" />
+              <input type="hidden" name="wasPacked" value={openedWith.packed ? "1" : "0"} />
+              <input type="hidden" name="wasHold" value={openedWith.hold ? "1" : "0"} />
               <div data-tile onClick={tile} className={row + press + (packed ? " border-emerald-300 bg-emerald-50/70" : "")}>
                 <input
                   id={`packed-${order.id}`}

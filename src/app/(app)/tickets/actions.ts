@@ -1,13 +1,13 @@
 "use server";
 
-import { and, eq, ilike, inArray, ne, or, sql } from "drizzle-orm";
+import { and, eq, ilike, inArray, like, ne, or, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { customers, orders, ticketNotes, ticketPhotos, tickets, users } from "@/db/schema";
+import { customers, orders, productMedia, ticketNotes, ticketPhotos, tickets, users } from "@/db/schema";
 import { audit, orderSubject } from "@/lib/audit";
 import { requireDesk } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
 import { isUuid, likeTerm, phoneTerms } from "@/lib/format";
-import { inFolder, isOurUrl, removeFile } from "@/lib/media";
+import { inFolder, isOurUrl, removeFile, sameStore } from "@/lib/media";
 import {
   asksWay,
   awaitsAccept,
@@ -65,11 +65,20 @@ export async function ticketOrder(orderId: string): Promise<TicketOrder | null> 
 
 // The photos handed in with a ticket: only files of ours, from the tickets'
 // own folder of the storage.
-function ourPhotos(urls: unknown): string[] | null {
+async function ourPhotos(urls: unknown): Promise<string[] | null> {
   if (!Array.isArray(urls)) return [];
   const list = [...new Set(urls.map((url) => String(url)))];
   if (list.length > MOST_PHOTOS) return null;
-  return list.every((url) => isOurUrl(url) && inFolder(url, "tickets")) ? list : null;
+  if (!list.every((url) => isOurUrl(url) && inFolder(url, "tickets"))) return null;
+  if (list.length === 0) return list;
+  // In our own file store, not one that merely looks like it: a product's
+  // photo shows which store is ours (as for the products' own files).
+  const [known] = await db
+    .select({ url: productMedia.url })
+    .from(productMedia)
+    .where(like(productMedia.url, "https://%"))
+    .limit(1);
+  return sameStore(list, known?.url) ? list : null;
 }
 
 async function personNamed(userId: string | null | undefined) {
@@ -112,7 +121,7 @@ export async function createTicket(input: {
   if (problem.length < 3) {
     return { error: kind === "request" ? "Write what has to be done." : kind === "query" ? "Write what they ask." : "Write what the problem is." };
   }
-  const photos = ourPhotos(input.photos);
+  const photos = await ourPhotos(input.photos);
   if (photos === null) return { error: `A ticket takes up to ${MOST_PHOTOS} photos, added here.` };
   const person = await personNamed(input.assignedToId);
   if (person === undefined) return { error: "That person can't be given a ticket. Choose someone else." };
@@ -368,7 +377,7 @@ export async function addTicketPhotos(id: string, urls: string[]): Promise<Outco
   const user = await requireDesk();
   const ticket = await theTicket(id);
   if (!ticket) return { error: "That ticket is no longer there." };
-  const photos = ourPhotos(urls);
+  const photos = await ourPhotos(urls);
   if (photos === null || photos.length === 0) return { error: "Those photos could not be added. Try again." };
   const [has] = await db
     .select({ n: sql<number>`count(*)::int` })

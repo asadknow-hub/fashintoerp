@@ -18,7 +18,9 @@ export async function DeliveryTab({ range, currency }: { range: ReportRange; cur
   const { since, until } = range;
   const handed = within(sql`${orders.dispatchedAt}`, since, until);
   const money = periodMoney(since, until);
-  const company = sql<string>`coalesce(${deliveryCompanies.name}, 'No company chosen')`;
+  // (What our own riders delivered is theirs: not a company nobody chose.)
+  const ownRiders = sql`(${orders.riderId} is not null)`;
+  const company = sql<string>`case when ${deliveryCompanies.name} is not null then ${deliveryCompanies.name} when ${ownRiders} then 'Our own riders' else 'No company chosen' end`;
   const n = (where: ReturnType<typeof sql>) => sql<number>`(count(*) filter (where ${where}))::int`;
 
   const [fared, paid, owing, [claims], stuck] = await Promise.all([
@@ -37,14 +39,14 @@ export async function DeliveryTab({ range, currency }: { range: ReportRange; cur
       .from(orders)
       .leftJoin(deliveryCompanies, eq(deliveryCompanies.id, orders.deliveryCompanyId))
       .where(sql`${orders.dispatchedAt} is not null and ${handed}`)
-      .groupBy(deliveryCompanies.id, deliveryCompanies.name),
+      .groupBy(deliveryCompanies.id, deliveryCompanies.name, ownRiders),
     // The money of the period, each amount on the day it happened.
     db
       .select({ company, orders: money.deliveredOrders, cod: money.collected, charges: money.charges })
       .from(orders)
       .leftJoin(deliveryCompanies, eq(deliveryCompanies.id, orders.deliveryCompanyId))
       .where(money.touched)
-      .groupBy(deliveryCompanies.id, deliveryCompanies.name),
+      .groupBy(deliveryCompanies.id, deliveryCompanies.name, ownRiders),
     // What each one still owes, right now.
     db
       .select({
@@ -57,7 +59,7 @@ export async function DeliveryTab({ range, currency }: { range: ReportRange; cur
       .from(orders)
       .leftJoin(deliveryCompanies, eq(deliveryCompanies.id, orders.deliveryCompanyId))
       .where(owedWhere(null))
-      .groupBy(deliveryCompanies.id, deliveryCompanies.name),
+      .groupBy(deliveryCompanies.id, deliveryCompanies.name, ownRiders),
     db.execute<{ claim: string; lines: number; unpaid: number; to_check: number }>(sql`
       select
         coalesce((select sum(l.claim) from delivery_receipt_lines l join delivery_receipts r on r.id = l.receipt_id

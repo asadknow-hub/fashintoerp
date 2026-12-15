@@ -33,7 +33,8 @@ export async function ReturnsTab({ range, currency }: { range: ReportRange; curr
         firstTrips: sql<string>`coalesce(sum(${orders.deliveryCharge}) filter (where ${money.returned} and ${orders.returnAmount} is null), 0)`,
         refused: sql<number>`(count(*) filter (where ${money.cancelled} and ${left}))::int`,
         opened: sql<number>`(count(*) filter (where ${money.cancelled} and ${left} and coalesce(${orders.cancelFee}, 0) > 0))::int`,
-        fees: sql<string>`coalesce(sum(${orders.cancelFee}) filter (where ${money.cancelled}), 0)`,
+        // (With what a rider was paid for going to a door that refused, as on the Overview.)
+        fees: sql<string>`coalesce(sum(coalesce(${orders.cancelFee}, 0) + coalesce(${orders.riderCancelPay}, 0)) filter (where ${money.cancelled}), 0)`,
         cancelledEarly: sql<number>`(count(*) filter (where ${money.cancelled} and not (${left})))::int`,
         exchanges: sql<number>`(count(*) filter (where ${orders.exchangeOfId} is not null and ${orders.status} <> 'cancelled' and ${madeIn}))::int`,
       })

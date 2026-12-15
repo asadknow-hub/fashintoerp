@@ -34,8 +34,16 @@ export function theirKind(status: string): TheirKind {
   if (/cancel/i.test(status)) return "cancelled";
   if (/return|\brto\b/i.test(status)) return "back";
   // "Delivered", and only that: "Future Delivery" or "Out for Delivery" is a
-  // parcel still on its way.
-  if (/\bdelivered\b/i.test(status) && !/un-?delivered|not\s+delivered/i.test(status)) return "delivered";
+  // parcel still on its way, and so is one that is "to be delivered", "not
+  // yet delivered", "could not be delivered" or "delivered to the hub".
+  if (
+    /\bdelivered\b/i.test(status) &&
+    !/un-?delivered|not\s+(yet\s+)?delivered|\bbe\s+delivered|delivered\s+to\s+(the\s+|their\s+|our\s+)?(hub|warehouse|origin|shipper|sender|branch|facility|station|office)/i.test(
+      status,
+    )
+  ) {
+    return "delivered";
+  }
   return "out";
 }
 

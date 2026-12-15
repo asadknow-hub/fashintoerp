@@ -38,6 +38,7 @@ import {
   marketingSpend,
   marketingSpendLog,
   riderHandovers,
+  riderRuns,
   salaryPayments,
   transactions,
   supportShiftDays,
@@ -82,6 +83,7 @@ export function readEverything() {
           payDay: users.payDay,
           employment: users.employment,
           riderFee: users.riderFee,
+          duties: users.duties,
           createdAt: users.createdAt,
         })
         .from(users),
@@ -95,6 +97,9 @@ export function readEverything() {
       transactions: await tx.select().from(transactions),
       salary_payments: await tx.select().from(salaryPayments),
       rider_handovers: await tx.select().from(riderHandovers),
+      // (Which rider had which order when: written as it happens, so it
+      // can't be worked out again from the orders.)
+      rider_runs: await tx.select().from(riderRuns),
       support_shifts: await tx.select().from(supportShifts),
       support_shift_days: await tx.select().from(supportShiftDays),
       support_time_off: await tx.select().from(supportTimeOff),

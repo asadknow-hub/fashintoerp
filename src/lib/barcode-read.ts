@@ -81,6 +81,10 @@ function written(values: number[]) {
   return text;
 }
 
+// Where on its line the barcode that readRuns gave last lies: the places of
+// its first and last bar among the runs.
+let readAt = { from: 0, to: 0 };
+
 // The barcode along one line of bars and gaps (their widths in turn, the
 // first one a gap), if there is a whole one on it.
 function readRuns(runs: number[]): string | null {
@@ -108,7 +112,10 @@ function readRuns(runs: number[]): string | null {
     const check = values.pop()!;
     if (values.reduce((sum, value, place) => sum + value * Math.max(place, 1), 0) % 103 !== check) continue;
     const text = written(values);
-    if (text) return text;
+    if (text) {
+      readAt = { from: at, to: Math.min(runs.length - 1, from + 6) };
+      return text;
+    }
   }
   return null;
 }
@@ -265,7 +272,9 @@ function greys(picture: Picture) {
 // barcode when it is within a few degrees of it), close enough together
 // that a barcode has more than one of them through it. `sure` says that two
 // lines read the same number; a number read by one line only is for the
-// caller to hold against its next look. `turn` (the number of the look)
+// caller to hold against its next look. With more than one label in the
+// picture, the one nearest its middle is given: the parcel that is aimed
+// at, not one lying beside it. `turn` (the number of the look)
 // shifts the lines a little each time, so that what falls between the lines
 // of one look is under those of the next.
 export function findCode128(picture: Picture, turn = 0): { text: string; sure: boolean } | null {
@@ -276,7 +285,10 @@ export function findCode128(picture: Picture, turn = 0): { text: string; sure: b
   const centreY = (height - 1) / 2;
   const gap = Math.max(14, Math.min(width, height) * 0.04);
   const shift = turn % 2 ? 0.5 : 0;
-  const once = new Set<string>();
+  // Each number read: by how many lines, and how far from the middle of the
+  // picture its barcode lies at the nearest.
+  const read = new Map<string, { lines: number; far: number }>();
+  const near = Math.min(width, height) * 0.2;
   // (Reused for every line.)
   const light = new Float32Array(Math.ceil(Math.hypot(width, height) * 1.4) + 8);
   // Level first, then more and more turned: most parcels are held nearly straight.
@@ -331,17 +343,41 @@ export function findCode128(picture: Picture, turn = 0): { text: string; sure: b
       }
       const runs = runsOf(light.subarray(0, points));
       if (runs.length < 20) continue;
-      let text = readRuns(runs);
+      let along = runs;
+      let turned = false;
+      let text = readRuns(along);
       if (!text) {
         // The label the other way up: the same line from its other end.
         const back = [...runs].reverse();
-        text = readRuns(back.length % 2 === 0 ? [0, ...back] : back);
+        along = back.length % 2 === 0 ? [0, ...back] : back;
+        turned = true;
+        text = readRuns(along);
       }
       if (!text) continue;
-      if (once.has(text)) return { text, sure: true };
-      once.add(text);
+      // Where the middle of that barcode is in the picture.
+      let before = 0;
+      for (let at = 0; at < readAt.from; at++) before += along[at];
+      let span = 0;
+      for (let at = readAt.from; at <= readAt.to; at++) span += along[at];
+      const middle = turned ? points - (before + span / 2) : before + span / 2;
+      const far = Math.hypot(
+        fromX + alongX * (low + middle * 0.75) - centreX,
+        fromY + alongY * (low + middle * 0.75) - centreY,
+      );
+      const one = read.get(text) ?? { lines: 0, far: Infinity };
+      one.lines++;
+      one.far = Math.min(one.far, far);
+      read.set(text, one);
+      // Read twice, and in the middle of the picture: that is the one.
+      // (One read twice at the edge may have another nearer the middle,
+      // turned another way: the look goes on.)
+      if (one.lines >= 2 && one.far < near && [...read.values()].every((other) => other.far >= one.far)) {
+        return { text, sure: true };
+      }
     }
   }
-  // (Two different numbers, each seen once: neither can be trusted.)
-  return once.size === 1 ? { text: [...once][0], sure: false } : null;
+  // The one nearest the middle; sure when two lines read it.
+  let best: { text: string; lines: number; far: number } | null = null;
+  for (const [text, one] of read) if (!best || one.far < best.far) best = { text, ...one };
+  return best ? { text: best.text, sure: best.lines >= 2 } : null;
 }

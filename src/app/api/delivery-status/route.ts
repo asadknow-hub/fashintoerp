@@ -8,7 +8,9 @@ import { updatesFromFile } from "@/lib/roles";
 import { getPrefs } from "@/lib/settings";
 import { readSnapshot } from "@/lib/snapshot";
 
-const MAX_BYTES = 8 * 1024 * 1024;
+// (The hosting takes no request over 4.5 MB: a bigger limit here would
+// never be reached, and the file would be turned away without a word.)
+const MAX_BYTES = 4 * 1024 * 1024;
 // A file that can't be used is an answer about the file, not a failure of
 // the request: it is said in the answer itself.
 const refuse = (error: string, status = 200, more: object = {}) =>
@@ -35,7 +37,7 @@ export async function POST(request: Request) {
   }
   const file = form.get("file");
   if (!(file instanceof File) || file.size === 0) return refuse("Choose the file first.");
-  if (file.size > MAX_BYTES) return refuse("That file is too big to be the delivery company's export.");
+  if (file.size > MAX_BYTES) return refuse("That file is too big to be the delivery company's export (over 4 MB).");
   const shipments = readSnapshot(new Uint8Array(await file.arrayBuffer()));
   if ("error" in shipments) return refuse(shipments.error);
 

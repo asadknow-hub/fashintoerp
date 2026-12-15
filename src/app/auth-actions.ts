@@ -29,6 +29,8 @@ const MAX_FOR_EMAIL = 100;
 const WINDOW_MINUTES = 15;
 const TOO_MANY = { error: "Too many tries. Please wait 15 minutes and try again." };
 
+// (The length first: on a very long made-up text the pattern alone takes
+// minutes, which would hold the whole server up.)
 const looksLikeEmail = (email: string) => email.length <= 200 && /^\S+@\S+\.\S+$/.test(email);
 
 // Where the request comes from, as the hosting platform reports it.
@@ -139,6 +141,11 @@ export async function setup(
   _state: ActionState,
   form: FormData,
 ): Promise<ActionState> {
+  // Already set up: nothing to do here (checked again, under a lock, below).
+  // First of all: once there is an owner, a stranger's form is not even read.
+  const [{ already }] = await db.select({ already: count() }).from(users);
+  if (already > 0) redirect("/login");
+
   const businessName = text(form, "businessName");
   const name = text(form, "name");
   const email = text(form, "email").toLowerCase();
@@ -147,14 +154,10 @@ export async function setup(
   const timezone = isTimeZone(zone) ? zone : "UTC";
 
   if (!businessName || !name) return { error: "Please fill in every field." };
-  if (!/^\S+@\S+\.\S+$/.test(email)) return { error: "Enter a valid email." };
+  if (!looksLikeEmail(email)) return { error: "Enter a valid email." };
   if (password.length < 8) {
     return { error: "Password must be at least 8 characters." };
   }
-
-  // Already set up: nothing to do here (checked again, under a lock, below).
-  const [{ already }] = await db.select({ already: count() }).from(users);
-  if (already > 0) redirect("/login");
 
   const passwordHash = await hashPassword(password);
   const userId = await db.transaction(async (tx) => {

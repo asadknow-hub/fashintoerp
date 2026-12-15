@@ -103,6 +103,11 @@ export function UploadStatus({
       setSaid(null);
       setDoing(ask.type);
       if (ask.type === "read") setPlan(null);
+      // (Said here: a file this big never reaches the server at all.)
+      if (chosen.size > 4 * 1024 * 1024) {
+        setError("That file is too big to be the delivery company's export (over 4 MB).");
+        return;
+      }
       try {
         const body = new FormData();
         body.set("file", chosen);

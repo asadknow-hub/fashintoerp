@@ -5,7 +5,7 @@ import { and, eq, ne, sql } from "drizzle-orm";
 import { pagesChanged } from "@/lib/changed";
 import type { ActionState } from "@/components/action-form";
 import { db } from "@/db";
-import { deliveryCompanies, deliveryReceipts, orders, settings, users } from "@/db/schema";
+import { deliveryCompanies, deliveryReceipts, loginAttempts, orders, settings, users } from "@/db/schema";
 import { audit } from "@/lib/audit";
 import { endOtherSessions, hashPassword, requireOwner, requireUser, verifyPassword } from "@/lib/auth";
 import { amount, isTimeZone, isUuid, text } from "@/lib/format";
@@ -30,6 +30,20 @@ export async function updateBusiness(
   return { ok: "Saved." };
 }
 
+// Wrong tries of one's own current password, from a session that is already
+// signed in (a device left open, say): counted like wrong sign-ins, and
+// after a handful within a quarter of an hour no more are looked at.
+const OWN_TRIES = 8;
+const ownTries = (userId: string) => `own:${userId}`;
+async function tooManyOwnTries(userId: string) {
+  const [{ tries }] = await db
+    .select({ tries: sql<number>`count(*)::int` })
+    .from(loginAttempts)
+    .where(and(eq(loginAttempts.email, ownTries(userId)), sql`${loginAttempts.createdAt} > now() - interval '15 minutes'`));
+  return tries >= OWN_TRIES;
+}
+const TOO_MANY_OWN = { error: "Too many wrong tries. Wait 15 minutes and try again." };
+
 export async function changePassword(
   _state: ActionState,
   form: FormData,
@@ -43,7 +57,9 @@ export async function changePassword(
     .select({ passwordHash: users.passwordHash })
     .from(users)
     .where(eq(users.id, user.id));
+  if (await tooManyOwnTries(user.id)) return TOO_MANY_OWN;
   if (!row || !(await verifyPassword(current, row.passwordHash))) {
+    await db.insert(loginAttempts).values({ email: ownTries(user.id) });
     return { error: "Your current password is wrong." };
   }
   await db
@@ -78,7 +94,9 @@ export async function createRecoveryCode(
     .select({ passwordHash: users.passwordHash })
     .from(users)
     .where(eq(users.id, user.id));
+  if (await tooManyOwnTries(user.id)) return TOO_MANY_OWN;
   if (!row || !(await verifyPassword(String(form.get("current") ?? ""), row.passwordHash))) {
+    await db.insert(loginAttempts).values({ email: ownTries(user.id) });
     return { error: "Your current password is wrong." };
   }
   const bytes = randomBytes(20);

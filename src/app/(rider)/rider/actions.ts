@@ -41,6 +41,7 @@ async function mine(tx: Tx, orderId: string, riderId: string) {
       payment: orders.payment,
       codAmount: orders.codAmount,
       exchangeOfId: orders.exchangeOfId,
+      holdAt: orders.packHoldAt,
     })
     .from(orders)
     .where(and(eq(orders.id, orderId), eq(orders.riderId, riderId)))
@@ -64,6 +65,9 @@ export async function riderPickedUp(orderId: string): Promise<ActionState> {
           order.status === "shipped" ? "This order is already picked up." : "This order can't be picked up any more.",
         );
       }
+      // On hold for packing (a piece is missing, say): not to go out yet,
+      // the same as a parcel that is scanned.
+      if (order.holdAt) throw new Refused("This order is on hold. Ask the office before you take it.");
       name = orderName(order.ref, order.number);
       await tx
         .update(orders)
@@ -109,6 +113,9 @@ export async function riderDelivered(orderId: string, cashTyped: string): Promis
         throw new Refused(
           order.status === "delivered" ? "This order is already delivered." : "This order can't be delivered any more.",
         );
+      }
+      if (order.status !== "shipped" && order.holdAt) {
+        throw new Refused("This order is on hold. Ask the office before you take it.");
       }
       const [me] = await tx.select({ fee: users.riderFee }).from(users).where(eq(users.id, rider.id));
       done = {
@@ -523,7 +530,13 @@ async function takenByScan(rider: { id: string; name: string }, orderId: string)
           // (What another rider noted, wrote or planned is not this rider's.)
           ...(mine
             ? {}
-            : { riderCash: null, riderMessagedAt: null, riderMessaged2At: null, riderScheduledFor: null }),
+            : {
+                riderCash: null,
+                riderHandoverId: null,
+                riderMessagedAt: null,
+                riderMessaged2At: null,
+                riderScheduledFor: null,
+              }),
           riderFailedAt: null,
           riderNote: null,
           deliveryCharge: null,

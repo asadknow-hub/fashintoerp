@@ -1024,6 +1024,7 @@ function Editor({
     setShippingFee("");
     setCod(defaults.cod);
     setInstruction("");
+    setDeliveryTime("");
     setGift(false);
     setGiftNote("");
     setGiftSize("");

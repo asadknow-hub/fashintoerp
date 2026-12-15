@@ -437,6 +437,21 @@ function BatchModal({
   // changed; `taking` names the color or size the cross is taking out.
   // Says whether it was sent.
   const submit = async (values: Record<string, string> = typed, taking?: string) => {
+    // A box of a new size or color that holds something that is no whole
+    // number ("2.5", "two") is said so, not saved as nothing.
+    const unreadable = allColors.some((color) =>
+      allSizes.some((size) => {
+        if (!isNew(color, size)) return false;
+        const text = (fresh[cell(color, size)] ?? "").trim();
+        if (text === "") return false;
+        const value = number(text);
+        return value === null || !Number.isInteger(value) || value < 0;
+      }),
+    );
+    if (unreadable) {
+      setAddError("The pieces of a new size or color must be whole numbers (0 or more).");
+      return false;
+    }
     const nowIn = (v: BatchVariant) => {
       const value = number(values[v.id] ?? "");
       return value !== null && Number.isInteger(value) ? value : 0;

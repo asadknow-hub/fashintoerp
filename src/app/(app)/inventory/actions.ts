@@ -1425,6 +1425,42 @@ const tally = (lines: { counted: number; system: number }[]) => {
 const COUNT_DAYS = 3;
 const tooOld = (createdAt: Date) => Date.now() - createdAt.getTime() > COUNT_DAYS * 24 * 60 * 60 * 1000;
 
+// A count moves the stock by the gap it found against what the system had
+// when it was taken. If the stock of one of those sizes and colors was
+// corrected since (another count was used, pieces were written off, the
+// stock was set by hand), that gap is no longer true: using the count as
+// well would take the same pieces off twice. (Sales and deliveries since
+// are no corrections; a count that was used and undone leaves nothing.)
+async function refuseIfCorrectedSince(
+  tx: Tx,
+  lines: { variantId: string; counted: number; expected: number }[],
+  since: Date,
+) {
+  const moving = lines.filter((line) => line.counted !== line.expected).map((line) => line.variantId);
+  if (moving.length === 0) return;
+  const corrected = await tx
+    .select({ variantId: stockMovements.variantId })
+    .from(stockMovements)
+    .where(
+      and(
+        inArray(stockMovements.variantId, moving),
+        sql`${stockMovements.createdAt} > ${since.toISOString()}::timestamptz`,
+        or(
+          inArray(stockMovements.reason, ["adjustment", "damage"]),
+          and(eq(stockMovements.reason, "purchase"), like(stockMovements.note, "Batch corrected from a fresh count%")),
+        ),
+      ),
+    )
+    .groupBy(stockMovements.variantId)
+    .having(sql`sum(${stockMovements.change}) <> 0`)
+    .limit(1);
+  if (corrected.length > 0) {
+    throw new StockError(
+      "The stock of this product was corrected after this count was taken (by another count, or by hand). Count again and use the new count.",
+    );
+  }
+}
+
 // Makes the stock follow a count: each size and color moves by what the
 // count found (counted, less what the system had on the shelf then), so
 // what was sold or received since the count stays counted. Answers how many
@@ -1516,6 +1552,8 @@ export async function saveCount(
 
       // When editing, each item keeps what it was first compared with.
       const before = new Map<string, { systemStock: number; packed: number }>();
+      // (A count that waited: when it was taken.)
+      let takenAt: Date | null = null;
       let id = countId;
       if (id) {
         const [existing] = await tx
@@ -1538,6 +1576,7 @@ export async function saveCount(
         if (sets && tooOld(existing.createdAt)) {
           throw new StockError(`This count is more than ${COUNT_DAYS} days old. Count again instead.`);
         }
+        takenAt = existing.createdAt;
         const old = await tx
           .select({
             variantId: stockCountLines.variantId,
@@ -1573,6 +1612,13 @@ export async function saveCount(
             (onShelf.get(entry.variantId) ?? 0) + (packed.get(entry.variantId) ?? 0),
           ]),
         );
+        if (takenAt) {
+          await refuseIfCorrectedSince(
+            tx,
+            lines.map((line) => ({ variantId: line.variantId, counted: line.counted, expected: line.systemStock })),
+            takenAt,
+          );
+        }
         changed = await setStockFrom(
           tx,
           lines.map((line, index) => ({
@@ -1680,6 +1726,7 @@ export async function applyCount(countId: string): Promise<ActionState> {
         throw new StockError(`This count is more than ${COUNT_DAYS} days old. Count again and use the new count.`);
       }
       const lines = await countLines(tx, countId);
+      await refuseIfCorrectedSince(tx, lines, count.createdAt);
       const heldNow = await shelfHeld({ variantIds: lines.map((line) => line.variantId) });
       const changed = await setStockFrom(tx, lines, heldNow, user.id);
       await tx.update(stockCounts).set({ appliedAt: new Date() }).where(eq(stockCounts.id, countId));
@@ -1854,6 +1901,7 @@ export async function fixBatchFromCount(
         })
         .from(stockCountLines)
         .where(eq(stockCountLines.countId, countId));
+      if (!stockWasSet) await refuseIfCorrectedSince(tx, lines, count.createdAt);
       const held = await shelfHeld({ variantIds: items.map((item) => item.id) });
       const name = batch.note ?? "Stock received";
 

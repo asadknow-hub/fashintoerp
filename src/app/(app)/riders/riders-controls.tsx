@@ -150,6 +150,7 @@ export function ReceiveCash({
   // shows what is recorded.
   const [said, setSaid] = useState<Record<string, { to?: To; rate?: string; cash?: string }>>({});
   const [typed, setTyped] = useState<string | null>(null);
+  const [note, setNote] = useState("");
   const [result, save, saving] = useActionState(receiveCash.bind(null, riderId), null);
   const [seen, setSeen] = useState(result);
   if (result !== seen) {
@@ -159,6 +160,7 @@ export function ReceiveCash({
       setBill(result.bill);
       setSaid({});
       setTyped(null);
+      setNote("");
     }
   }
   const money = (value: number) => formatMoney(value, currency);
@@ -290,7 +292,15 @@ export function ReceiveCash({
           onClose={() => setOpen(false)}
           wide
         >
-          <form action={save} data-receive-form>
+          <form
+            action={save}
+            data-receive-form
+            // Enter in a box must never confirm the cash by accident: only
+            // the Confirm button does.
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && event.target instanceof HTMLInputElement) event.preventDefault();
+            }}
+          >
             <input type="hidden" name="held" value={holds.toFixed(2)} />
             <input type="hidden" name="rows" value={JSON.stringify(sent)} />
             <div className="space-y-4 p-4 text-sm">
@@ -454,7 +464,14 @@ export function ReceiveCash({
                 </label>
                 <label className="block">
                   <span className="label">Note (optional)</span>
-                  <input name="note" maxLength={200} className="input" />
+                  {/* (Kept as typed when the server says no.) */}
+                  <input
+                    name="note"
+                    maxLength={200}
+                    value={note}
+                    onChange={(event) => setNote(event.target.value)}
+                    className="input"
+                  />
                 </label>
               </div>
               <p className="text-xs text-stone-500">

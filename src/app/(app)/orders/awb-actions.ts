@@ -124,6 +124,9 @@ export async function exportAwb(
         .from(deliveryCompanies)
         .where(eq(deliveryCompanies.id, companyId));
       if (!company) return { error: "That delivery company no longer exists." };
+      // One export at a time, also when two people press at the same moment:
+      // the second waits here, and then finds the first one's export waiting.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext('awb-export'))`);
       const [open] = await tx.select({ id: orders.id }).from(orders).where(pendingAwb).limit(1);
       if (open) {
         return { error: "The last export is still waiting to be confirmed. Confirm it, or call it off, first." };

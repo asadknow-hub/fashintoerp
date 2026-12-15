@@ -3765,7 +3765,14 @@ const waMessage = (id, text) => ({
     check("receipts: staff can neither open them nor upload a statement", staffTry.status() === 403);
     check("auto backup: staff can't download a copy", (await page.request.post(BASE + "/api/backup/latest")).status() === 403 && (await page.request.post(BASE + "/api/backup")).status() === 403);
 
-    // deleting an accepted statement puts its orders back as owed
+    // deleting an accepted statement puts its orders back as owed (not
+    // while its money counts as received: that is taken back first)
+    onceAsk(books, (d) => d.accept());
+    await sheet.locator('button:has-text("Delete")').click();
+    await answerAsk(books);
+    await books.locator("p[role=alert]:has-text('marked as received')").first().waitFor();
+    check("receipts: a statement whose money is marked as received can't be deleted until that is taken back", one("select count(*) from delivery_receipts") === "1" && books.url() === receiptUrl, books.url());
+    one("update delivery_receipts set received_at = null, received_on = null, payment_method = null, received_amount = null");
     onceAsk(books, (d) => d.accept());
     await sheet.locator('button:has-text("Delete")').click();
     await answerAsk(books);

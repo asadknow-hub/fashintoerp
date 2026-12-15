@@ -31,6 +31,7 @@ export function EditInstruction({
           value: instruction ?? "",
           yes: "Save",
           mayBeEmpty: true,
+          max: 300,
         });
         if (typed === null) return;
         start(async () => {

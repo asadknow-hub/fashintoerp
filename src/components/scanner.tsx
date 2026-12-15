@@ -42,7 +42,7 @@ type Detector = {
 type DetectorMaker = { new (options: { formats: string[] }): Detector; getSupportedFormats?: () => Promise<string[]> };
 
 // What our labels say: "FL" and the order's number.
-const OURS = /^FL\d{1,10}$/;
+const OURS = /^FL\d{8}$/;
 // A parcel still under the camera is not scanned again: only once it has
 // been away this long.
 const AWAY = 3000;
@@ -149,6 +149,9 @@ export function Scanner({
     }
   };
 
+  // Typed or read by a hand scanner while the one before is still being
+  // saved: kept in turn, so that a fast packer loses none.
+  const waiting = useRef<string[]>([]);
   const send = async (code: string) => {
     if (working.current) return;
     working.current = true;
@@ -166,6 +169,9 @@ export function Scanner({
     working.current = false;
     setBusy(false);
     if (desk) field.current?.focus();
+    // What a hand scanner read meanwhile goes next.
+    const next = waiting.current.shift();
+    if (next) void sendNow.current(next);
   };
   const sendNow = useRef(send);
   useEffect(() => {
@@ -243,7 +249,9 @@ export function Scanner({
             if (before !== undefined && now - before < AWAY) seen.set(code, now);
             else if (sure || (code === last.code && now - last.at < AGAIN)) {
               seen.set(code, now);
-              void sendNow.current(code);
+              // (Counted from the answer too: a slow answer with the parcel
+              // still under the camera is not a second scan.)
+              void sendNow.current(code).then(() => seen.set(code, Date.now()));
             }
             last = { code, at: now };
           }
@@ -559,9 +567,11 @@ export function Scanner({
         onSubmit={(event) => {
           event.preventDefault();
           const code = typed.trim();
-          if (!code || busy) return;
+          if (!code) return;
           setTyped("");
-          void send(code);
+          if (working.current) {
+            if (waiting.current.length < 30) waiting.current.push(code);
+          } else void send(code);
         }}
       >
         <input
@@ -577,7 +587,7 @@ export function Scanner({
           enterKeyHint="go"
           className="input min-w-0 flex-1"
         />
-        <button type="submit" disabled={busy || !typed.trim()} className="btn shrink-0" data-scan-go>
+        <button type="submit" disabled={!typed.trim()} className="btn shrink-0" data-scan-go>
           Go
         </button>
       </form>

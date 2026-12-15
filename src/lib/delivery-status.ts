@@ -97,6 +97,9 @@ type Found = {
   // With one of our own riders.
   riderId: string | null;
   riderName: string | null;
+  // The delivery company it is booked with here, if one was chosen.
+  companyId: string | null;
+  companyName: string | null;
   payment: string;
   codAmount: string;
   // An exchange was made for it, and stands.
@@ -289,6 +292,8 @@ async function study(
             o.courier_status as "courierStatus", o.courier_kind as "courierKind",
             o.courier_day::text as "courierDay",
             o.rider_id as "riderId", o.rider_name as "riderName",
+            o.delivery_company_id as "companyId",
+            (select d.name from delivery_companies d where d.id = o.delivery_company_id) as "companyName",
             o.payment, o.cod_amount as "codAmount",
             exists (
               select 1 from orders x where x.exchange_of_id = o.id and x.status <> 'cancelled'
@@ -470,6 +475,35 @@ async function study(
               : `${name} is with ${rider} in your system, but they say they have the parcel. Check who really has it, and correct the order. Not changed.`,
           their,
           `${here}, with your rider`,
+        ),
+        order.id,
+      );
+      continue;
+    }
+
+    // An order that is on its way with another delivery company here: this
+    // file's line is of an old booking with them, and never changes it (a
+    // booking they called off must not cancel an order that someone else is
+    // delivering). It is listed while they still have a live parcel for it.
+    const stillOut = order.status === "confirmed" || order.status === "packed" || order.status === "shipped";
+    if (stillOut && order.companyId !== null && order.companyId !== company.id) {
+      if (rows.length === 0 || kind === "cancelled" || kind === "returned" || kind === "opened") {
+        same++;
+        continue;
+      }
+      const other = order.companyName ?? "another delivery company";
+      note(
+        "conflict",
+        order.id,
+        word,
+        line(
+          kind === "waiting"
+            ? `${name} is with ${other} in your system, but it is still booked with them too. Ask them to cancel it, so it is not picked up and charged. Not changed.`
+            : kind === "delivered"
+              ? `${name} is with ${other} in your system, but they say they delivered it. Check who really delivered it, and correct the order. Not changed.`
+              : `${name} is with ${other} in your system, but they say they have the parcel. Check who really has it, and correct the order. Not changed.`,
+          their,
+          `${here}, with ${other}`,
         ),
         order.id,
       );

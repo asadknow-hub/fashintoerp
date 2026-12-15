@@ -1,6 +1,6 @@
 "use server";
 
-import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { pagesChanged } from "@/lib/changed";
 import type { ActionState } from "@/components/action-form";
 import { db, type Tx } from "@/db";
@@ -16,7 +16,7 @@ import { audit } from "@/lib/audit";
 import { inFolder, isOurUrl, removeFile } from "@/lib/media";
 import { paidOnFirstOrderIs, undoExchange } from "@/lib/held-pieces";
 import { requireUser } from "@/lib/auth";
-import { formatMoney, isUuid } from "@/lib/format";
+import { formatMoney, isUuid, plainNumber } from "@/lib/format";
 import { type JudgedLine, judgeLines, nameOf, orderFor, ordersByRef } from "@/lib/receipts";
 import { getPrefs } from "@/lib/settings";
 
@@ -563,7 +563,8 @@ export async function setReceiptPaid(
   if (day > today) return { error: "The day the money was received can't be in the future." };
   const method = details?.method === "cash" ? "cash" : "bank";
   // How much came in. Left out, it is taken to be the statement's total.
-  const typed = String(details?.amount ?? "").replace(/,/g, "").trim();
+  // ("4,500.50" and "4500,50" are both four and a half thousand.)
+  const typed = plainNumber(String(details?.amount ?? "").slice(0, 40).trim());
   const amount = typed === "" ? null : Number(typed);
   if (amount !== null && (!Number.isFinite(amount) || amount < 0 || amount > 99_999_999)) {
     return { error: "The amount received must be a number." };
@@ -629,15 +630,30 @@ export async function deleteReceipt(receiptId: string): Promise<ActionState> {
   const user = await requireUser();
   if (user.role === "staff") return NOT_FOR_STAFF;
   if (!isUuid(String(receiptId))) return { error: "That statement no longer exists." };
+  // Not while its money counts as received: that money is in the payouts'
+  // bank, and would leave it without a word. It is marked as not received
+  // first, which says so in the history.
   const [gone] = await db
     .delete(deliveryReceipts)
-    .where(eq(deliveryReceipts.id, receiptId))
+    .where(and(eq(deliveryReceipts.id, receiptId), isNull(deliveryReceipts.receivedAt)))
     .returning({
       invoiceNo: deliveryReceipts.invoiceNo,
       companyId: deliveryReceipts.companyId,
       accepted: deliveryReceipts.acceptedAt,
       proofUrl: deliveryReceipts.proofUrl,
     });
+  if (!gone) {
+    const [still] = await db
+      .select({ id: deliveryReceipts.id })
+      .from(deliveryReceipts)
+      .where(eq(deliveryReceipts.id, receiptId));
+    if (still) {
+      return {
+        error:
+          "The money of this statement is marked as received. Mark it as not received first, then delete the statement.",
+      };
+    }
+  }
   if (gone?.proofUrl) await removeFile(gone.proofUrl);
   if (gone) {
     const [company] = await db

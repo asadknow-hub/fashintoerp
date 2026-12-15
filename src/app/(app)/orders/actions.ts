@@ -297,7 +297,7 @@ export async function createOrder(
   if ("error" in gift) return { error: gift.error };
   const name = upTo(120, text(form, "name"));
   const phone = localPhone(text(form, "phone")) || null;
-  const phone2 = cleanPhone(text(form, "phone2")) || null;
+  const phone2 = secondPhone(text(form, "phone2")) || null;
   const country = upTo(80, text(form, "country")) || null;
   const city = upTo(80, text(form, "city")) || null;
   const area = upTo(80, text(form, "area")) || null;
@@ -606,11 +606,20 @@ const noRider = {
   riderId: null,
   riderName: null,
   riderCash: null,
+  // (Nor is it part of a trip that rider settled.)
+  riderHandoverId: null,
   riderFailedAt: null,
   riderNote: null,
   riderMessagedAt: null,
   riderMessaged2At: null,
   riderScheduledFor: null,
+};
+// The second mobile: kept as it was typed when it says its country ("+971…",
+// "00971…"); one typed without ("551234567") is a number of the Emirates
+// and gets its 0, so that WhatsApp does not take 55 for a country.
+const secondPhone = (typed: string) => {
+  const clean = cleanPhone(typed);
+  return /^(\+|00)/.test(clean) ? clean : localPhone(clean);
 };
 // What the customer owes at the door: the COD (nothing when it was paid
 // beforehand).
@@ -664,7 +673,7 @@ export async function editOrder(
   const full = form.has("name");
   const name = upTo(120, text(form, "name"));
   const phone = localPhone(text(form, "phone")) || null;
-  const phone2 = cleanPhone(text(form, "phone2")) || null;
+  const phone2 = secondPhone(text(form, "phone2")) || null;
   const country = upTo(80, text(form, "country")) || null;
   const city = upTo(80, text(form, "city")) || null;
   const area = upTo(80, text(form, "area")) || null;
@@ -1537,6 +1546,14 @@ export async function setOrderProgress(
     return { error: "Choose one: packed, or on hold for packing." };
   }
   const holdSaid = !dispatched && form.get("packHold") === "on";
+  // What the pop-up showed when it was opened, when it says so: a tick
+  // nobody touched changes nothing, so that what a packer scanned meanwhile
+  // is not undone by a pop-up that did not know of it.
+  const shownPacked = form.get("wasPacked");
+  const shownHold = form.get("wasHold");
+  const packedTouched = packingSaid && (shownPacked === null || packedSaid !== (shownPacked === "1"));
+  const holdTouched = packingSaid && (shownHold === null || holdSaid !== (shownHold === "1"));
+  const shownCarrier = form.get("wasCarrier");
 
   let moved: {
     from: Status;
@@ -1561,6 +1578,7 @@ export async function setOrderProgress(
           exchangeOfId: orders.exchangeOfId,
           packedAt: orders.packedAt,
           packHoldAt: orders.packHoldAt,
+          companyId: orders.deliveryCompanyId,
         })
         .from(orders)
         .where(eq(orders.id, orderId))
@@ -1572,6 +1590,10 @@ export async function setOrderProgress(
       // Someone else moved the order while this pop-up was open: saving
       // these ticks would undo what they did.
       if (was && was !== order.status) {
+        throw new StaleError();
+      }
+      // The same when it was given to another rider or company meanwhile.
+      if (typeof shownCarrier === "string" && shownCarrier !== `${order.companyId ?? ""}|${order.riderId ?? ""}`) {
         throw new StaleError();
       }
       // A delivered order that was exchanged, or whose pieces have started
@@ -1631,8 +1653,9 @@ export async function setOrderProgress(
       const sameRider = withRider && order.riderId === riderId;
       const wasPacked = order.packedAt !== null;
       const wasHeld = order.packHoldAt !== null;
-      const packedNow = packingSaid ? packedSaid : wasPacked;
-      const heldNow = packingSaid ? holdSaid : wasHeld && !dispatched;
+      // (Never both: the one that was ticked here wins over the other.)
+      const packedNow = packedTouched ? packedSaid : wasPacked && !(holdTouched && holdSaid);
+      const heldNow = holdTouched ? holdSaid : wasHeld && !dispatched && !(packedTouched && packedSaid);
       moved = {
         from: order.status,
         to: status,
@@ -1659,6 +1682,10 @@ export async function setOrderProgress(
           // rider's own: gone with another rider (or none), and the day
           // also once it is delivered.
           ...(sameRider ? {} : { riderMessagedAt: null, riderMessaged2At: null }),
+          // A trip the rider before settled is not this one's: with the old
+          // link kept, a delivery by the new rider would never reach their
+          // own trip, and they would not be credited its pay.
+          ...(sameRider ? {} : { riderHandoverId: null }),
           ...(sameRider && status !== "delivered" ? {} : { riderScheduledFor: null }),
           deliveryCharge: charge,
           // Moved on by hand: it no longer waits in an AWB export.
@@ -2303,7 +2330,7 @@ export async function correctJourney(
       // is still delivered and was not exchanged again.
       if (order.exchangeOfId && order.status === "cancelled" && target !== "cancelled") {
         const [original] = await tx
-          .select({ status: orders.status })
+          .select({ status: orders.status, exchangeOfId: orders.exchangeOfId })
           .from(orders)
           .where(eq(orders.id, order.exchangeOfId))
           // Held still, so it can't be returned or reopened at this very moment.
@@ -2314,6 +2341,19 @@ export async function correctJourney(
             again
               ? `The order this one replaces was exchanged again with ${again}, so this exchange has to stay cancelled.`
               : "The order this one replaces is no longer delivered, so this exchange has to stay cancelled.",
+          );
+        }
+        // Cancelling it let go of which pieces of that order come back and
+        // which the customer keeps. With one piece there is nothing to
+        // choose; with more, opening it again would take every piece as
+        // coming back, and a later return would pay back too much.
+        const [{ pieces }] = await tx
+          .select({ pieces: sql<number>`coalesce(sum(${orderItems.quantity}), 0)::int` })
+          .from(orderItems)
+          .where(eq(orderItems.orderId, order.exchangeOfId));
+        if (pieces > 1 || original.exchangeOfId) {
+          throw new StockError(
+            "This exchange was cancelled, and with that it was let go which pieces of the order it replaces come back. Make the exchange again from that order instead, so the pieces can be picked.",
           );
         }
       }
@@ -2508,6 +2548,12 @@ export async function correctJourney(
           cancelFee,
           // (An order that is no longer cancelled has no reason for it.)
           ...(target === "cancelled" ? {} : { cancelReason: null, cancelNote: null }),
+          // Opened again after it was cancelled: its parcel was taken apart
+          // when its pieces went back on the shelf, so it is not "packed"
+          // (nor on hold) from before. It is packed anew.
+          ...(order.status === "cancelled" && target !== "cancelled"
+            ? { packedAt: null, packedByName: null, packHoldAt: null, packHoldByName: null }
+            : {}),
         })
         .where(eq(orders.id, orderId));
 

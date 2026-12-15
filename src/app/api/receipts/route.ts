@@ -9,7 +9,9 @@ import { orderFor, ordersByRef } from "@/lib/receipts";
 import { looksLikeXlsx, readRideNow } from "@/lib/ridenow";
 import { readTurboDash } from "@/lib/turbodash";
 
-const MAX_BYTES = 8 * 1024 * 1024;
+// (The hosting takes no request over 4.5 MB: a bigger limit here would
+// never be reached, and the file would be turned away without a word.)
+const MAX_BYTES = 4 * 1024 * 1024;
 const refuse = (error: string, status = 400) => Response.json({ error }, { status });
 
 // Takes the statement a delivery company sent (Turbo Dash's PDF, or
@@ -30,7 +32,7 @@ export async function POST(request: Request) {
   const file = form.get("file");
   const companyId = String(form.get("companyId") ?? "");
   if (!(file instanceof File) || file.size === 0) return refuse("Choose the statement first.");
-  if (file.size > MAX_BYTES) return refuse("That file is too big to be a statement.");
+  if (file.size > MAX_BYTES) return refuse("That file is too big to be a statement (over 4 MB).");
   if (!isUuid(companyId)) return refuse("Choose the delivery company.");
   const [company] = await db
     .select({ id: deliveryCompanies.id, name: deliveryCompanies.name })

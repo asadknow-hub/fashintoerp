@@ -19,7 +19,7 @@ import { useActionState, useOptimistic, useState, useTransition } from "react";
 import { confirmBox } from "@/components/ask";
 import { Modal } from "@/components/modal";
 import { Scanner } from "@/components/scanner";
-import { formatMoney } from "@/lib/format";
+import { formatMoney, plainNumber } from "@/lib/format";
 import {
   riderCouldNot,
   riderDelivered,
@@ -136,7 +136,10 @@ function RiderOrder({
   const [written, setWritten] = useState({ first: false, second: false });
   const messaged = order.messaged || written.first;
   const messaged2 = order.messaged2 || written.second;
-  const [cash, setCash] = useState(order.due.toFixed(2));
+  // Starts as what the order asks for at the door, and follows it while the
+  // rider has not typed (the office may correct the COD meanwhile).
+  const [cashTyped, setCash] = useState<string | null>(null);
+  const cash = cashTyped ?? order.due.toFixed(2);
   const [reason, setReason] = useState("");
   // The card changes at once; the saving goes on behind it.
   const run = (change: Change | null, action: () => Promise<{ error?: string } | null>) => {
@@ -355,7 +358,7 @@ function RiderOrder({
             onSubmit={(event) => {
               event.preventDefault();
               if (working) return;
-              const sum = Number(cash.trim().replace(",", "."));
+              const sum = Number(plainNumber(cash.trim()));
               run(
                 // (An amount that can't be read is left for the office to refuse.)
                 cash.trim() !== "" && Number.isFinite(sum) && sum >= 0

@@ -12,6 +12,7 @@ import { amount, formatMoney, isUuid, optional, text } from "@/lib/format";
 import { dutyLabels, knownDuties } from "@/lib/duties";
 import { type Employment, employmentLabel, methodLabel, payReference, realDay } from "@/lib/salary";
 import { getPrefs } from "@/lib/settings";
+import { riderCash } from "@/lib/riders";
 import { canManage, givable, type Role, roleName, SUPPORT } from "@/lib/roles";
 
 // `mine` is the role of whoever is filling the form in: they can only hand
@@ -26,7 +27,7 @@ function readDetails(form: FormData, mine: Role) {
   const support = role === "staff" && chosen === SUPPORT;
   const password = String(form.get("password") ?? "");
   if (!name) return { error: "Enter their name." };
-  if (!/^\S+@\S+\.\S+$/.test(email)) return { error: "Enter a valid email." };
+  if (email.length > 200 || !/^\S+@\S+\.\S+$/.test(email)) return { error: "Enter a valid email." };
 
   // Their job. All of it may be left empty.
   const salary = text(form, "salary") === "" ? null : amount(form, "salary");
@@ -139,6 +140,24 @@ export async function updateStaff(
   const role = self ? me.role : details.role;
   if (!role) return { error: "Only the System Admin can make someone an Owner." };
   const support = role === "staff" && details.support;
+  // A rider who still has parcels or cash stays a rider until those are
+  // settled: under another role the orders would stay "with the rider"
+  // with nobody able to mark them, and the cash would drop off the page.
+  if (them.role === "rider" && role !== "rider") {
+    const [open] = await db
+      .select({ id: orders.id })
+      .from(orders)
+      .where(and(eq(orders.riderId, staffId), sql`${orders.status} in ('confirmed', 'packed', 'shipped')`))
+      .limit(1);
+    const cash = open ? null : await riderCash(db, staffId);
+    if (open || (cash && Math.abs(cash.holds) > 0.004) || (cash && cash.waiting > 0.004)) {
+      return {
+        error: open
+          ? "This rider still has orders with them. Give those to someone else first, then change the role."
+          : "This rider still has cash to settle. Settle it on the Riders page first, then change the role.",
+      };
+    }
+  }
   // Your own password is changed in Settings, where the current one is asked.
   const password = self ? "" : details.password;
   if (password && password.length < 8) {

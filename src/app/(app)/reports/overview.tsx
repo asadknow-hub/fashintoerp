@@ -121,7 +121,8 @@ export async function Overview({
       limit 10`),
     db
       .select({
-        company: sql<string>`coalesce(${deliveryCompanies.name}, 'No company chosen')`,
+        // (What our own riders delivered is theirs: not a company nobody chose.)
+        company: sql<string>`case when ${deliveryCompanies.name} is not null then ${deliveryCompanies.name} when (${orders.riderId} is not null) then 'Our own riders' else 'No company chosen' end`,
         orders: money.deliveredOrders,
         cod: money.collected,
         charges: money.charges,
@@ -129,7 +130,7 @@ export async function Overview({
       .from(orders)
       .leftJoin(deliveryCompanies, eq(deliveryCompanies.id, orders.deliveryCompanyId))
       .where(money.touched)
-      .groupBy(deliveryCompanies.id, deliveryCompanies.name)
+      .groupBy(deliveryCompanies.id, deliveryCompanies.name, sql`(${orders.riderId} is not null)`)
       .having(sql`${money.collected} <> 0 or ${money.charges} <> 0 or ${money.deliveredOrders} > 0`)
       .orderBy(deliveryCompanies.name),
     // What the business earned: money in for delivered orders, less the

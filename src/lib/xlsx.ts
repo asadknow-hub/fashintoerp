@@ -175,7 +175,9 @@ export function readXlsx(bytes: Uint8Array): string[][] {
       cells[column] = said.trim();
     }
     rows.push(cells);
-    if (rows.length > 20_000) throw new Error("too many rows");
+    // (Above what a status file may hold, so that one too long is told so
+    // in plain words by whoever reads it, not turned away as unreadable.)
+    if (rows.length > 25_000) throw new Error("too many rows");
   }
   return rows;
 }

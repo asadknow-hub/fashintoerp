@@ -23,6 +23,8 @@ type Options = {
   // and whether an empty box is an answer too.
   value?: string;
   mayBeEmpty?: boolean;
+  // How long the text may be (80 letters unless said).
+  max?: number;
 };
 type Asked =
   | ({ kind: "confirm"; text: string; done: (answer: boolean) => void } & Options)
@@ -151,7 +153,7 @@ export function AskHost() {
                 data-autofocus
                 data-ask-input
                 value={typed}
-                maxLength={80}
+                maxLength={asked.max ?? 80}
                 onChange={(event) => setTyped(event.target.value)}
                 aria-label={asked.text}
                 className="input mt-2 w-full"

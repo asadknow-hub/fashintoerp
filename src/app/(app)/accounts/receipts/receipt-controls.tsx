@@ -19,6 +19,7 @@ import { IntentLink as Link } from "@/components/intent-link";
 import { storeFile } from "@/components/media-manager";
 import { Modal } from "@/components/modal";
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, type MediaMode } from "@/lib/media-rules";
+import { plainNumber } from "@/lib/format";
 import { methodLabel as methodName } from "@/lib/salary";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
@@ -64,6 +65,12 @@ export function UploadStatement({ companies }: { companies: { id: string; name: 
         event.preventDefault();
         if (busy || moving) return;
         const data = new FormData(event.currentTarget);
+        // (Said here: a file this big never reaches the server at all.)
+        const chosen = data.get("file");
+        if (chosen instanceof File && chosen.size > 4 * 1024 * 1024) {
+          setError({ text: "That file is too big to be a statement (over 4 MB)." });
+          return;
+        }
         setBusy(true);
         setError(null);
         try {
@@ -201,7 +208,7 @@ export function MoneyReceived({
   // came in starts as that.
   const stated = total.replace(/[^\d.]/g, "");
   const [amount, setAmount] = useState(payment?.amount ?? stated);
-  const gap = Number(stated) - Number(amount.replace(/,/g, ""));
+  const gap = Number(stated) - Number(plainNumber(amount));
   const [proof, setProof] = useState<File | null>(null);
   // The proof saved before is kept unless it is taken away or replaced.
   const [keep, setKeep] = useState(!!payment?.proofUrl);
