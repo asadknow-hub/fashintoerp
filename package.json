@@ -9,6 +9,7 @@
     "lint": "eslint",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx scripts/migrate.ts",
+    "db:restore": "tsx scripts/restore.ts",
     "typecheck": "tsc --noEmit",
     "vercel-build": "tsx scripts/migrate.ts && next build"
   },

@@ -27,6 +27,8 @@ One place to run the business: stock, orders and customers.
   after a week without activity. Until you move to the Pro plan (daily
   backups), use **Settings → Download backup** every week; the dashboard
   reminds the owner when a week has passed.
+  A copy is loaded back into a new, empty database with
+  `npm run db:restore` (see [docs/restore.md](docs/restore.md)).
 - **Recovery code.** Each person can create a one-time code in Settings for
   getting back in after a forgotten password. An owner without one can be
   locked out.

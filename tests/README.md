@@ -27,6 +27,12 @@ database. Run them before every change goes live.
   `sample-ridenow-shipments.csv` — made-up RideNow files, laid out like
   the real ones (`make-ridenow-samples.py` builds them). Never put a real
   one here: it holds customers' names and numbers.
+- `restore-check.js` — the way back from a safety copy
+  (`scripts/restore.ts`). It takes a real copy, locks it like the nightly
+  ones, loads it into a second database and sets every row of every table
+  against the first; then it starts the system on that second database and
+  signs in with the temporary password. It runs last and removes the second
+  database and the copy.
 - `report-checks.js` — every tab of the Reports page, set against figures
   counted straight from the database. Both suites call it, each on the data
   it has at that point.
