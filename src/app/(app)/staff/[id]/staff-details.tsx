@@ -19,6 +19,19 @@ import {
   UserRound,
   Users,
   Wallet,
+  type LucideIcon,
+  PackageCheck,
+  LifeBuoy,
+  Receipt,
+  Boxes,
+  Package,
+  Send,
+  Bike,
+  Truck,
+  FileSpreadsheet,
+  Route,
+  CircleAlert,
+  Clock,
 } from "lucide-react";
 import { startTransition, useActionState, useEffect, useRef, useState, useTransition } from "react";
 import { confirmBox } from "@/components/ask";
@@ -29,6 +42,35 @@ import { type Role, roleName } from "@/lib/roles";
 import { dayLabel, methodLabel, type PayMethod } from "@/lib/salary";
 import { deleteSalaryPayment, deleteStaff, paySalary, updateStaff } from "../actions";
 import { StaffFields, type StaffJob } from "../staff-fields";
+import type { WorkTile } from "@/lib/staff-stats";
+
+// The picture on each figure of the Performance card.
+const WORK_ICONS: Record<string, LucideIcon> = {
+  orders: ShoppingCart,
+  sales: Coins,
+  delivered: PackageCheck,
+  customers: Users,
+  exchanges: Repeat,
+  returns: Undo2,
+  cancelled: Ban,
+  tickets: LifeBuoy,
+  payouts: Landmark,
+  paid: Receipt,
+  stock: Boxes,
+  products: Package,
+  packed: PackageCheck,
+  sent: Send,
+  riders: Bike,
+  dispatched: Truck,
+  uploads: FileSpreadsheet,
+  cash: Banknote,
+  handed: HandCoins,
+  earned: Wallet,
+  trips: Route,
+  failed: CircleAlert,
+  brought_back: Undo2,
+  now: Clock,
+};
 
 export type SalaryRow = {
   id: string;
@@ -91,8 +133,9 @@ export function StaffDetails({
     paidInAll: number;
     outstanding: number;
   };
-  // What they did in the system: in all, and so far this month.
-  work: Record<"orders" | "exchanges" | "returns" | "cancelled", { all: number; month: number }>;
+  // What they did in the system, as fits their role: in all, and so far
+  // this month.
+  work: WorkTile[];
 }) {
   const form = useRef<HTMLFormElement>(null);
   const [saved, save, saving] = useActionState(updateStaff.bind(null, staff.id), null);
@@ -218,24 +261,31 @@ export function StaffDetails({
             {cardTitle(
               <Gauge />,
               "Performance",
-              "What they did in the system: in all, and so far this month.",
+              `What they did as ${roleName(staff.role, staff.support)}: in all, and so far this month.`,
             )}
             <div className="grid grid-cols-2 gap-3 px-4 pb-4 xl:grid-cols-4">
-              {(
-                [
-                  ["orders", "Orders taken", ShoppingCart, "border-brand-200 bg-brand-50"],
-                  ["exchanges", "Exchanges created", Repeat, plain],
-                  ["returns", "Returns created", Undo2, plain],
-                  ["cancelled", "Orders cancelled", Ban, plain],
-                ] as const
-              ).map(([key, label, Icon, tone]) => (
-                <div key={key} className={tile + " " + tone} data-tile={key}>
-                  <Icon className={tileIcon} />
-                  <span className="text-xs text-stone-600">{label}</span>
-                  <b className="text-lg leading-tight tabular-nums">{work[key].all}</b>
-                  <span className="text-xs text-stone-500">{work[key].month} this month</span>
-                </div>
-              ))}
+              {work.map((one, index) => {
+                const Icon = WORK_ICONS[one.key] ?? Gauge;
+                return (
+                  <div
+                    key={one.key}
+                    className={tile + " " + (index === 0 ? "border-brand-200 bg-brand-50" : plain)}
+                    data-tile={one.key}
+                  >
+                    <Icon className={tileIcon} />
+                    <span className="text-xs text-stone-600">{one.label}</span>
+                    <b className="text-lg leading-tight tabular-nums">
+                      {one.money ? money(one.all, currency) : one.all.toLocaleString("en-US")}
+                    </b>
+                    {one.month !== null && (
+                      <span className="text-xs text-stone-500">
+                        {one.money ? money(one.month, currency) : one.month.toLocaleString("en-US")} this month
+                      </span>
+                    )}
+                    {one.note && <span className="text-xs text-stone-500">{one.note}</span>}
+                  </div>
+                );
+              })}
             </div>
           </section>
 

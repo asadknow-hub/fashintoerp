@@ -728,7 +728,7 @@ const waMessage = (id, text) => ({
   // the add screen starts clean after a save
   await page.click('[data-sidebar] nav a:text-is("Products")');
   await page.waitForURL("**/products");
-  check("the sidebar has no separate Inventory entry", (await page.locator('[data-sidebar] nav a:text-is("Inventory")').count()) === 0 && (await page.locator('[data-sidebar] nav a:text-is("Low Stock")').count()) === 1);
+  check("the sidebar has no separate Inventory entry", (await page.locator('[data-sidebar] nav a:text-is("Inventory")').count()) === 0 && (await page.locator('[data-sidebar] nav a:text-is("Low Stock")').count()) === 0 && (await page.locator('[data-sidebar] nav a:text-is("Add Product")').count()) === 0);
   await page.click('main:visible a:has-text("Add product")');
   await page.waitForURL("**/inventory/new");
   await page.locator('section:has(h2:text-is("Opening stock")):visible').waitFor();
@@ -1119,7 +1119,8 @@ const waMessage = (id, text) => ({
   // second real order: a returning customer is recognised from the phone number
   await page.click('[data-sidebar] nav a:text-is("Orders")');
   await page.waitForURL(BASE + "/orders");
-  await page.click('[data-sidebar] nav a:text-is("Create Order")');
+  await page.locator('[data-sidebar] nav a:text-is("Create Order")').waitFor({ state: "detached" });
+  await page.click('main:visible a:has-text("Create Order")');
   await page.waitForURL("**/orders/new");
   const fresh = page.locator('[data-line]:visible');
   await page.locator('input[aria-label="Product"]:visible').waitFor();
@@ -1215,6 +1216,23 @@ const waMessage = (id, text) => ({
   await page.waitForSelector("text=Sara Khan");
   const customerRows = await page.locator("tbody tr").count();
   check("same phone reuses one customer", customerRows === 1, "rows " + customerRows);
+  {
+    // a customer opens on their own page: who they are, how they buy, every order
+    const sqlC = (query) => execSync(`PGPASSWORD=erp psql -h localhost -U erp fashinto -Atc "${query}"`).toString().trim();
+    const theirs = sqlC("select count(*) from orders o join customers c on c.id = o.customer_id where c.name = 'Sara Khan'");
+    const taken = sqlC("select count(*) from orders o join customers c on c.id = o.customer_id where c.name = 'Sara Khan' and o.exchange_of_id is null");
+    check("customers: the figures on top count the customers", (await flatText(page.locator("main:visible [data-customer-figures] [data-tile=customers]"))).startsWith("Customers 1 "), await flatText(page.locator("main:visible [data-customer-figures]")));
+    await page.locator('main:visible [data-customer-row="Sara Khan"] td:nth-child(3)').click({ force: true });
+    await page.waitForURL(/\/customers\/[0-9a-f-]{36}$/);
+    const sheet = page.locator("main:visible [data-customer]");
+    await sheet.locator("[data-customer-orders]").waitFor();
+    const shownOrders = await sheet.locator("[data-customer-order]").count();
+    const ordersTile = await flatText(sheet.locator('[data-tile="orders"]'));
+    check("customers: clicking a customer opens their page with their stats and every order", (await flatText(sheet.locator("[data-customer-name]"))) === "Sara Khan" && String(shownOrders) === theirs && ordersTile.startsWith(`Orders ${taken}`) && (await sheet.locator('[data-customer-phone] a[href^="https://wa.me/971"]').count()) >= 1 && (await sheet.locator('[data-tile="spent"]').count()) === 1, `${shownOrders}/${theirs} ${ordersTile}`);
+    await sheet.locator("[data-customer-order]").first().locator("td").nth(1).click({ force: true });
+    await page.waitForURL(/\/orders\/[0-9a-f-]{36}$/);
+    check("customers: an order on their page opens it", true);
+  }
   await page.goto(BASE + "/orders");
   await page.waitForSelector("text=FO779");
   // delivery companies are set up in Settings, with what each usually charges
@@ -1485,8 +1503,8 @@ const waMessage = (id, text) => ({
       await page.locator('a[aria-label="Back to orders"]:visible').click();
       await page.waitForURL("**/orders?status=open&sort=order&dir=asc");
       check("orders list: the filter is kept on the way back as well", true);
-      // the menu's "All Orders" starts afresh
-      await page.locator('[data-sidebar] a:has-text("All Orders")').click();
+      // the menu's Orders (all the orders) starts afresh
+      await page.locator('[data-sidebar] nav a:text-is("Orders")').click();
       await page.waitForURL(BASE + "/orders");
       await list.locator("[data-sort=order]").click();
       await page.waitForURL("**/orders?sort=order&dir=asc");
@@ -2073,14 +2091,10 @@ const waMessage = (id, text) => ({
   const crumbs = async () => (await page.locator("[data-crumbs]").innerText()).replace(/\s+/g, " ").trim();
   for (const [label, path, heading, lit, trail] of [
     ["Dashboard", "/", "Hello, Test", "Dashboard", "Dashboard"],
-    ["Orders", "/orders", "Orders", "All Orders", "Orders / All Orders"],
-    ["Create Order", "/orders/new", "Create Order (Sales)", "Create Order", "Orders / Create Order"],
+    ["Orders", "/orders", "Orders", "Orders", "Orders / All Orders"],
     ["Delivery Status", "/delivery-status", "Delivery Status", "Delivery Status", "Orders / Delivery Status"],
     ["Order Board", "/orders?view=board", "Order Board", "Order Board", "Orders / Order Board"],
-    ["All Orders", "/orders", "Orders", "All Orders", "Orders / All Orders"],
-    ["Products", "/products", "Products", "All Products", "Products / All Products"],
-    ["Add Product", "/inventory/new", "Add product", "Add Product", "Products / Add Product"],
-    ["Low Stock", "/inventory?view=low", "Inventory", "Low Stock", "Products / Low Stock"],
+    ["Products", "/products", "Products", "Products", "Products / All Products"],
     ["Accounts", "/accounts", "Accounts", "Transactions", "Accounts / Transactions"],
     ["Payouts", "/accounts/payouts", "Payouts", "Payouts", "Accounts / Payouts"],
     ["Delivery Receipts", "/accounts/receipts", "Delivery Receipts", "Delivery Receipts", "Accounts / Delivery Receipts"],
@@ -2100,11 +2114,9 @@ const waMessage = (id, text) => ({
   }
   check("every sidebar item opens its page and is highlighted", true);
 
-  // sidebar sections fold, and the ☰ button hides the whole menu
-  await page.click('button[aria-label="Open Orders"]');
-  await page.locator('[data-sidebar] nav a:text-is("Delivery Status")').waitFor();
-  await page.click('button[aria-label="Close Orders"]');
-  check("a sidebar section opens and closes with its arrow", (await page.locator('[data-sidebar] nav a:text-is("Delivery Status")').count()) === 0 && page.url() === BASE + "/settings");
+  // sidebar sections always show their pages under them, and the ☰ button hides the whole menu
+  const sideLines = (await page.locator("[data-sidebar] nav a").allInnerTexts()).map((x) => x.trim()).join("|");
+  check("the sidebar shows every section with its pages under it, nothing folded; no Create Order, Add Product or Low Stock", sideLines === "Dashboard|Orders|Order Board|Delivery Status|Riders|Tickets|Products|Accounts|Transactions|Payouts|Delivery Receipts|Marketing Spend|Customers|Timetable|Reports|Staff|Activity Log|Settings" && (await page.locator('[data-sidebar] button[aria-label^="Open "], [data-sidebar] button[aria-label^="Close "]').count()) === 0, sideLines);
   await page.click('button[aria-label="Menu"]');
   await page.locator("[data-sidebar]").waitFor({ state: "hidden" });
   await page.reload();

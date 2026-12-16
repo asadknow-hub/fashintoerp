@@ -2,7 +2,6 @@
 
 import {
   ChartColumn,
-  ChevronDown,
   Clock,
   History,
   LayoutGrid,
@@ -16,7 +15,6 @@ import {
 } from "lucide-react";
 import { IntentLink as Link } from "@/components/intent-link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { useState } from "react";
 import { NavProgress } from "./nav-progress";
 import { BackToOrders } from "@/app/(app)/orders/list-place";
 
@@ -37,8 +35,6 @@ const menu: Entry[] = [
     href: "/orders",
     icon: ShoppingCart,
     items: [
-      { label: "Create Order", href: "/orders/new" },
-      { label: "All Orders", href: "/orders" },
       { label: "Order Board", href: "/orders?view=board" },
       { label: "Delivery Status", href: "/delivery-status" },
       { label: "Riders", href: "/riders" },
@@ -49,11 +45,6 @@ const menu: Entry[] = [
     label: "Products",
     href: "/products",
     icon: Package,
-    items: [
-      { label: "All Products", href: "/products" },
-      { label: "Add Product", href: "/inventory/new", manager: true },
-      { label: "Low Stock", href: "/inventory?view=low" },
-    ],
   },
   {
     label: "Accounts",
@@ -155,15 +146,6 @@ const logisticsMenu: Entry[] = menu
 
 export function Nav({ manager, logistics = false }: { manager: boolean; logistics?: boolean }) {
   const here = usePlace();
-  // The section you are in is the one that is open. Arrows clicked by hand
-  // win until you move to another section.
-  const [byHand, setByHand] = useState<{ at: string; open: Record<string, boolean> }>({
-    at: here.section,
-    open: {},
-  });
-  const chosen = byHand.at === here.section ? byHand.open : {};
-  const setOpen = (label: string, open: boolean) =>
-    setByHand({ at: here.section, open: { ...chosen, [label]: open } });
 
   return (
     <nav className="flex min-h-0 flex-col gap-0.5 overflow-y-auto">
@@ -185,35 +167,25 @@ export function Nav({ manager, logistics = false }: { manager: boolean; logistic
             </Link>
           );
         }
-        const open = chosen[entry.label] ?? inside;
+        // A section is always open, its pages under it. The section's own
+        // line is its main page (Orders is all the orders), lit when that
+        // page is open rather than one of the pages under it.
+        const subs = entry.items.filter((item) => manager || !item.manager);
+        const own = inside && !subs.some((item) => item.label === here.item);
         return (
           <div key={entry.label} data-nav-group={entry.label}>
-            <div className={"flex items-center rounded-lg " + (inside ? "text-brand" : idle)}>
-              <Link
-                href={entry.href}
-                eager={eager.has(entry.href)}
-                className="flex min-w-0 flex-1 items-center gap-2.5 py-2 pl-3 text-sm font-semibold"
-              >
-                <entry.icon className="size-[18px] shrink-0" strokeWidth={1.9} />
-                {entry.label}
-              </Link>
-              <button
-                type="button"
-                aria-label={(open ? "Close " : "Open ") + entry.label}
-                aria-expanded={open}
-                onClick={() => setOpen(entry.label, !open)}
-                className="cursor-pointer rounded-lg p-2"
-              >
-                <ChevronDown
-                  className={"size-4 transition-transform " + (open ? "rotate-180" : "")}
-                />
-              </button>
-            </div>
-            {open && (
+            <Link
+              href={entry.href}
+              eager={eager.has(entry.href)}
+              aria-current={own && !here.page ? "page" : undefined}
+              className={row + (own ? lit : inside ? "text-brand hover:bg-stone-200/70" : idle)}
+            >
+              <entry.icon className="size-[18px] shrink-0" strokeWidth={1.9} />
+              {entry.label}
+            </Link>
+            {subs.length > 0 && (
               <div className="mt-0.5 mb-1 ml-[21px] flex flex-col gap-0.5 border-l border-stone-300 pl-2.5">
-                {entry.items
-                  .filter((item) => manager || !item.manager)
-                  .map((item) => {
+                {subs.map((item) => {
                   const active = inside && here.item === item.label;
                   return (
                     <Link

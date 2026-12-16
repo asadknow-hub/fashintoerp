@@ -41,7 +41,7 @@ const flat = async (locator) => ((await locator.evaluate((el) => (el instanceof 
   await boss.goto(BASE + "/timetable");
   await boss.locator('main:visible :text("Nobody is on Customer Support yet")').waitFor();
   const bossMenu = await menuOf(boss);
-  check("timetable: it is in the menu, and says what to do while nobody is on Customer Support", bossMenu === "Dashboard|Orders|Products|Accounts|Customers|Timetable|Reports|Staff|Activity Log|Settings" && (await flat(boss.locator("main:visible"))).includes("choose the role Customer Support") && (await boss.locator('[data-sidebar] nav a[aria-current="page"]').innerText()).trim() === "Timetable", bossMenu);
+  check("timetable: it is in the menu, and says what to do while nobody is on Customer Support", bossMenu === "Dashboard|Orders|Order Board|Delivery Status|Riders|Tickets|Products|Accounts|Transactions|Payouts|Delivery Receipts|Marketing Spend|Customers|Timetable|Reports|Staff|Activity Log|Settings" && (await flat(boss.locator("main:visible"))).includes("choose the role Customer Support") && (await boss.locator('[data-sidebar] nav a[aria-current="page"]').innerText()).trim() === "Timetable", bossMenu);
 
   /* ---------- Customer Support: Staff by another name ---------- */
   await boss.goto(BASE + "/staff/new");
@@ -86,7 +86,7 @@ const flat = async (locator) => ((await locator.evaluate((el) => (el instanceof 
   };
   const herRefused = await refused(her);
   const staffRefused = await refused(staff);
-  check("support: she signs in and is called Customer Support; her menu and what is refused to her are exactly Staff's", herRole === "Customer Support" && staffRole === "Staff" && herMenu === staffMenu && herMenu === "Dashboard|Orders|Products|Customers|Timetable|Settings" && herRefused === staffRefused && herRefused.startsWith("403,403,"), [herRole, herMenu, herRefused, staffRefused].join(" | "));
+  check("support: she signs in and is called Customer Support; her menu and what is refused to her are exactly Staff's", herRole === "Customer Support" && staffRole === "Staff" && herMenu === staffMenu && herMenu === "Dashboard|Orders|Order Board|Delivery Status|Riders|Tickets|Products|Customers|Timetable|Settings" && herRefused === staffRefused && herRefused.startsWith("403,403,"), [herRole, herMenu, herRefused, staffRefused].join(" | "));
   // A product: she sees it as Staff do (no cost, no Add batch).
   const product = sql("select id from products order by created_at limit 1");
   await her.goto(BASE + "/inventory/" + product);

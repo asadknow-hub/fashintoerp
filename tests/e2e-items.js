@@ -509,19 +509,16 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await soft.waitFor({ state: "hidden" });
     check("similar customer: a name unlike any other brings up nothing", (await staff.locator("[data-namesakes]:visible").count()) === 0);
     // Discard goes back to the screen this one was opened from
-    await staff.goto(BASE + "/customers");
-    await staff.locator("main:visible h1").waitFor();
-    await staff.locator('[data-sidebar] nav a:text-is("Create Order")').click().catch(async () => {
-      await staff.locator('button[aria-label="Open Orders"]').click();
-      await staff.locator('[data-sidebar] nav a:text-is("Create Order")').click();
-    });
+    await staff.goto(BASE + "/orders?status=open");
+    await staff.locator('main:visible a:has-text("Create Order")').waitFor();
+    await staff.locator('main:visible a:has-text("Create Order")').click();
     await staff.waitForURL("**/orders/new");
     await staff.locator("[name=name]:visible").fill("Changed My Mind");
     await staff.locator("[data-discard]:visible").click();
     check("discard: it says it goes back", (await flat(staff.locator("[data-ask-text]"))).includes("you go back to where you were"));
     await staff.locator("[data-ask-yes]").click();
-    await staff.waitForURL("**/customers");
-    check("discard: the order is dropped and the screen before it is back", staff.url().endsWith("/customers") && (await staff.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith("fashinto:new-order")).length)) === 0);
+    await staff.waitForURL("**/orders?status=open");
+    check("discard: the order is dropped and the screen before it is back", staff.url().endsWith("/orders?status=open") && (await staff.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith("fashinto:new-order")).length)) === 0);
     await open();
     check("discard: Create Order is empty when opened again", (await staff.locator("[name=name]:visible").inputValue()) === "");
   }
@@ -660,6 +657,28 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
   const tile = async (key) => (await flat(work.locator(`[data-tile="${key}"]`)));
   const tiles = [await tile("orders"), await tile("exchanges"), await tile("returns"), await tile("cancelled")];
   check("staff profile: shows how many orders, exchanges, returns and cancellations they did", after[0] === before[0] + 8 && after[1] === before[1] + 3 && after[2] === before[2] + 4 && after[3] === before[3] + 2 && tiles[0].startsWith(`Orders taken ${after[0]} `) && tiles[1].startsWith(`Exchanges created ${after[1]} `) && tiles[2].startsWith(`Returns created ${after[2]} `) && tiles[3].startsWith(`Orders cancelled ${after[3]} `) && tiles.every((text) => / \d+ this month$/.test(text)), JSON.stringify({ before, after, tiles }));
+
+  {
+    // each role has its own figures
+    const keysFor = {
+      staff: "orders,sales,delivered,customers,exchanges,returns,cancelled,tickets",
+      admin: "orders,sales,payouts,paid,stock,products,tickets",
+      logistics: "packed,sent,riders,dispatched,delivered,cancelled,uploads,tickets",
+      rider: "delivered,cash,handed,earned,trips,failed,brought_back,now",
+    };
+    const seen = [];
+    for (const [role, want] of Object.entries(keysFor)) {
+      const who = sql(`select id from users where role = '${role}' and not support order by created_at limit 1`);
+      if (!who) continue;
+      await boss.goto(BASE + "/staff/" + who);
+      await work.waitFor();
+      const keys = (await work.locator("[data-tile]").evaluateAll((all) => all.map((one) => one.getAttribute("data-tile")))).join(",");
+      seen.push(`${role}:${keys === want ? "ok" : keys}`);
+    }
+    check("staff profile: each role has its own figures (orders and sales, payouts, parcels moved, deliveries and cash)", seen.length >= 2 && seen.every((one) => one.endsWith(":ok")), seen.join(" | "));
+    await boss.goto(BASE + "/staff/" + staffId);
+    await work.waitFor();
+  }
 
   const duties = boss.locator("main:visible [data-duties]");
   const dutyNames = await duties.locator("label").allInnerTexts();
