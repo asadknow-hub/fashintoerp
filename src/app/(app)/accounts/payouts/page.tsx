@@ -7,6 +7,7 @@ import { requireOwner } from "@/lib/auth";
 import { formatDate } from "@/lib/format";
 import { builtAt, heldPage } from "@/lib/page-life";
 import { dayLabel } from "@/lib/payout-math";
+import { moneyPeople } from "@/lib/in-hand";
 import { bankNow, riderTrips } from "@/lib/payouts";
 import { getPrefs } from "@/lib/settings";
 import { type MadePayout, Payouts } from "./payouts";
@@ -26,8 +27,8 @@ import { type MadePayout, Payouts } from "./payouts";
 export default async function PayoutsPage() {
   "use cache: private";
   heldPage();
-  const [, { currency, timezone }] = await Promise.all([requireOwner(), getPrefs()]);
-  const [bank, rows, open, drawn] = await Promise.all([
+  const [me, { currency, timezone }] = await Promise.all([requireOwner(), getPrefs()]);
+  const [bank, rows, open, drawn, owners] = await Promise.all([
     bankNow(),
     db.select().from(payoutDraws).orderBy(desc(payoutDraws.number)),
     // The riders' trips to pick from at "Create a Payout", and the ones
@@ -38,6 +39,7 @@ export default async function PayoutsPage() {
       .from(riderHandovers)
       .where(isNotNull(riderHandovers.drawId))
       .orderBy(desc(riderHandovers.day), riderHandovers.riderName),
+    moneyPeople(),
   ]);
   const made: MadePayout[] = rows.map((row) => ({
     id: row.id,
@@ -47,6 +49,7 @@ export default async function PayoutsPage() {
     note: row.note,
     on: formatDate(row.createdAt, timezone),
     by: row.byName,
+    takenBy: row.takenByName,
     trips: drawn.filter((trip) => trip.drawId === row.id).map((trip) => `${trip.rider} · ${dayLabel(trip.day)}`),
   }));
 
@@ -64,7 +67,14 @@ export default async function PayoutsPage() {
           </p>
         </div>
       </div>
-      <Payouts bank={bank} made={made} trips={open.filter((trip) => trip.amount >= 0.01)} currency={currency} />
+      <Payouts
+        bank={bank}
+        made={made}
+        trips={open.filter((trip) => trip.amount >= 0.01)}
+        owners={owners}
+        me={me.id}
+        currency={currency}
+      />
     </>
   );
 }

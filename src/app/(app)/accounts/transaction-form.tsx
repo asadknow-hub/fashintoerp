@@ -1,10 +1,11 @@
 "use client";
 
 import { confirmBox } from "@/components/ask";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { HandCoins, Pencil, Trash2 } from "lucide-react";
 import { useActionState, useState, useTransition } from "react";
 import { Modal } from "@/components/modal";
-import { deleteTransaction, saveTransaction } from "./actions";
+import { formatMoney, plainNumber } from "@/lib/format";
+import { deleteTransaction, savePayment } from "./actions";
 
 export type Line = {
   id: string;
@@ -14,21 +15,42 @@ export type Line = {
   amount: string;
   purpose: string;
   byUserId: string | null;
+  byName: string;
+  // What it paid: "bill:<id>", "stock:<id>", "other", or "in" for money
+  // received.
+  pay: string;
 };
 
-// The button that opens the "add a transaction" pop-up, or, given a line,
-// the pencil that opens the same pop-up to correct or delete it.
+// A bill that can be picked under "Pay:", with what is paid on it so far.
+export type PayBill = { key: string; name: string; day: string; total: number; paid: number };
+
+const dayText = (day: string) =>
+  new Date(day + "T00:00:00Z").toLocaleDateString("en-GB", {
+    timeZone: "UTC",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+const cents = (value: number) => Math.round(value * 100) / 100;
+
+// "Pay": the button that opens the pop-up, or, given a line, the pencil
+// that opens it to correct or delete that line. Given a bill (`preset`), it
+// is that bill's own Pay button, with the bill already picked.
 export function TransactionButton({
   line,
-  people,
+  preset,
+  owners,
   me,
   today,
   currency,
   purposes,
+  bills: openBills,
+  own,
 }: {
   line?: Line;
-  // Everyone a transaction can be "by".
-  people: { id: string; name: string }[];
+  preset?: string;
+  // The Owners and the System Admin: who can have paid.
+  owners: { id: string; name: string }[];
   // Who is signed in: a new line starts as theirs.
   me: string;
   // Today as 2026-11-28: a line can't be dated later.
@@ -36,46 +58,62 @@ export function TransactionButton({
   currency: string;
   // Purposes used before, offered while typing.
   purposes: string[];
+  // The bills with something left to pay.
+  bills: PayBill[];
+  // The bill the line paid, when it is paid in full by now.
+  own?: PayBill;
 }) {
   const [open, setOpen] = useState(false);
-  const [result, save, saving] = useActionState(saveTransaction.bind(null, line?.id ?? null), null);
+  const bills = own && !openBills.some((one) => one.key === own.key) ? [own, ...openBills] : openBills;
+  const [result, save, saving] = useActionState(savePayment.bind(null, line?.id ?? null), null);
   const [atOpen, setAtOpen] = useState<typeof result>(null);
   const [, startSend] = useTransition();
   const [removing, startRemove] = useTransition();
   const [gone, setGone] = useState<string | null>(null);
-  const [direction, setDirection] = useState<"out" | "in">(line?.direction ?? "out");
+  const [what, setWhat] = useState("");
+  const [typed, setTyped] = useState("");
+  const [by, setBy] = useState("");
   const [seen, setSeen] = useState(result);
   if (result !== seen) {
     setSeen(result);
     if (result?.ok) setOpen(false);
   }
+  const money = (value: number) => formatMoney(value, currency);
+  // What is left on a bill, counting this line's own part as not paid yet.
+  const leftOf = (bill: PayBill) =>
+    cents(bill.total - bill.paid + (line && line.pay === bill.key ? Number(line.amount) : 0));
+  const people =
+    line?.byUserId && !owners.some((one) => one.id === line.byUserId)
+      ? [...owners, { id: line.byUserId, name: line.byName }]
+      : owners;
   const start = () => {
-    setDirection(line?.direction ?? "out");
+    const first = line?.pay ?? preset ?? "";
+    setWhat(first);
+    const bill = bills.find((one) => one.key === first);
+    setTyped(line ? Number(line.amount).toFixed(2) : bill ? leftOf(bill).toFixed(2) : "");
+    setBy(line?.byUserId ?? (owners.some((one) => one.id === me) ? me : (owners[0]?.id ?? "")));
     setGone(null);
     // (An old refusal is not shown when the pop-up is opened again.)
     setAtOpen(result);
     setOpen(true);
   };
-  const kind = (value: "out" | "in", label: string, hint: string) => (
-    <label
-      className={
-        "flex flex-1 cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2 " +
-        (direction === value ? "border-brand bg-brand-50" : "border-stone-200 hover:bg-stone-50")
-      }
-    >
-      <input
-        type="radio"
-        name="direction"
-        value={value}
-        checked={direction === value}
-        onChange={() => setDirection(value)}
-        className="mt-0.5 size-4 shrink-0 accent-[#5b4fd9]"
-      />
-      <span>
-        <span className="block font-semibold">{label}</span>
-        <span className="block text-xs text-stone-500">{hint}</span>
-      </span>
-    </label>
+  const picked = bills.find((one) => one.key === what) ?? null;
+  const pick = (value: string) => {
+    setWhat(value);
+    const bill = bills.find((one) => one.key === value);
+    if (bill) setTyped(leftOf(bill).toFixed(2));
+  };
+  const plain = plainNumber(typed.trim());
+  const typedAmount = plain === "" ? NaN : Number(plain);
+  const left = picked ? leftOf(picked) : 0;
+  const after = picked && Number.isFinite(typedAmount) ? cents(left - typedAmount) : null;
+  const incoming = what === "in";
+  const stockBills = bills.filter((one) => one.key.startsWith("stock:"));
+  const ownBills = bills.filter((one) => one.key.startsWith("bill:"));
+  const option = (bill: PayBill) => (
+    <option key={bill.key} value={bill.key}>
+      {bill.name} · {dayText(bill.day)} — {money(leftOf(bill))} left
+    </option>
   );
 
   return (
@@ -90,15 +128,24 @@ export function TransactionButton({
         >
           <Pencil className="size-3.5" />
         </button>
+      ) : preset ? (
+        <button
+          type="button"
+          onClick={start}
+          data-pay-bill={preset}
+          className="shrink-0 cursor-pointer rounded bg-brand-50 px-2 py-1 text-xs font-semibold text-brand hover:bg-brand-100"
+        >
+          Pay
+        </button>
       ) : (
-        <button type="button" onClick={start} data-add-transaction className="btn">
-          <Plus className="size-4" /> Add transaction
+        <button type="button" onClick={start} data-pay className="btn">
+          <HandCoins className="size-4" /> Pay
         </button>
       )}
       {open && (
         <Modal
-          title={line ? "Edit transaction" : "Add transaction"}
-          subtitle="Money that went out or came in, apart from orders and stock."
+          title={line ? (line.direction === "in" ? "Edit money received" : "Edit payment") : "Pay"}
+          subtitle="Paid from the money in hand: a bill, stock, or anything else. A bill can be paid in parts."
           onClose={() => setOpen(false)}
         >
           <form
@@ -106,16 +153,54 @@ export function TransactionButton({
             onSubmit={(event) => {
               event.preventDefault();
               if (saving) return;
+              setGone(null);
               const data = new FormData(event.currentTarget);
               startSend(() => save(data));
             }}
           >
             <div className="space-y-3 p-4 text-sm">
-              <div className="flex flex-wrap gap-2">
-                {kind("out", "Paid out", "Rent, packaging, bills…")}
-                {kind("in", "Received", "Money that came in, not from an order")}
-              </div>
+              <label className="flex items-center gap-3">
+                <span className="text-base font-extrabold">Pay:</span>
+                <select
+                  name="pay"
+                  required
+                  value={what}
+                  onChange={(event) => pick(event.target.value)}
+                  className="input min-w-0 flex-1"
+                  data-pay-what
+                >
+                  <option value="" disabled>
+                    Choose which bill
+                  </option>
+                  {ownBills.length > 0 && <optgroup label="Bills">{ownBills.map(option)}</optgroup>}
+                  {stockBills.length > 0 && <optgroup label="Stock bought">{stockBills.map(option)}</optgroup>}
+                  <optgroup label="Other">
+                    <option value="other">Something else (say what for)</option>
+                    <option value="in">Money received (not from an order)</option>
+                  </optgroup>
+                </select>
+              </label>
+              {picked && (
+                <p className="rounded-lg bg-brand-50 px-3 py-2 tabular-nums" data-pay-bill-sums>
+                  {money(picked.total)} in all · {money(cents(picked.total - left))} paid ·{" "}
+                  <b>{money(left)} left</b>
+                </p>
+              )}
               <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block">
+                  <span className="label">Amount ({currency})</span>
+                  <input
+                    name="amount"
+                    required
+                    data-autofocus
+                    inputMode="decimal"
+                    value={typed}
+                    onChange={(event) => setTyped(event.target.value)}
+                    placeholder="0.00"
+                    autoComplete="off"
+                    className="input tabular-nums"
+                  />
+                </label>
                 <label className="block">
                   <span className="label">Date</span>
                   <input
@@ -127,52 +212,69 @@ export function TransactionButton({
                     className="input"
                   />
                 </label>
-                <label className="block">
-                  <span className="label">Amount ({currency})</span>
-                  <input
-                    name="amount"
-                    required
-                    data-autofocus
-                    inputMode="decimal"
-                    defaultValue={line ? Number(line.amount).toFixed(2) : ""}
-                    placeholder="0.00"
-                    className="input tabular-nums"
-                  />
-                </label>
               </div>
-              <label className="block">
-                <span className="label">Purpose</span>
-                <input
-                  name="purpose"
-                  required
-                  maxLength={200}
-                  list="transaction-purposes"
-                  defaultValue={line?.purpose ?? ""}
-                  placeholder="What it was for"
-                  autoComplete="off"
-                  className="input"
-                />
-                <datalist id="transaction-purposes">
-                  {purposes.map((purpose) => (
-                    <option key={purpose} value={purpose} />
-                  ))}
-                </datalist>
-              </label>
-              <label className="block">
-                <span className="label">By</span>
-                <select name="by" defaultValue={line?.byUserId ?? me} className="input">
-                  {/* A line by someone whose account is gone keeps the choice empty. */}
-                  {line && line.byUserId === null && <option value="">Choose who</option>}
+              {picked && after !== null && typedAmount > 0 && (
+                <p
+                  className={"text-xs font-semibold " + (after < -0.005 ? "text-rose-700" : "text-stone-600")}
+                  data-pay-after
+                >
+                  {after < -0.005
+                    ? `That is more than the ${money(left)} left on this bill.`
+                    : after < 0.005
+                      ? "This pays the bill in full."
+                      : `A part payment: ${money(after)} will still be left to pay.`}
+                </p>
+              )}
+              {(what === "other" || what === "in") && (
+                <label className="block">
+                  <span className="label">{incoming ? "Where it came from" : "What it was for"}</span>
+                  <input
+                    name="purpose"
+                    required
+                    maxLength={200}
+                    list="transaction-purposes"
+                    defaultValue={line && (line.pay === "other" || line.pay === "in") ? line.purpose : ""}
+                    placeholder={incoming ? "For example: sold old shelves" : "For example: packaging"}
+                    autoComplete="off"
+                    className="input"
+                  />
+                  <datalist id="transaction-purposes">
+                    {purposes.map((purpose) => (
+                      <option key={purpose} value={purpose} />
+                    ))}
+                  </datalist>
+                </label>
+              )}
+              <fieldset>
+                <legend className="label">{incoming ? "Received by" : "Paid by"}</legend>
+                <div className="flex flex-wrap gap-1.5" data-by-pills>
                   {people.map((person) => (
-                    <option key={person.id} value={person.id}>
+                    <label
+                      key={person.id}
+                      data-by-pill={person.name}
+                      className={
+                        "cursor-pointer rounded-full border px-3 py-1.5 text-xs font-semibold has-focus-visible:ring-2 has-focus-visible:ring-brand/40 " +
+                        (by === person.id
+                          ? "border-brand bg-brand text-white"
+                          : "border-stone-300 bg-white text-stone-700 hover:bg-stone-100")
+                      }
+                    >
+                      <input
+                        type="radio"
+                        name="by"
+                        value={person.id}
+                        checked={by === person.id}
+                        onChange={() => setBy(person.id)}
+                        className="sr-only"
+                      />
                       {person.name}
-                    </option>
+                    </label>
                   ))}
-                </select>
-              </label>
-              {((result !== atOpen && result?.error) || gone) && (
+                </div>
+              </fieldset>
+              {(gone || (result !== atOpen && result?.error)) && (
                 <p role="alert" className="font-semibold text-rose-700">
-                  {(result !== atOpen ? result?.error : null) ?? gone}
+                  {gone ?? (result !== atOpen ? result?.error : null)}
                 </p>
               )}
             </div>
@@ -184,7 +286,7 @@ export function TransactionButton({
                   onClick={async () => {
                     if (
                       !(await confirmBox(`Delete "${line.purpose}" from the accounts?`, {
-                        title: "Delete transaction",
+                        title: line.direction === "in" ? "Delete money received" : "Delete payment",
                         yes: "Delete",
                         danger: true,
                       }))
@@ -206,8 +308,8 @@ export function TransactionButton({
                 <button type="button" onClick={() => setOpen(false)} className="btn-secondary">
                   Close
                 </button>
-                <button type="submit" disabled={saving} className="btn px-5">
-                  {saving ? "Saving…" : "Save"}
+                <button type="submit" disabled={saving} className="btn px-5" data-pay-save>
+                  {saving ? "Saving…" : line ? "Save" : incoming ? "Save" : "Pay"}
                 </button>
               </span>
             </footer>

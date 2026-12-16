@@ -53,6 +53,8 @@ export type MadePayout = {
   note: string;
   on: string;
   by: string;
+  // The owner who took the money, when not the one who made the payout.
+  takenBy: string | null;
   // The riders' trips it was made for, when they were picked: "Hamza · 8 Dec 2026".
   trips: string[];
 };
@@ -502,6 +504,8 @@ function PayoutForm({
   side,
   balance,
   trips,
+  owners,
+  me,
   currency,
   onClose,
 }: {
@@ -509,9 +513,13 @@ function PayoutForm({
   balance: number;
   // The riders' trips no payout has drawn yet, to pick from.
   trips: TripLine[];
+  // The Owners and the System Admin: who can take the money.
+  owners: { id: string; name: string }[];
+  me: string;
   currency: string;
   onClose: () => void;
 }) {
+  const [takenBy, setTakenBy] = useState(owners.some((one) => one.id === me) ? me : (owners[0]?.id ?? me));
   const [typedAmount, setTyped] = useState("");
   const [note, setNote] = useState("");
   const [picked, setPicked] = useState<string[]>([]);
@@ -554,7 +562,7 @@ function PayoutForm({
     }
     if (!note.trim()) return setError("Write the reason for this payout.");
     work(async () => {
-      const outcome = await createPayout({ side, amount: plain, note, trips: chosen.map((one) => one.id) }).catch(() => ({
+      const outcome = await createPayout({ side, amount: plain, note, trips: chosen.map((one) => one.id), takenBy }).catch(() => ({
         error: "It could not be saved. Check the connection and try again.",
       }));
       if (outcome?.error) setError(outcome.error);
@@ -694,6 +702,27 @@ function PayoutForm({
             className="input min-h-16 w-full resize-y py-2 leading-snug"
           />
         </label>
+        {owners.length > 1 && (
+          <fieldset>
+            <legend className="label">Taken by</legend>
+            <p className="mb-1.5 text-xs text-stone-600">The money is in this owner&apos;s hand on Accounts.</p>
+            <div className="flex flex-wrap gap-1.5" data-payout-taken>
+              {owners.map((person) => (
+                <label key={person.id} data-taken-pill={person.name} className={pill(takenBy === person.id) + " has-focus-visible:ring-2 has-focus-visible:ring-brand/40"}>
+                  <input
+                    type="radio"
+                    name="takenBy"
+                    value={person.id}
+                    checked={takenBy === person.id}
+                    onChange={() => setTakenBy(person.id)}
+                    className="sr-only"
+                  />
+                  {person.name}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        )}
         <p className="flex items-baseline justify-between gap-3 text-stone-600">
           <span>Left on this side after the payout</span>
           <b className={"tabular-nums " + (tooMuch || left < 0 ? "text-rose-700" : "text-stone-900")} data-payout-left>
@@ -805,12 +834,17 @@ export function Payouts({
   bank,
   made,
   trips,
+  owners,
+  me,
   currency,
 }: {
   bank: Bank;
   made: MadePayout[];
   // The riders' trips no payout has drawn yet.
   trips: TripLine[];
+  // The Owners and the System Admin, and who is signed in.
+  owners: { id: string; name: string }[];
+  me: string;
   currency: string;
 }) {
   const [error, setError] = useState<string | null>(null);
@@ -1080,7 +1114,10 @@ export function Payouts({
                     </td>
                     <td data-label="Made" className="px-3 py-2 whitespace-nowrap">
                       {payout.on}
-                      <span className="block text-xs text-stone-500">by {payout.by}</span>
+                      <span className="block text-xs text-stone-500">
+                        by {payout.by}
+                        {payout.takenBy && <span data-payout-taken-by> · taken by {payout.takenBy}</span>}
+                      </span>
                     </td>
                     <td data-label="Drawn from" className="px-3 py-2 whitespace-nowrap" data-cell="side">
                       {SIDE_NAME[payout.side]}
@@ -1134,6 +1171,8 @@ export function Payouts({
           side={drawingSide.key}
           balance={drawingSide.balance}
           trips={drawingSide.key === "riders" ? trips : []}
+          owners={owners}
+          me={me}
           currency={currency}
           onClose={() => setDrawing(null)}
         />

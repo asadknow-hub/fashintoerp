@@ -7,6 +7,7 @@ import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   auditLog,
+  bills,
   autoReplies,
   conversations,
   customers,
@@ -94,6 +95,7 @@ export function readEverything() {
       stock_purchases: await tx.select().from(stockPurchases),
       stock_purchase_lines: await tx.select().from(stockPurchaseLines),
       delivery_companies: await tx.select().from(deliveryCompanies),
+      bills: await tx.select().from(bills),
       transactions: await tx.select().from(transactions),
       salary_payments: await tx.select().from(salaryPayments),
       rider_handovers: await tx.select().from(riderHandovers),

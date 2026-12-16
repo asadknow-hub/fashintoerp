@@ -1,0 +1,151 @@
+import "server-only";
+import { and, asc, eq, inArray } from "drizzle-orm";
+import { sql } from "drizzle-orm";
+import { db } from "@/db";
+import { users } from "@/db/schema";
+
+// Money in hand, owner by owner, and the bills it pays (Accounts).
+//
+// A payout takes money out of the company's bank (Payouts) and puts it in
+// the hand of the owner who took it. What that owner then pays (a bill, a
+// part of a stock purchase, a salary, marketing, anything else) comes out
+// of it again; money received that is not from an order goes in. Counted
+// from the very first payout and the very first payment.
+
+type Db = Pick<typeof db, "execute" | "select">;
+
+// The people who can hold the business's money: the Owners and the System
+// Admin.
+export function moneyPeople(tx: Db = db) {
+  return tx
+    .select({ id: users.id, name: users.name })
+    .from(users)
+    .where(and(eq(users.active, true), inArray(users.role, ["admin", "owner"])))
+    .orderBy(asc(users.name));
+}
+
+export type Bill = {
+  // "bill:<id>" for a bill typed in, "stock:<id>" for a stock purchase.
+  key: string;
+  kind: "bill" | "stock";
+  id: string;
+  name: string;
+  // As 2026-11-28.
+  day: string;
+  total: number;
+  paid: number;
+  // For a stock purchase, the product it is on.
+  productId: string | null;
+};
+
+const cents = (value: number) => Math.round(value * 100) / 100;
+export const leftOn = (bill: Pick<Bill, "total" | "paid">) => cents(bill.total - bill.paid);
+
+// Every bill, with what is paid on it so far. A stock purchase with no
+// amount yet is not a bill: there is nothing to pay against.
+export async function billsNow(timezone: string, tx: Db = db): Promise<Bill[]> {
+  const rows = await tx.execute<{
+    kind: "bill" | "stock";
+    id: string;
+    name: string;
+    day: string;
+    total: string;
+    paid: string;
+    product_id: string | null;
+  }>(sql`
+    select 'bill' as kind, b.id, b.name, b.day::text as day, b.total,
+      coalesce((select sum(t.amount) from transactions t where t.bill_id = b.id), 0) as paid,
+      null::uuid as product_id
+    from bills b
+    union all
+    select 'stock', p.id,
+      'Stock: ' || pr.name
+        || case when coalesce(p.note, '') <> '' then ' · ' || p.note else '' end
+        || ' (' || p.units || ' pcs)',
+      ((p.created_at at time zone ${timezone})::date)::text, p.total_cost,
+      coalesce((select sum(t.amount) from transactions t where t.stock_purchase_id = p.id), 0),
+      p.product_id
+    from stock_purchases p
+    join products pr on pr.id = p.product_id
+    where p.total_cost is not null and p.total_cost > 0
+    order by day, name`);
+  return rows.map((row) => ({
+    key: `${row.kind}:${row.id}`,
+    kind: row.kind,
+    id: row.id,
+    name: row.name,
+    day: row.day,
+    total: Number(row.total),
+    paid: Number(row.paid),
+    productId: row.product_id,
+  }));
+}
+
+export type Hand = {
+  // The person's account; empty for money of accounts that are gone.
+  id: string | null;
+  name: string;
+  // Not an Owner or the System Admin (any more).
+  other: boolean;
+  taken: number;
+  received: number;
+  paid: number;
+  held: number;
+};
+
+// What each one holds now: payouts taken and money received, less what
+// was paid. Every Owner and the System Admin is listed, even with nothing;
+// anyone else only with something.
+export async function moneyInHand(tx: Db = db): Promise<Hand[]> {
+  const [rows, people] = await Promise.all([
+    tx.execute<{ who: string | null; name: string; taken: string; received: string; paid: string }>(sql`
+      with moves as (
+        select coalesce(d.taken_by_id, d.by_id) as who, coalesce(d.taken_by_name, d.by_name) as name,
+          d.amount as taken, 0 as received, 0 as paid
+        from payout_draws d
+        union all
+        select t.by_user_id, t.by_name, 0,
+          case when t.direction = 'in' then t.amount else 0 end,
+          case when t.direction = 'out' then t.amount else 0 end
+        from transactions t
+        union all
+        select s.created_by, s.created_by_name, 0, 0, s.amount - s.deducted
+        from salary_payments s
+        where s.amount - s.deducted > 0
+        union all
+        -- Marketing: each rise of a product's running figure was paid; a
+        -- figure corrected downwards comes back.
+        select l.user_id, l.user_name, 0, 0, l.after - l.before
+        from marketing_spend_log l
+        where l.after <> l.before
+      )
+      select who, min(name) as name, sum(taken) as taken, sum(received) as received, sum(paid) as paid
+      from moves
+      group by who`),
+    moneyPeople(tx),
+  ]);
+  const known = new Map(rows.filter((row) => row.who).map((row) => [row.who as string, row]));
+  const names = new Map(
+    (
+      await (known.size > 0
+        ? tx.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, [...known.keys()]))
+        : Promise.resolve([]))
+    ).map((one) => [one.id, one.name]),
+  );
+  const hand = (id: string | null, name: string, other: boolean, row?: (typeof rows)[number]): Hand => {
+    const taken = Number(row?.taken ?? 0);
+    const received = Number(row?.received ?? 0);
+    const paid = Number(row?.paid ?? 0);
+    return { id, name, other, taken, received, paid, held: cents(taken + received - paid) };
+  };
+  const listed = people.map((person) => hand(person.id, person.name, false, known.get(person.id)));
+  const owners = new Set(people.map((person) => person.id));
+  const moved = (row: (typeof rows)[number]) =>
+    Math.abs(Number(row.taken)) + Math.abs(Number(row.received)) + Math.abs(Number(row.paid)) >= 0.005;
+  const others = rows
+    .filter((row) => row.who && !owners.has(row.who) && moved(row))
+    .map((row) => hand(row.who, names.get(row.who as string) ?? row.name, true, row))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const gone = rows.find((row) => !row.who && moved(row));
+  return [...listed, ...others, ...(gone ? [hand(null, "Accounts removed", true, gone)] : [])];
+}

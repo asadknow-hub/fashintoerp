@@ -793,6 +793,26 @@ export const shipperRefClaims = pgTable(
 // or came in apart from orders, each with its date, amount, what it was for
 // and who it was by. Stock purchases are not kept here: they are the
 // purchase batches, and the Accounts page shows both together.
+// Bills the business owes that are not stock (rent, packaging, a
+// supplier's invoice…): a name, a total and its day. They are paid from the
+// money in hand on Accounts, all at once or in parts; each part is a line
+// in the accounts book (transactions, with its bill). Stock purchases are
+// bills too, the same way, without a row here.
+export const bills = pgTable(
+  "bills",
+  {
+    id: id(),
+    name: text("name").notNull(),
+    total: money("total").notNull(),
+    // The day of the bill (a calendar day, no time of day).
+    day: date("day", { mode: "string" }).notNull(),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdByName: text("created_by_name").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("bills_day_idx").on(t.day), check("bills_total_positive", sql`${t.total} > 0`)],
+).enableRLS();
+
 export const transactions = pgTable(
   "transactions",
   {
@@ -807,11 +827,18 @@ export const transactions = pgTable(
     // still says who if that account is deleted later.
     byUserId: uuid("by_user_id").references(() => users.id, { onDelete: "set null" }),
     byName: text("by_name").notNull(),
+    // What it paid, when it paid a bill or a stock purchase (all of it or a
+    // part). A bill or purchase deleted later leaves the line as it is.
+    billId: uuid("bill_id").references(() => bills.id, { onDelete: "set null" }),
+    stockPurchaseId: uuid("stock_purchase_id").references(() => stockPurchases.id, { onDelete: "set null" }),
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: createdAt(),
   },
   (t) => [
     index("transactions_day_idx").on(t.day),
+    index("transactions_bill_idx").on(t.billId),
+    index("transactions_stock_purchase_idx").on(t.stockPurchaseId),
+    check("transactions_one_bill", sql`${t.billId} IS NULL OR ${t.stockPurchaseId} IS NULL`),
     check("transactions_direction_known", sql`${t.direction} IN ('out', 'in')`),
     check("transactions_amount_positive", sql`${t.amount} > 0`),
   ],
@@ -1268,6 +1295,10 @@ export const payoutDraws = pgTable(
     note: text("note").notNull(),
     byId: uuid("by_id").references(() => users.id, { onDelete: "set null" }),
     byName: text("by_name").notNull(),
+    // The owner who took the money, when not the one who made the payout
+    // (empty: the one who made it). It is in that owner's hand on Accounts.
+    takenById: uuid("taken_by_id").references(() => users.id, { onDelete: "set null" }),
+    takenByName: text("taken_by_name"),
     createdAt: createdAt(),
   },
   (t) => [

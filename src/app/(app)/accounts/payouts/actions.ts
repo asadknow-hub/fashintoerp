@@ -9,6 +9,7 @@ import { requireOwner } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
 import { formatMoney, isUuid, plainNumber } from "@/lib/format";
 import { type Breakdown, SIDE_NAME, type Side, dayLabel, worked } from "@/lib/payout-math";
+import { moneyPeople } from "@/lib/in-hand";
 import { bankNow, riderTrips, sideBreakdown } from "@/lib/payouts";
 
 // Payouts (the company's bank): creating a payout, taking one out again,
@@ -41,6 +42,8 @@ export async function createPayout(input: {
   amount: string;
   note: string;
   trips?: string[];
+  // The owner who takes the money (empty: the one making the payout).
+  takenBy?: string;
 }): Promise<ActionState> {
   const user = await requireOwner();
   const side = input?.side;
@@ -53,10 +56,15 @@ export async function createPayout(input: {
   if (picked.length > 200 || !picked.every(isUuid)) return { error: TRIPS_CHANGED };
   if (picked.length > 0 && side !== "riders") return { error: TRIPS_CHANGED };
 
-  let made: { number: number; left: number; trips: string[] } | null = null;
+  const takerId = input?.takenBy ? String(input.takenBy) : user.id;
+  if (!isUuid(takerId)) return { error: "Choose the owner who takes the money." };
+
+  let made: { number: number; left: number; trips: string[]; taker: string | null } | null = null;
   try {
     await db.transaction(async (tx) => {
       await tx.execute(oneAtATime);
+      const taker = takerId === user.id ? null : (await moneyPeople(tx)).find((one) => one.id === takerId);
+      if (takerId !== user.id && !taker) throw new Refused("Choose an Owner to take the money.");
       // The picked trips: still there, not in a payout, and worth the amount.
       let trips: Awaited<ReturnType<typeof riderTrips>> = [];
       if (picked.length > 0) {
@@ -91,6 +99,8 @@ export async function createPayout(input: {
           note,
           byId: user.id,
           byName: user.name,
+          takenById: taker?.id ?? null,
+          takenByName: taker?.name ?? null,
         })
         .returning({ id: payoutDraws.id });
       if (picked.length > 0) {
@@ -100,13 +110,14 @@ export async function createPayout(input: {
         number: next,
         left: Math.round((balance - amount) * 100) / 100,
         trips: trips.map((trip) => `${trip.riderName} (${dayLabel(trip.day)}, ${formatMoney(trip.amount)})`),
+        taker: taker?.name ?? null,
       };
     });
   } catch (err) {
     if (err instanceof Refused) return { error: err.message };
     throw err;
   }
-  const done = made as { number: number; left: number; trips: string[] } | null;
+  const done = made as { number: number; left: number; trips: string[]; taker: string | null } | null;
   if (done) {
     await audit(user, {
       area: "money",
@@ -115,6 +126,7 @@ export async function createPayout(input: {
       summary:
         `Created payout ${done.number}: ${formatMoney(amount)} drawn from ${SIDE_NAME[side]} ` +
         `(${formatMoney(done.left)} left)` +
+        (done.taker ? `, taken by ${done.taker}` : "") +
         (done.trips.length > 0 ? `, for the ${done.trips.length === 1 ? "trip" : "trips"} of ${done.trips.join(", ")}` : "") +
         `. Reason: ${note}`,
     });

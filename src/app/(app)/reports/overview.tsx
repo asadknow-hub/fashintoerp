@@ -177,10 +177,12 @@ export async function Overview({
       join orders on orders.id = i.order_id
       where orders.delivered_at is not null`),
     // Everything else that was paid out or came in, from the accounts book.
+    // (Paying for stock is left out: the stock is counted above, piece by
+    // piece, as it is sold.)
     db.execute<{ direction: "out" | "in"; total: string }>(sql`
       select direction, coalesce(sum(amount), 0) as total
       from transactions
-      where ${dayWithin(sql`day`, days, timezone)}
+      where ${dayWithin(sql`day`, days, timezone)} and stock_purchase_id is null
       group by direction`),
     db.execute<{ paid: string }>(sql`
       select coalesce(sum(amount - deducted), 0) as paid
