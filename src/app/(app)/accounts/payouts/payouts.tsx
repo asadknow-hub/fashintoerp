@@ -23,6 +23,7 @@ import { confirmBox } from "@/components/ask";
 import { IntentLink as Link } from "@/components/intent-link";
 import { Modal } from "@/components/modal";
 import { formatMoney, plainNumber } from "@/lib/format";
+import { PAYOUT_PURPOSES, spendKind } from "@/lib/spend-kinds";
 import {
   type Bank,
   type Breakdown,
@@ -45,6 +46,9 @@ import { createPayout, payoutBreakdown, removePayout, saveMarketing } from "./ac
 // stock, its share of marketing, its profit, and its balance with "Create a
 // Payout". Under them, the payouts that were made.
 
+// A stock purchase with something left to pay, for "For Stock".
+export type StockBill = { id: string; name: string; left: number };
+
 export type MadePayout = {
   id: string;
   number: number;
@@ -55,6 +59,10 @@ export type MadePayout = {
   by: string;
   // The owner who took the money, when not the one who made the payout.
   takenBy: string | null;
+  // What it was for (src/lib/spend-kinds.ts).
+  purpose: string;
+  // The stock bills it paid.
+  paid: string[];
   // The riders' trips it was made for, when they were picked: "Hamza · 8 Dec 2026".
   trips: string[];
 };
@@ -506,6 +514,7 @@ function PayoutForm({
   trips,
   owners,
   me,
+  stockBills,
   currency,
   onClose,
 }: {
@@ -516,9 +525,13 @@ function PayoutForm({
   // The Owners and the System Admin: who can take the money.
   owners: { id: string; name: string }[];
   me: string;
+  // Stock purchases with something left to pay, for "For Stock".
+  stockBills: StockBill[];
   currency: string;
   onClose: () => void;
 }) {
+  const [purpose, setPurpose] = useState("");
+  const [billsPicked, setBillsPicked] = useState<string[]>([]);
   const [takenBy, setTakenBy] = useState(owners.some((one) => one.id === me) ? me : (owners[0]?.id ?? me));
   const [typedAmount, setTyped] = useState("");
   const [note, setNote] = useState("");
@@ -534,7 +547,19 @@ function PayoutForm({
     .sort((a, b) => a.name.localeCompare(b.name));
   const listed = rider ? trips.filter((one) => one.rider === rider) : trips;
   const chosen = trips.filter((one) => picked.includes(one.id));
-  const typed = chosen.length > 0 ? cents(chosen.reduce((sum, one) => sum + one.amount, 0)).toFixed(2) : typedAmount;
+  // For stock, ticked bills fill in the amount the same way.
+  const billsChosen = purpose === "stock" ? stockBills.filter((one) => billsPicked.includes(one.id)) : [];
+  const typed =
+    chosen.length > 0
+      ? cents(chosen.reduce((sum, one) => sum + one.amount, 0)).toFixed(2)
+      : billsChosen.length > 0
+        ? cents(billsChosen.reduce((sum, one) => sum + one.left, 0)).toFixed(2)
+        : typedAmount;
+  const fixed = chosen.length > 0 || billsChosen.length > 0;
+  const pickBill = (id: string) => {
+    setBillsPicked((now) => (now.includes(id) ? now.filter((one) => one !== id) : [...now, id]));
+    setError(null);
+  };
   const pick = (id: string) => {
     setPicked((now) => (now.includes(id) ? now.filter((one) => one !== id) : [...now, id]));
     setError(null);
@@ -560,9 +585,18 @@ function PayoutForm({
           : `Nothing is left on ${SIDE_NAME[side]} to draw from.`,
       );
     }
+    if (!purpose) return setError("Choose what the payout is for.");
     if (!note.trim()) return setError("Write the reason for this payout.");
     work(async () => {
-      const outcome = await createPayout({ side, amount: plain, note, trips: chosen.map((one) => one.id), takenBy }).catch(() => ({
+      const outcome = await createPayout({
+        side,
+        amount: plain,
+        note,
+        trips: chosen.map((one) => one.id),
+        takenBy,
+        purpose,
+        bills: billsChosen.map((one) => one.id),
+      }).catch(() => ({
         error: "It could not be saved. Check the connection and try again.",
       }));
       if (outcome?.error) setError(outcome.error);
@@ -580,7 +614,60 @@ function PayoutForm({
             {money(Math.abs(balance))}
           </b>
         </p>
-        {trips.length > 0 && (
+        <label className="block">
+          <span className="label">For</span>
+          <select
+            value={purpose}
+            onChange={(event) => {
+              setPurpose(event.target.value);
+              setError(null);
+            }}
+            data-payout-what
+            className="input"
+          >
+            <option value="" disabled>
+              Choose what it is for
+            </option>
+            {PAYOUT_PURPOSES.map((one) => (
+              <option key={one.key} value={one.key}>
+                {one.label}
+              </option>
+            ))}
+          </select>
+          {purpose && (
+            <span className="mt-1 block text-xs text-stone-600" data-payout-what-hint>
+              {purpose === "hold"
+                ? "The money is in the hand of who takes it; bills are paid from it on Accounts."
+                : `Counted at once as spent on ${spendKind(purpose).label} on Accounts.`}
+            </span>
+          )}
+        </label>
+        {purpose === "stock" && stockBills.length > 0 && chosen.length === 0 && (
+          <fieldset data-payout-bills>
+            <legend className="label">Which stock bills does it pay?</legend>
+            <p className="mb-1.5 text-xs text-stone-600">
+              Tick them and what is left on each is filled in. Or tick none and type an amount.
+            </p>
+            <ul className="max-h-44 divide-y divide-stone-100 overflow-y-auto rounded-lg border border-stone-300 bg-white">
+              {stockBills.map((one) => {
+                const on = billsPicked.includes(one.id);
+                return (
+                  <li key={one.id}>
+                    <label
+                      className={"flex cursor-pointer items-center gap-2.5 px-3 py-2 " + (on ? "bg-brand-50" : "hover:bg-stone-50")}
+                      data-payout-bill={one.name}
+                    >
+                      <input type="checkbox" checked={on} onChange={() => pickBill(one.id)} className="size-4 shrink-0 accent-brand" />
+                      <span className="min-w-0 flex-1 truncate">{one.name}</span>
+                      <b className="shrink-0 tabular-nums">{money(one.left)}</b>
+                    </label>
+                  </li>
+                );
+              })}
+            </ul>
+          </fieldset>
+        )}
+        {trips.length > 0 && billsChosen.length === 0 && (
           <fieldset data-payout-trips>
             <legend className="label">Which trips is it for?</legend>
             <p className="mb-1.5 text-xs text-stone-600">
@@ -645,12 +732,16 @@ function PayoutForm({
         )}
         <label className="block">
           <span className="label">
-            {chosen.length > 0 ? `Amount to draw: the ${few(chosen.length, "trip")} ticked` : "Amount to draw"}
+            {chosen.length > 0
+              ? `Amount to draw: the ${few(chosen.length, "trip")} ticked`
+              : billsChosen.length > 0
+                ? `Amount to draw: the ${few(billsChosen.length, "stock bill")} ticked`
+                : "Amount to draw"}
           </span>
           <span
             className={
               "flex items-center gap-2 rounded-lg border border-stone-300 px-3 focus-within:border-brand " +
-              (chosen.length > 0 ? "bg-stone-50" : "bg-white")
+              (fixed ? "bg-stone-50" : "bg-white")
             }
           >
             <span className="text-xs text-stone-500">{currency}</span>
@@ -660,8 +751,8 @@ function PayoutForm({
               autoComplete="off"
               data-autofocus
               data-payout-amount
-              readOnly={chosen.length > 0}
-              title={chosen.length > 0 ? "Untick the trips to type your own amount" : undefined}
+              readOnly={fixed}
+              title={fixed ? "Untick to type your own amount" : undefined}
               value={typed}
               onChange={(event) => {
                 setTyped(event.target.value);
@@ -671,7 +762,7 @@ function PayoutForm({
               aria-label="Amount to draw"
               className="min-w-0 flex-1 bg-transparent py-2 text-right text-base font-extrabold tabular-nums outline-none placeholder:font-normal placeholder:text-stone-400"
             />
-            {balance >= 0.01 && chosen.length === 0 && (
+            {balance >= 0.01 && !fixed && (
               <button
                 type="button"
                 onClick={() => {
@@ -704,8 +795,10 @@ function PayoutForm({
         </label>
         {owners.length > 1 && (
           <fieldset>
-            <legend className="label">Taken by</legend>
-            <p className="mb-1.5 text-xs text-stone-600">The money is in this owner&apos;s hand on Accounts.</p>
+            <legend className="label">{purpose && purpose !== "hold" ? "Spent by" : "Taken by"}</legend>
+            {(!purpose || purpose === "hold") && (
+              <p className="mb-1.5 text-xs text-stone-600">The money is in this owner&apos;s hand on Accounts.</p>
+            )}
             <div className="flex flex-wrap gap-1.5" data-payout-taken>
               {owners.map((person) => (
                 <label key={person.id} data-taken-pill={person.name} className={pill(takenBy === person.id) + " has-focus-visible:ring-2 has-focus-visible:ring-brand/40"}>
@@ -836,6 +929,7 @@ export function Payouts({
   trips,
   owners,
   me,
+  stockBills,
   currency,
 }: {
   bank: Bank;
@@ -845,6 +939,8 @@ export function Payouts({
   // The Owners and the System Admin, and who is signed in.
   owners: { id: string; name: string }[];
   me: string;
+  // Stock purchases with something left to pay.
+  stockBills: StockBill[];
   currency: string;
 }) {
   const [error, setError] = useState<string | null>(null);
@@ -1122,8 +1218,19 @@ export function Payouts({
                     <td data-label="Drawn from" className="px-3 py-2 whitespace-nowrap" data-cell="side">
                       {SIDE_NAME[payout.side]}
                     </td>
-                    <td data-label="Reason" className="max-w-md px-3 py-2 break-words" data-cell="note">
-                      {payout.note}
+                    <td data-label="Reason" className="max-w-md px-3 py-2 break-words">
+                      <span
+                        className="mr-1.5 inline-block rounded-full bg-brand-50 px-2 py-px align-middle text-[0.65rem] font-semibold text-brand"
+                        data-payout-purpose={payout.purpose}
+                      >
+                        {payout.purpose === "hold" ? "To hold" : `For ${spendKind(payout.purpose).label}`}
+                      </span>
+                      <span data-cell="note">{payout.note}</span>
+                      {payout.paid.length > 0 && (
+                        <span className="block text-xs text-stone-500" data-payout-paid>
+                          Paid {payout.paid.join(", ")}
+                        </span>
+                      )}
                       {payout.trips.length > 0 && (
                         <span className="block text-xs text-stone-500" data-payout-for>
                           For the {payout.trips.length === 1 ? "trip" : "trips"} of {payout.trips.join(", ")}
@@ -1173,6 +1280,7 @@ export function Payouts({
           trips={drawingSide.key === "riders" ? trips : []}
           owners={owners}
           me={me}
+          stockBills={stockBills}
           currency={currency}
           onClose={() => setDrawing(null)}
         />

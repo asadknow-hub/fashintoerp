@@ -1,6 +1,6 @@
 "use server";
 
-import { and, eq, ne, sql } from "drizzle-orm";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { pagesChanged } from "@/lib/changed";
 import type { ActionState } from "@/components/action-form";
 import { db } from "@/db";
@@ -9,6 +9,7 @@ import { audit } from "@/lib/audit";
 import { requireOwner } from "@/lib/auth";
 import { amount, formatMoney, isUuid, text } from "@/lib/format";
 import { moneyPeople } from "@/lib/in-hand";
+import { isPayKind, type SpendKind } from "@/lib/spend-kinds";
 import { getPrefs } from "@/lib/settings";
 
 // Accounts: paying (a bill, a stock purchase, all of it or a part, or
@@ -16,6 +17,9 @@ import { getPrefs } from "@/lib/settings";
 // and the System Admin.
 
 class Refused extends Error {}
+
+const FROM_PAYOUT =
+  "This was paid straight from a payout. To undo it, remove that payout on the Payouts page.";
 
 const todayIn = (timezone: string) =>
   new Intl.DateTimeFormat("en-CA", {
@@ -55,6 +59,8 @@ export async function savePayment(
   if (typed === "" || sum === null || Number(sum) <= 0) return { error: "Enter the amount, more than 0." };
   const typedPurpose = text(form, "purpose").slice(0, 200);
   if ((kind === "other" || kind === "in") && !typedPurpose) return { error: "Say what it was for." };
+  const typedKind = text(form, "kind");
+  if (kind === "other" && !isPayKind(typedKind)) return { error: "Choose what kind of spending it is." };
 
   const byId = text(form, "by");
   if (!isUuid(byId)) return { error: "Choose who paid." };
@@ -64,12 +70,13 @@ export async function savePayment(
     await db.transaction(async (tx) => {
       const [line] = lineId
         ? await tx
-            .select({ byUserId: transactions.byUserId })
+            .select({ byUserId: transactions.byUserId, payoutId: transactions.payoutId })
             .from(transactions)
             .where(eq(transactions.id, lineId))
             .for("update")
         : [null];
       if (lineId && !line) throw new Refused("That line no longer exists.");
+      if (line?.payoutId) throw new Refused(FROM_PAYOUT);
       // An Owner or the System Admin; a line by someone else keeps them.
       const owners = await moneyPeople(tx);
       let by = owners.find((one) => one.id === byId);
@@ -79,6 +86,7 @@ export async function savePayment(
       if (!by) throw new Refused("Choose an Owner: only they hold the money.");
 
       let purpose = typedPurpose;
+      let category: SpendKind = kind === "other" && isPayKind(typedKind) ? typedKind : kind === "stock" ? "stock" : "misc";
       let total: number | null = null;
       let left: number | null = null;
       if (kind === "bill" || kind === "stock") {
@@ -86,7 +94,7 @@ export async function savePayment(
         const [bill] =
           kind === "bill"
             ? await tx
-                .select({ name: bills.name, total: bills.total })
+                .select({ name: bills.name, total: bills.total, category: bills.category })
                 .from(bills)
                 .where(eq(bills.id, ref))
                 .for("update")
@@ -96,6 +104,7 @@ export async function savePayment(
                     || case when coalesce(${stockPurchases.note}, '') <> '' then ' · ' || ${stockPurchases.note} else '' end
                     || ' (' || ${stockPurchases.units} || ' pcs)'`,
                   total: stockPurchases.totalCost,
+                  category: sql<string>`'stock'`,
                 })
                 .from(stockPurchases)
                 .innerJoin(products, eq(products.id, stockPurchases.productId))
@@ -121,6 +130,7 @@ export async function savePayment(
         }
         left = cents(open - Number(sum));
         purpose = bill.name.slice(0, 200);
+        category = bill.category as SpendKind;
       }
 
       const values = {
@@ -132,6 +142,7 @@ export async function savePayment(
         byName: by.name,
         billId: kind === "bill" ? ref : null,
         stockPurchaseId: kind === "stock" ? ref : null,
+        category,
       } as const;
       if (lineId) {
         await tx.update(transactions).set(values).where(eq(transactions.id, lineId));
@@ -167,9 +178,14 @@ export async function savePayment(
 export async function deleteTransaction(transactionId: string): Promise<ActionState> {
   const user = await requireOwner();
   if (!isUuid(String(transactionId))) return { error: "That line no longer exists." };
+  const [line] = await db
+    .select({ payoutId: transactions.payoutId })
+    .from(transactions)
+    .where(eq(transactions.id, transactionId));
+  if (line?.payoutId) return { error: FROM_PAYOUT };
   const [gone] = await db
     .delete(transactions)
-    .where(eq(transactions.id, transactionId))
+    .where(and(eq(transactions.id, transactionId), isNull(transactions.payoutId)))
     .returning({
       day: transactions.day,
       direction: transactions.direction,
@@ -201,12 +217,14 @@ export async function saveBill(billId: string | null, _state: ActionState, form:
   if (typed === "" || total === null || Number(total) <= 0) return { error: "Enter the bill's total, more than 0." };
   const day = text(form, "day");
   if (!realDay(day)) return { error: "Choose the date of the bill." };
+  const category = text(form, "kind");
+  if (!isPayKind(category)) return { error: "Choose what kind of bill it is." };
 
   let before: { name: string; total: string } | null = null;
   try {
     await db.transaction(async (tx) => {
       if (!billId) {
-        await tx.insert(bills).values({ name, total, day, createdBy: user.id, createdByName: user.name });
+        await tx.insert(bills).values({ name, total, day, category, createdBy: user.id, createdByName: user.name });
         return;
       }
       const [was] = await tx
@@ -222,7 +240,9 @@ export async function saveBill(billId: string | null, _state: ActionState, form:
       if (Number(total) < Number(paid) - 0.005) {
         throw new Refused(`${formatMoney(paid)} is paid on this bill already: the total can't be less.`);
       }
-      await tx.update(bills).set({ name, total, day }).where(eq(bills.id, billId));
+      await tx.update(bills).set({ name, total, day, category }).where(eq(bills.id, billId));
+      // Its payments count where the bill now does.
+      await tx.update(transactions).set({ category }).where(eq(transactions.billId, billId));
       before = was;
     });
   } catch (err) {

@@ -5,6 +5,7 @@ import { HandCoins, Pencil, Trash2 } from "lucide-react";
 import { useActionState, useState, useTransition } from "react";
 import { Modal } from "@/components/modal";
 import { formatMoney, plainNumber } from "@/lib/format";
+import { PAY_KINDS, spendKind } from "@/lib/spend-kinds";
 import { deleteTransaction, savePayment } from "./actions";
 
 export type Line = {
@@ -19,6 +20,8 @@ export type Line = {
   // What it paid: "bill:<id>", "stock:<id>", "other", or "in" for money
   // received.
   pay: string;
+  // The kind of spending (src/lib/spend-kinds.ts).
+  category: string;
 };
 
 // A bill that can be picked under "Pay:", with what is paid on it so far.
@@ -73,6 +76,7 @@ export function TransactionButton({
   const [what, setWhat] = useState("");
   const [typed, setTyped] = useState("");
   const [by, setBy] = useState("");
+  const [spend, setSpend] = useState("misc");
   const [seen, setSeen] = useState(result);
   if (result !== seen) {
     setSeen(result);
@@ -92,6 +96,7 @@ export function TransactionButton({
     const bill = bills.find((one) => one.key === first);
     setTyped(line ? Number(line.amount).toFixed(2) : bill ? leftOf(bill).toFixed(2) : "");
     setBy(line?.byUserId ?? (owners.some((one) => one.id === me) ? me : (owners[0]?.id ?? "")));
+    setSpend(line && PAY_KINDS.some((one) => one === line.category) ? line.category : "misc");
     setGone(null);
     // (An old refusal is not shown when the pop-up is opened again.)
     setAtOpen(result);
@@ -244,6 +249,35 @@ export function TransactionButton({
                     ))}
                   </datalist>
                 </label>
+              )}
+              {what === "other" && (
+                <fieldset>
+                  <legend className="label">Kind of spending</legend>
+                  <div className="flex flex-wrap gap-1.5" data-kind-pills>
+                    {PAY_KINDS.map((key) => (
+                      <label
+                        key={key}
+                        data-kind-pill={key}
+                        className={
+                          "cursor-pointer rounded-full border px-3 py-1.5 text-xs font-semibold has-focus-visible:ring-2 has-focus-visible:ring-brand/40 " +
+                          (spend === key
+                            ? "border-brand bg-brand text-white"
+                            : "border-stone-300 bg-white text-stone-700 hover:bg-stone-100")
+                        }
+                      >
+                        <input
+                          type="radio"
+                          name="kind"
+                          value={key}
+                          checked={spend === key}
+                          onChange={() => setSpend(key)}
+                          className="sr-only"
+                        />
+                        {spendKind(key).label}
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
               )}
               <fieldset>
                 <legend className="label">{incoming ? "Received by" : "Paid by"}</legend>

@@ -3,14 +3,17 @@ import { and, asc, eq, inArray } from "drizzle-orm";
 import { sql } from "drizzle-orm";
 import { db } from "@/db";
 import { users } from "@/db/schema";
+import type { SpendKind } from "@/lib/spend-kinds";
 
-// Money in hand, owner by owner, and the bills it pays (Accounts).
+// Money in hand, owner by owner, the bills it pays, and what was spent on
+// what (Accounts).
 //
-// A payout takes money out of the company's bank (Payouts) and puts it in
-// the hand of the owner who took it. What that owner then pays (a bill, a
-// part of a stock purchase, a salary, marketing, anything else) comes out
-// of it again; money received that is not from an order goes in. Counted
-// from the very first payout and the very first payment.
+// A payout takes money out of the company's bank (Payouts). Made "To hold",
+// it is in the hand of the owner who took it; what that owner then pays (a
+// bill, a part of a stock purchase, a salary, anything else) comes out of
+// it again, and money received that is not from an order goes in. Made
+// "For" something (stock, marketing…), it was spent on that at once.
+// Counted from the very first payout and the very first payment.
 
 type Db = Pick<typeof db, "execute" | "select">;
 
@@ -36,6 +39,8 @@ export type Bill = {
   paid: number;
   // For a stock purchase, the product it is on.
   productId: string | null;
+  // The kind of spending its payments count as.
+  category: SpendKind;
 };
 
 const cents = (value: number) => Math.round(value * 100) / 100;
@@ -52,10 +57,11 @@ export async function billsNow(timezone: string, tx: Db = db): Promise<Bill[]> {
     total: string;
     paid: string;
     product_id: string | null;
+    category: SpendKind;
   }>(sql`
     select 'bill' as kind, b.id, b.name, b.day::text as day, b.total,
       coalesce((select sum(t.amount) from transactions t where t.bill_id = b.id), 0) as paid,
-      null::uuid as product_id
+      null::uuid as product_id, b.category
     from bills b
     union all
     select 'stock', p.id,
@@ -64,7 +70,7 @@ export async function billsNow(timezone: string, tx: Db = db): Promise<Bill[]> {
         || ' (' || p.units || ' pcs)',
       ((p.created_at at time zone ${timezone})::date)::text, p.total_cost,
       coalesce((select sum(t.amount) from transactions t where t.stock_purchase_id = p.id), 0),
-      p.product_id
+      p.product_id, 'stock'
     from stock_purchases p
     join products pr on pr.id = p.product_id
     where p.total_cost is not null and p.total_cost > 0
@@ -78,6 +84,7 @@ export async function billsNow(timezone: string, tx: Db = db): Promise<Bill[]> {
     total: Number(row.total),
     paid: Number(row.paid),
     productId: row.product_id,
+    category: row.category,
   }));
 }
 
@@ -100,24 +107,24 @@ export async function moneyInHand(tx: Db = db): Promise<Hand[]> {
   const [rows, people] = await Promise.all([
     tx.execute<{ who: string | null; name: string; taken: string; received: string; paid: string }>(sql`
       with moves as (
+        -- Only a payout "To hold" is in a hand: one "For" something was
+        -- spent on that at once.
         select coalesce(d.taken_by_id, d.by_id) as who, coalesce(d.taken_by_name, d.by_name) as name,
           d.amount as taken, 0 as received, 0 as paid
         from payout_draws d
+        where d.purpose = 'hold'
         union all
+        -- What was paid from a hand (not straight from a payout), and money
+        -- received.
         select t.by_user_id, t.by_name, 0,
           case when t.direction = 'in' then t.amount else 0 end,
           case when t.direction = 'out' then t.amount else 0 end
         from transactions t
+        where t.payout_id is null
         union all
         select s.created_by, s.created_by_name, 0, 0, s.amount - s.deducted
         from salary_payments s
         where s.amount - s.deducted > 0
-        union all
-        -- Marketing: each rise of a product's running figure was paid; a
-        -- figure corrected downwards comes back.
-        select l.user_id, l.user_name, 0, 0, l.after - l.before
-        from marketing_spend_log l
-        where l.after <> l.before
       )
       select who, min(name) as name, sum(taken) as taken, sum(received) as received, sum(paid) as paid
       from moves

@@ -806,11 +806,18 @@ export const bills = pgTable(
     total: money("total").notNull(),
     // The day of the bill (a calendar day, no time of day).
     day: date("day", { mode: "string" }).notNull(),
+    // What kind of spending it is (src/lib/spend-kinds.ts): its payments
+    // count there on Accounts.
+    category: text("category").notNull().default("misc"),
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
     createdByName: text("created_by_name").notNull(),
     createdAt: createdAt(),
   },
-  (t) => [index("bills_day_idx").on(t.day), check("bills_total_positive", sql`${t.total} > 0`)],
+  (t) => [
+    index("bills_day_idx").on(t.day),
+    check("bills_total_positive", sql`${t.total} > 0`),
+    check("bills_category_known", sql`${t.category} IN ('marketing', 'stock', 'subscriptions', 'personal', 'misc')`),
+  ],
 ).enableRLS();
 
 export const transactions = pgTable(
@@ -831,6 +838,11 @@ export const transactions = pgTable(
     // part). A bill or purchase deleted later leaves the line as it is.
     billId: uuid("bill_id").references(() => bills.id, { onDelete: "set null" }),
     stockPurchaseId: uuid("stock_purchase_id").references(() => stockPurchases.id, { onDelete: "set null" }),
+    // What kind of spending it is (src/lib/spend-kinds.ts), for money out.
+    category: text("category").notNull().default("misc"),
+    // Paid straight from a payout ("For Stock", picking the bills), not
+    // from an owner's hand. It goes when that payout is removed.
+    payoutId: uuid("payout_id").references(() => payoutDraws.id, { onDelete: "cascade" }),
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: createdAt(),
   },
@@ -839,6 +851,11 @@ export const transactions = pgTable(
     index("transactions_bill_idx").on(t.billId),
     index("transactions_stock_purchase_idx").on(t.stockPurchaseId),
     check("transactions_one_bill", sql`${t.billId} IS NULL OR ${t.stockPurchaseId} IS NULL`),
+    check(
+      "transactions_category_known",
+      sql`${t.category} IN ('salaries', 'marketing', 'stock', 'subscriptions', 'personal', 'misc')`,
+    ),
+    index("transactions_payout_idx").on(t.payoutId),
     check("transactions_direction_known", sql`${t.direction} IN ('out', 'in')`),
     check("transactions_amount_positive", sql`${t.amount} > 0`),
   ],
@@ -1299,10 +1316,18 @@ export const payoutDraws = pgTable(
     // (empty: the one who made it). It is in that owner's hand on Accounts.
     takenById: uuid("taken_by_id").references(() => users.id, { onDelete: "set null" }),
     takenByName: text("taken_by_name"),
+    // What it is for (src/lib/spend-kinds.ts). "hold": the money is in the
+    // hand of who took it, to pay with on Accounts. Anything else: it was
+    // spent on that at once, and counts there.
+    purpose: text("purpose").notNull().default("hold"),
     createdAt: createdAt(),
   },
   (t) => [
     uniqueIndex("payout_draws_number_idx").on(t.number),
+    check(
+      "payout_draws_purpose_known",
+      sql`${t.purpose} IN ('hold', 'marketing', 'stock', 'subscriptions', 'personal', 'misc')`,
+    ),
     index("payout_draws_side_idx").on(t.side),
     check("payout_draws_side_known", sql`${t.side} IN ('company', 'riders')`),
     check("payout_draws_amount_positive", sql`${t.amount} > 0`),

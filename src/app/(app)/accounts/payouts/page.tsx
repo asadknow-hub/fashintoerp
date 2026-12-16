@@ -2,15 +2,15 @@ import { desc, isNotNull } from "drizzle-orm";
 import { Wallet } from "lucide-react";
 import { Fresh } from "@/components/fresh";
 import { db } from "@/db";
-import { payoutDraws, riderHandovers } from "@/db/schema";
+import { payoutDraws, riderHandovers, transactions } from "@/db/schema";
 import { requireOwner } from "@/lib/auth";
 import { formatDate } from "@/lib/format";
 import { builtAt, heldPage } from "@/lib/page-life";
 import { dayLabel } from "@/lib/payout-math";
-import { moneyPeople } from "@/lib/in-hand";
+import { billsNow, leftOn, moneyPeople } from "@/lib/in-hand";
 import { bankNow, riderTrips } from "@/lib/payouts";
 import { getPrefs } from "@/lib/settings";
-import { type MadePayout, Payouts } from "./payouts";
+import { type MadePayout, Payouts, type StockBill } from "./payouts";
 
 // Payouts: the company's bank.
 //
@@ -28,7 +28,7 @@ export default async function PayoutsPage() {
   "use cache: private";
   heldPage();
   const [me, { currency, timezone }] = await Promise.all([requireOwner(), getPrefs()]);
-  const [bank, rows, open, drawn, owners] = await Promise.all([
+  const [bank, rows, open, drawn, owners, bills, paidBy] = await Promise.all([
     bankNow(),
     db.select().from(payoutDraws).orderBy(desc(payoutDraws.number)),
     // The riders' trips to pick from at "Create a Payout", and the ones
@@ -40,7 +40,18 @@ export default async function PayoutsPage() {
       .where(isNotNull(riderHandovers.drawId))
       .orderBy(desc(riderHandovers.day), riderHandovers.riderName),
     moneyPeople(),
+    // The stock bills: the open ones to pick at "For Stock", and the names
+    // of the ones each payout paid.
+    billsNow(timezone),
+    db
+      .select({ payoutId: transactions.payoutId, stockId: transactions.stockPurchaseId })
+      .from(transactions)
+      .where(isNotNull(transactions.payoutId)),
   ]);
+  const stockNames = new Map(bills.filter((bill) => bill.kind === "stock").map((bill) => [bill.id, bill.name]));
+  const stockBills: StockBill[] = bills
+    .filter((bill) => bill.kind === "stock" && leftOn(bill) >= 0.01)
+    .map((bill) => ({ id: bill.id, name: bill.name, left: leftOn(bill) }));
   const made: MadePayout[] = rows.map((row) => ({
     id: row.id,
     number: row.number,
@@ -50,6 +61,10 @@ export default async function PayoutsPage() {
     on: formatDate(row.createdAt, timezone),
     by: row.byName,
     takenBy: row.takenByName,
+    purpose: row.purpose,
+    paid: paidBy
+      .filter((one) => one.payoutId === row.id && one.stockId)
+      .map((one) => (stockNames.get(one.stockId!) ?? "a stock bill").replace(/^Stock: /, "")),
     trips: drawn.filter((trip) => trip.drawId === row.id).map((trip) => `${trip.rider} · ${dayLabel(trip.day)}`),
   }));
 
@@ -73,6 +88,7 @@ export default async function PayoutsPage() {
         trips={open.filter((trip) => trip.amount >= 0.01)}
         owners={owners}
         me={me.id}
+        stockBills={stockBills}
         currency={currency}
       />
     </>

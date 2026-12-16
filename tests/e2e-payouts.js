@@ -46,6 +46,7 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
     delete from customers where name = 'Payout Tester';
     delete from users where email in ('paytest.rider@example.com', 'paytest.second@example.com', 'paytest.partner@example.com');
     delete from delivery_companies where name = 'Paytest Express';
+    delete from stock_purchases where note = 'PAYTEST stock';
   `;
   const marketingWas = sql("select marketing_total from settings limit 1");
   sql(`
@@ -210,8 +211,11 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
   await form.locator("[data-payout-note]").fill("");
   const leftSaid = num(await flat(form.locator("[data-payout-left]")));
   await form.locator("[data-payout-save]").click();
+  const noPurpose = await flat(formError);
+  await form.locator("[data-payout-what]").selectOption("hold");
+  await form.locator("[data-payout-save]").click();
   const noReason = await flat(formError);
-  check("create a payout: it opens for its own side with that side's balance, and asks for an amount and a reason", shows === `company|${two.company.balance}` && noAmount === "Enter the amount of the payout." && noReason === "Write the reason for this payout." && sql("select count(*) from payout_draws") === "0", `${shows} / ${noAmount} / ${noReason}`);
+  check("create a payout: it opens for its own side with that side's balance, and asks for an amount and a reason", shows === `company|${two.company.balance}` && noAmount === "Enter the amount of the payout." && noPurpose === "Choose what the payout is for." && noReason === "Write the reason for this payout." && sql("select count(*) from payout_draws") === "0", `${shows} / ${noAmount} / ${noReason}`);
   check("create a payout: more than the side's balance is refused, and it says what will be left", tooMuch.includes("is left on Delivery Companies. Enter that or less.") && near(leftSaid, two.company.balance - 200), tooMuch + " " + leftSaid);
   await form.locator("[data-payout-note]").fill("Stock from the supplier");
   const takenPills = await form.locator("[data-taken-pill]").evaluateAll((all) => all.map((one) => one.getAttribute("data-taken-pill")).join(","));
@@ -239,6 +243,7 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
   await bank.locator('[data-create-payout="company"]').click();
   await form.waitFor();
   await form.locator("[data-payout-amount]").fill(String(three.company.balance));
+  await form.locator("[data-payout-what]").selectOption("hold");
   await form.locator("[data-payout-note]").fill("All that is left");
   sql(`insert into payout_draws (number, side, amount, note, by_name) values (90, 'company', ${three.company.balance - 5}, 'Meanwhile', 'Someone else')`);
   await form.locator("[data-payout-save]").click();
@@ -253,6 +258,7 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
   await bank.locator('[data-create-payout="riders"]').click();
   await form.waitFor();
   await form.locator("[data-payout-all]").click();
+  await form.locator("[data-payout-what]").selectOption("hold");
   const allOfIt = num(await form.locator("[data-payout-amount]").inputValue());
   await form.locator("[data-payout-note]").fill("Owner's profit");
   await form.locator("[data-payout-save]").click();
@@ -360,6 +366,7 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
     check("pick trips: the riders' form lists the trips no payout has drawn, by rider; ticking one fills in its amount, and unticking gives the box back",
       offered === "Paytest Rider,Paytest Rider,Paytest Second|1|" && /^1\|Paytest Second · \d+ \w+ \d{4} 2 orders · given to Test Owner AED 220\.00$/.test(hisOnly) && filled === `220.00|true|0|${cents(eight.riders.balance - 220)}` && unticked === "|false",
       offered + " | " + hisOnly + " | " + filled + " | " + unticked);
+    await form.locator("[data-payout-what]").selectOption("hold");
     await form.locator("[data-payout-note]").fill("Second's cash to the bank");
     await form.locator("[data-payout-save]").click();
     const tripRow = past.locator('[data-payout-row]').filter({ hasText: "Second's cash to the bank" });
@@ -386,6 +393,7 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
     await his.nth(1).locator("input").check();
     const ticked = `${await form.locator("[data-payout-amount]").inputValue()}|${await flat(form.locator("label:has([data-payout-amount]) .label"))}`;
     sql(`update rider_handovers set draw_id = (select id from payout_draws order by number desc limit 1) where id = (select id from rider_handovers where rider_name = 'Paytest Rider' order by amount desc limit 1)`);
+    await form.locator("[data-payout-what]").selectOption("hold");
     await form.locator("[data-payout-note]").fill("Both trips");
     await form.locator("[data-payout-save]").click();
     await formError.waitFor();
@@ -410,6 +418,76 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
     check("pick trips: removing the payout puts the amount back and frees its trip to be picked again",
       near(ten.riders.balance, eight.riders.balance) && sql("select count(*) from rider_handovers where draw_id is not null") === "0" && again === "Paytest Rider,Paytest Rider,Paytest Second",
       ten.riders.balance + " | " + again);
+  }
+
+  /* ---------- What a payout is for ---------- */
+  // "To hold" goes into the hand of who takes it (above). Any other is
+  // counted at once as spent on that kind, on Accounts; For Stock can pay
+  // the stock bills ticked.
+  {
+    const product = sql("select id from products order by created_at limit 1");
+    sql(`insert into stock_purchases (product_id, units, total_cost, note) values ('${product}', 3, 30, 'PAYTEST stock')`);
+    await look();
+    const books = await boss.context().newPage();
+    const kindTotal = async (kind) => Math.abs(num(await flat(books.locator(`[data-spend-frame]:visible [data-kind="${kind}"] [data-kind-total]`))));
+    const handOf = () => flat(books.locator('[data-in-hand]:visible [data-hand="Test Owner"] [data-held]'));
+    const billOnAccounts = () => books.locator('[data-bills]:visible [data-bill*="PAYTEST stock"]').count();
+    const openBooks = async () => {
+      await books.goto(BASE + "/accounts");
+      await books.locator("[data-spend-frame]:visible").waitFor();
+    };
+    await openBooks();
+    const adsWas = await kindTotal("marketing");
+    const stockWas = await kindTotal("stock");
+    const handWas = await handOf();
+    const billWas = await billOnAccounts();
+    // For Marketing
+    await bank.locator('[data-create-payout="company"]').click();
+    await form.waitFor();
+    await form.locator("[data-payout-amount]").fill("10");
+    await form.locator("[data-payout-note]").fill("Ads for the sale");
+    await form.locator("[data-payout-save]").click();
+    const noFor = await flat(formError);
+    await form.locator("[data-payout-what]").selectOption("marketing");
+    const hint = await flat(form.locator("[data-payout-what-hint]"));
+    const spentBy = await flat(form.locator("fieldset:has([data-payout-taken]) legend"));
+    await form.locator("[data-payout-save]").click();
+    const adsRow = past.locator("[data-payout-row]").filter({ hasText: "Ads for the sale" });
+    await adsRow.waitFor();
+    const adsTag = await flat(adsRow.locator("[data-payout-purpose]"));
+    await openBooks();
+    const adsNow = await kindTotal("marketing");
+    check("for: a payout says what it is for; For Marketing counts at once as Marketing spent on Accounts, and goes into no one's hand",
+      noFor === "Choose what the payout is for." && hint === "Counted at once as spent on Marketing on Accounts." && spentBy === "Spent by" && adsTag === "For Marketing" && sql("select purpose from payout_draws where note = 'Ads for the sale'") === "marketing" && near(adsNow, adsWas + 10) && (await handOf()) === handWas,
+      [noFor, hint, spentBy, adsTag, adsWas, adsNow, handWas, await handOf()].join(" | "));
+    // For Stock, paying a stock bill
+    await bank.locator('[data-create-payout="company"]').click();
+    await form.waitFor();
+    await form.locator("[data-payout-what]").selectOption("stock");
+    await form.locator("[data-payout-bill]").filter({ hasText: "PAYTEST stock" }).locator("input").check();
+    const filled = `${await form.locator("[data-payout-amount]").inputValue()}|${(await form.locator("[data-payout-amount]").getAttribute("readonly")) !== null}`;
+    await form.locator("[data-payout-note]").fill("Supplier paid");
+    await form.locator("[data-payout-save]").click();
+    const stockRow = past.locator("[data-payout-row]").filter({ hasText: "Supplier paid" });
+    await stockRow.waitFor();
+    const paidTag = await flat(stockRow.locator("[data-payout-paid]"));
+    const paidLines = sql("select count(*) || '|' || sum(t.amount) || '|' || min(t.category) from transactions t join payout_draws d on d.id = t.payout_id where d.note = 'Supplier paid'");
+    await openBooks();
+    const stockNow = await kindTotal("stock");
+    const billAfter = await billOnAccounts();
+    check("for: For Stock pays the stock bills ticked: the amount is what is left on them, the bill is paid, and it counts as Stock spent, in no one's hand",
+      billWas === 1 && filled === "30.00|true" && paidTag.includes("PAYTEST stock") && paidLines === "1|30.00|stock" && billAfter === 0 && near(stockNow, stockWas + 30) && (await handOf()) === handWas,
+      [billWas, filled, paidTag, paidLines, billAfter, stockWas, stockNow].join(" | "));
+    // Removing it puts the bill back to pay.
+    await stockRow.locator("[data-payout-remove]").click();
+    await boss.locator("[data-ask-yes]").click();
+    await stockRow.waitFor({ state: "detached" });
+    await openBooks();
+    check("for: removing that payout puts the stock bill back to pay, and it is no longer spent",
+      (await billOnAccounts()) === 1 && near(await kindTotal("stock"), stockWas) && sql("select count(*) from transactions where stock_purchase_id = (select id from stock_purchases where note = 'PAYTEST stock')") === "0");
+    await books.close();
+    sql("delete from payout_draws where note = 'Ads for the sale'; delete from stock_purchases where note = 'PAYTEST stock';");
+    await look();
   }
 
   // Nothing is locked: money that turns out not to have arrived is taken

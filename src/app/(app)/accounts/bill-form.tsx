@@ -4,9 +4,10 @@ import { confirmBox } from "@/components/ask";
 import { Plus, Trash2 } from "lucide-react";
 import { useActionState, useState, useTransition } from "react";
 import { Modal } from "@/components/modal";
+import { PAY_KINDS, spendKind } from "@/lib/spend-kinds";
 import { deleteBill, saveBill } from "./actions";
 
-export type OwnBill = { id: string; name: string; total: string; day: string };
+export type OwnBill = { id: string; name: string; total: string; day: string; category: string };
 
 // "New bill" (rent, packaging, a supplier's invoice…), or, given a bill,
 // its name, which opens the same pop-up to correct or delete it.
@@ -17,6 +18,7 @@ export function BillButton({ bill, today, currency }: { bill?: OwnBill; today: s
   const [, startSend] = useTransition();
   const [removing, startRemove] = useTransition();
   const [gone, setGone] = useState<string | null>(null);
+  const [spend, setSpend] = useState("misc");
   const [seen, setSeen] = useState(result);
   if (result !== seen) {
     setSeen(result);
@@ -24,6 +26,7 @@ export function BillButton({ bill, today, currency }: { bill?: OwnBill; today: s
   }
   const start = () => {
     setGone(null);
+    setSpend(bill && PAY_KINDS.some((one) => one === bill.category) ? bill.category : "misc");
     setAtOpen(result);
     setOpen(true);
   };
@@ -98,6 +101,33 @@ export function BillButton({ bill, today, currency }: { bill?: OwnBill; today: s
                   <input type="date" name="day" required defaultValue={bill?.day ?? today} className="input" />
                 </label>
               </div>
+              <fieldset>
+                <legend className="label">Kind of bill</legend>
+                <div className="flex flex-wrap gap-1.5" data-kind-pills>
+                  {PAY_KINDS.map((key) => (
+                    <label
+                      key={key}
+                      data-kind-pill={key}
+                      className={
+                        "cursor-pointer rounded-full border px-3 py-1.5 text-xs font-semibold has-focus-visible:ring-2 has-focus-visible:ring-brand/40 " +
+                        (spend === key
+                          ? "border-brand bg-brand text-white"
+                          : "border-stone-300 bg-white text-stone-700 hover:bg-stone-100")
+                      }
+                    >
+                      <input
+                        type="radio"
+                        name="kind"
+                        value={key}
+                        checked={spend === key}
+                        onChange={() => setSpend(key)}
+                        className="sr-only"
+                      />
+                      {spendKind(key).label}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
               {(gone || (result !== atOpen && result?.error)) && (
                 <p role="alert" className="font-semibold text-rose-700">
                   {gone ?? (result !== atOpen ? result?.error : null)}

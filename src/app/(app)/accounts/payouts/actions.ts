@@ -3,13 +3,15 @@
 import { eq, inArray, sql } from "drizzle-orm";
 import type { ActionState } from "@/components/action-form";
 import { db } from "@/db";
-import { payoutDraws, riderHandovers, settings } from "@/db/schema";
+import { payoutDraws, products, riderHandovers, settings, stockPurchases, transactions } from "@/db/schema";
 import { audit } from "@/lib/audit";
 import { requireOwner } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
 import { formatMoney, isUuid, plainNumber } from "@/lib/format";
 import { type Breakdown, SIDE_NAME, type Side, dayLabel, worked } from "@/lib/payout-math";
 import { moneyPeople } from "@/lib/in-hand";
+import { getPrefs } from "@/lib/settings";
+import { isPayoutPurpose, PAYOUT_PURPOSES } from "@/lib/spend-kinds";
 import { bankNow, riderTrips, sideBreakdown } from "@/lib/payouts";
 
 // Payouts (the company's bank): creating a payout, taking one out again,
@@ -31,6 +33,7 @@ function typedAmount(typed: unknown): number | null {
 
 // The trips were picked from a list that is no longer what is there.
 const TRIPS_CHANGED = "These trips have changed since the list was opened. Close this and open it again.";
+const BILLS_CHANGED = "These stock bills have changed since the list was opened. Close this and open it again.";
 
 // "Create a Payout": an amount is drawn from one side, with the reason in
 // words. It can't be more than what is left on that side. From the riders'
@@ -44,6 +47,10 @@ export async function createPayout(input: {
   trips?: string[];
   // The owner who takes the money (empty: the one making the payout).
   takenBy?: string;
+  // What it is for (src/lib/spend-kinds.ts): "hold", or what it was spent on.
+  purpose?: string;
+  // For stock: the stock purchases it pays, each all that is left on it.
+  bills?: string[];
 }): Promise<ActionState> {
   const user = await requireOwner();
   const side = input?.side;
@@ -55,11 +62,25 @@ export async function createPayout(input: {
   const picked = Array.isArray(input?.trips) ? [...new Set(input.trips.map(String))] : [];
   if (picked.length > 200 || !picked.every(isUuid)) return { error: TRIPS_CHANGED };
   if (picked.length > 0 && side !== "riders") return { error: TRIPS_CHANGED };
+  const purpose = input?.purpose;
+  if (!isPayoutPurpose(purpose)) return { error: "Choose what the payout is for." };
+  const billIds = Array.isArray(input?.bills) ? [...new Set(input.bills.map(String))] : [];
+  if (billIds.length > 200 || !billIds.every(isUuid)) return { error: BILLS_CHANGED };
+  if (billIds.length > 0 && purpose !== "stock") return { error: BILLS_CHANGED };
+  if (billIds.length > 0 && picked.length > 0) return { error: "Tick the trips or the stock bills, not both." };
+  const { timezone } = await getPrefs();
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
 
   const takerId = input?.takenBy ? String(input.takenBy) : user.id;
   if (!isUuid(takerId)) return { error: "Choose the owner who takes the money." };
 
-  let made: { number: number; left: number; trips: string[]; taker: string | null } | null = null;
+  type Made = { number: number; left: number; trips: string[]; taker: string | null; bills: string[] };
+  let made: Made | null = null;
   try {
     await db.transaction(async (tx) => {
       await tx.execute(oneAtATime);
@@ -77,6 +98,37 @@ export async function createPayout(input: {
         trips = open.filter((trip) => picked.includes(trip.id));
         const worth = trips.reduce((sum, trip) => sum + trip.amount, 0);
         if (trips.length !== picked.length || Math.abs(worth - amount) > 0.005) throw new Refused(TRIPS_CHANGED);
+      }
+      // The stock bills ticked: still there, with something left on each,
+      // together worth the amount.
+      let paying: { id: string; name: string; left: number }[] = [];
+      if (billIds.length > 0) {
+        const found = await tx
+          .select({
+            id: stockPurchases.id,
+            name: sql<string>`'Stock: ' || ${products.name}
+              || case when coalesce(${stockPurchases.note}, '') <> '' then ' · ' || ${stockPurchases.note} else '' end
+              || ' (' || ${stockPurchases.units} || ' pcs)'`,
+            total: stockPurchases.totalCost,
+            paid: sql<string>`coalesce((select sum(t.amount) from transactions t where t.stock_purchase_id = ${stockPurchases.id}), 0)`,
+          })
+          .from(stockPurchases)
+          .innerJoin(products, eq(products.id, stockPurchases.productId))
+          .where(inArray(stockPurchases.id, billIds))
+          .for("update", { of: stockPurchases });
+        paying = found.map((one) => ({
+          id: one.id,
+          name: one.name,
+          left: Math.round((Number(one.total ?? 0) - Number(one.paid)) * 100) / 100,
+        }));
+        const worth = paying.reduce((sum, one) => sum + one.left, 0);
+        if (
+          paying.length !== billIds.length ||
+          paying.some((one) => one.left < 0.01) ||
+          Math.abs(worth - amount) > 0.005
+        ) {
+          throw new Refused(BILLS_CHANGED);
+        }
       }
       const bank = await bankNow(tx);
       const { balance } = worked(bank[side], 0);
@@ -101,8 +153,25 @@ export async function createPayout(input: {
           byName: user.name,
           takenById: taker?.id ?? null,
           takenByName: taker?.name ?? null,
+          purpose,
         })
         .returning({ id: payoutDraws.id });
+      // Each stock bill ticked is paid, all that is left on it, by this
+      // payout (not from anyone's hand).
+      for (const bill of paying) {
+        await tx.insert(transactions).values({
+          day: today,
+          direction: "out",
+          amount: bill.left.toFixed(2),
+          purpose: bill.name.slice(0, 200),
+          byUserId: taker?.id ?? user.id,
+          byName: taker?.name ?? user.name,
+          stockPurchaseId: bill.id,
+          category: "stock",
+          payoutId: draw.id,
+          createdBy: user.id,
+        });
+      }
       if (picked.length > 0) {
         await tx.update(riderHandovers).set({ drawId: draw.id }).where(inArray(riderHandovers.id, picked));
       }
@@ -111,13 +180,14 @@ export async function createPayout(input: {
         left: Math.round((balance - amount) * 100) / 100,
         trips: trips.map((trip) => `${trip.riderName} (${dayLabel(trip.day)}, ${formatMoney(trip.amount)})`),
         taker: taker?.name ?? null,
+        bills: paying.map((one) => `${one.name} (${formatMoney(one.left)})`),
       };
     });
   } catch (err) {
     if (err instanceof Refused) return { error: err.message };
     throw err;
   }
-  const done = made as { number: number; left: number; trips: string[]; taker: string | null } | null;
+  const done = made as Made | null;
   if (done) {
     await audit(user, {
       area: "money",
@@ -127,6 +197,8 @@ export async function createPayout(input: {
         `Created payout ${done.number}: ${formatMoney(amount)} drawn from ${SIDE_NAME[side]} ` +
         `(${formatMoney(done.left)} left)` +
         (done.taker ? `, taken by ${done.taker}` : "") +
+        `, ${PAYOUT_PURPOSES.find((one) => one.key === purpose)?.label ?? purpose}` +
+        (done.bills.length > 0 ? `, paying ${done.bills.join(", ")}` : "") +
         (done.trips.length > 0 ? `, for the ${done.trips.length === 1 ? "trip" : "trips"} of ${done.trips.join(", ")}` : "") +
         `. Reason: ${note}`,
     });
@@ -140,6 +212,11 @@ export async function createPayout(input: {
 export async function removePayout(payoutId: string): Promise<ActionState> {
   const user = await requireOwner();
   if (!isUuid(String(payoutId))) return { error: "That payout no longer exists." };
+  const [{ paidBills }] = await db
+    .select({ paidBills: sql<number>`count(*)::int` })
+    .from(transactions)
+    .where(eq(transactions.payoutId, payoutId));
+  // (The stock bills it paid are open again: their payments go with it.)
   const [gone] = await db.delete(payoutDraws).where(eq(payoutDraws.id, payoutId)).returning();
   if (!gone) return { error: "That payout no longer exists." };
   await audit(user, {
@@ -148,7 +225,8 @@ export async function removePayout(payoutId: string): Promise<ActionState> {
     subject: `Payout ${gone.number}`,
     summary:
       `Removed payout ${gone.number} (${formatMoney(gone.amount)} from ${SIDE_NAME[gone.side]}, ` +
-      `"${gone.note}"): the amount is back on that side`,
+      `"${gone.note}"): the amount is back on that side` +
+      (paidBills > 0 ? `, and the ${paidBills === 1 ? "stock bill it paid is" : `${paidBills} stock bills it paid are`} to pay again` : ""),
   });
   pagesChanged();
   return { ok: "Payout removed." };
