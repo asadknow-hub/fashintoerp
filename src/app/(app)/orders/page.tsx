@@ -62,6 +62,7 @@ import { CreateAwb } from "./create-awb";
 import { ScanPack } from "./scan-pack";
 import { AwbWaiting, ExportAwb } from "./export-awb";
 import { CustomPeriod } from "./order-period";
+import { OrderLookup } from "./order-lookup";
 import { OrderSearch } from "./order-search";
 import { Fresh } from "@/components/fresh";
 import { Live } from "@/components/live";
@@ -893,6 +894,7 @@ export default async function OrdersPage({
             />
             <BoardCities chosen={boardCities} cities={cityChoices} />
             <OrderSearch q={q} />
+            {!logistics && <OrderLookup />}
           </div>
         </div>
       ) : (
@@ -958,6 +960,7 @@ export default async function OrdersPage({
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-2 max-md:ml-0">
           <OrderSearch q={q} />
+          <OrderLookup />
           <FindDuplicates />
           {/* On a phone Create Order is the round button in the bottom bar. */}
           <Link href="/orders/new" className="btn max-md:hidden">

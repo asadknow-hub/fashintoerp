@@ -80,6 +80,11 @@ export function readPin(typed: unknown): { pin: string | null; point: PinPoint |
 // Google does not answer in time, the pin is kept as it is and still opens.
 const SHORT = /(^|\.)(goo\.gl|g\.co)$/i;
 export async function placeOfShortLink(pin: string): Promise<PinPoint | null> {
+  return (await openShortLink(pin))?.point ?? null;
+}
+
+// Where a short link leads: the full map link, and the place it says.
+export async function openShortLink(pin: string): Promise<{ point: PinPoint | null; link: string } | null> {
   const link = mapLink(pin);
   if (!link || !SHORT.test(link.hostname)) return null;
   let next: string = link.toString();
@@ -89,7 +94,7 @@ export async function placeOfShortLink(pin: string): Promise<PinPoint | null> {
       const to = answer.headers.get("location");
       if (!to) return null;
       const point = pinPoint(to);
-      if (point) return point;
+      if (point) return { point, link: new URL(to, next).toString() };
       const followed = mapLink(new URL(to, next).toString());
       if (!followed) return null;
       next = followed.toString();
@@ -98,6 +103,18 @@ export async function placeOfShortLink(pin: string): Promise<PinPoint | null> {
     // Google could not be asked: the pin is kept without the point.
   }
   return null;
+}
+
+// The name of the place a Google Maps link is about, when it is a place
+// (".../maps/place/Marina+Gate+1/@25.08,55.14…"), not a dropped pin.
+export function placeName(link: string | null | undefined): string | null {
+  if (!link) return null;
+  const found = /\/maps\/place\/([^/@?]+)/i.exec(link);
+  if (!found) return null;
+  const name = decode(found[1]).replace(/\s+/g, " ").trim();
+  // (A dropped pin's "place" is its two numbers.)
+  if (!name || /\d+\s*°|^-?\d+\.\d+\s*,/.test(name) || pinPoint(name)) return null;
+  return name.slice(0, 120);
 }
 
 // What a pin opens: the exact point in Google Maps, or the link itself.

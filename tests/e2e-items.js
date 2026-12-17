@@ -3106,6 +3106,51 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
             order(g, "pin_location || '|' || pin_lat || '|' || pin_lon") === "https://maps.google.com/?q=25.0805%2C55.1403|25.0805|55.1403" &&
             (await main(staff).locator("[data-order-pin] [data-pin-open]").getAttribute("href")) === "https://www.google.com/maps/search/?api=1&query=25.0805,55.1403",
           pinSaid + " " + order(g, "pin_location || '|' || pin_lat || '|' || pin_lon"));
+        {
+          // A pin pasted on Create Order fills in the City and Area still empty (and the street, from the
+          // map, when it is known); what was typed is never written over.
+          await staff.goto(BASE + "/orders/new");
+          await staff.locator('input[aria-label="Product"]:visible').first().waitFor();
+          await staff.locator("[name=street]:visible").fill("Villa 9");
+          await staff.locator("[name=pin]:visible").fill("Location: https://maps.google.com/?q=25.0805,55.1403");
+          await staff.locator("[data-pin-address-found]:visible, [data-pin-address-none]:visible").first().waitFor({ timeout: 20000 });
+          const foundSaid = await flat(staff.locator("[data-pin-address]:visible"));
+          const filledIn = `${await staff.locator('select[aria-label="City"]:visible').inputValue()}|${await flat(staff.locator('button[aria-label="Area"]:visible'))}|${await staff.locator("[name=street]:visible").inputValue()}`;
+          await staff.locator('button:has-text("Discard"):visible').first().click();
+          await staff.locator("[data-ask-yes]").click();
+          await staff.waitForURL((url) => url.pathname !== "/orders/new");
+          check("pin: pasted on Create Order, its address fills in the empty City and Area (and street when the map knows it), never over what was typed",
+            foundSaid.startsWith("Address from the pin: Dubai Marina, Dubai") && /Filled in: City, Area\./.test(foundSaid) && filledIn === "Dubai|Dubai Marina|Villa 9",
+            foundSaid + " // " + filledIn);
+          // "Look up an order" (the magnifier on the orders page): by an amount, or by words of the
+          // address, instruction or description, when the number and the customer are forgotten.
+          sql("delete from orders where tracking_number = 'FOLOOK9'");
+          sql("delete from customers where name = 'Lookup Tester'");
+          const lookWho = sql("insert into customers (name, phone) values ('Lookup Tester', '0501110099') returning id").split("\n")[0];
+          const lookId = sql(`insert into orders (customer_id, payment, total, cod_amount, tracking_number, country, city, area, street, instruction, notes) values ('${lookWho}', 'cod', 1234.75, 1234.75, 'FOLOOK9', 'United Arab Emirates', 'Dubai', 'Palm Jumeirah', 'Palm Tower 77, Apt 3101', 'Ring the bell twice', 'Silver kaftan') returning id`).split("\n")[0];
+          await staff.goto(BASE + "/orders");
+          await staff.locator("main:visible [data-order-lookup]").click();
+          const lookBox = staff.locator("[data-order-lookup-box]");
+          const lookFor = async (words) => {
+            await lookBox.locator("[data-order-lookup-input]").fill(words);
+            await lookBox.locator("[data-order-lookup-results]").waitFor();
+            await staff.waitForFunction(() => !document.querySelector("[data-order-lookup-box] .animate-spin"));
+            const hit = lookBox.locator('[data-order-lookup-hit="FOLOOK9"]');
+            return (await hit.count()) ? await flat(hit.locator("[data-order-lookup-matched]")) : `not found (${await lookBox.locator("[data-order-lookup-hit]").count()})`;
+          };
+          const looked = [await lookFor("AED 1,234.75"), await lookFor("palm tower 3101"), await lookFor("bell twice"), await lookFor("kaftan silver"), await lookFor("palm tower 9999")].join(" | ");
+          await lookBox.locator("[data-order-lookup-input]").fill("ring the bell");
+          await lookBox.locator('[data-order-lookup-hit="FOLOOK9"]').click();
+          await staff.waitForURL((url) => url.pathname === `/orders/${lookId}`);
+          check("look up an order: the magnifier finds an order by its total or COD, or by words of its address, instruction or description, and opens it",
+            looked === "Found in Total | Found in Street: Palm Tower 77, Apt 3101 | Found in Instruction: Ring the bell twice | Found in Description: Silver kaftan | not found (0)",
+            looked);
+          sql(`delete from orders where id = '${lookId}'`);
+          sql("delete from customers where name = 'Lookup Tester'");
+          // (Back to the gift's order, as the rest expects.)
+          await staff.goto(`${BASE}/orders/${g}`);
+          await main(staff).waitFor();
+        }
         check("gift: it is saved on the order and said on its page", order(g, "gift_note || '|' || gift_size") === "Silk scarf|M" && onPage === "Gift Silk scarf (size M)", order(g, "gift_note || '|' || gift_size") + " " + onPage);
         {
           // The customer's delivery time typed on Create Order: on the order, and printed on its AWB.

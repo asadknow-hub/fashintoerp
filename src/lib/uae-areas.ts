@@ -430,3 +430,40 @@ export function orderSpot(order: {
     rough: false,
   };
 }
+
+// The city and area of the list a map point is in (a pin a customer sent).
+// `names` are what a map says the place is called, the most exact first
+// ("Marina Gate", "Dubai Marina"): the first of them the list has, near the
+// point, is the area; otherwise the nearest area of the list, when one is
+// near. Nothing when the point is not in the UAE.
+export function areaAt(lat: number, lon: number, names: (string | null | undefined)[] = []): { city: string; area: string | null } | null {
+  const point = { lat, lon };
+  let city: string | null = null;
+  let cityKm = 30;
+  for (const [name, rows] of Object.entries(AREAS)) {
+    for (const row of rows) {
+      const km = kmBetween(point, { lat: row[1], lon: row[2] });
+      if (km < cityKm) {
+        city = name;
+        cityKm = km;
+      }
+    }
+  }
+  if (!city) return null;
+  for (const name of names) {
+    const key = areaKey(name ?? "");
+    if (!key || key === areaKey(city)) continue;
+    const found = inCity(bookOf(city), key);
+    if (found && kmBetween(point, { lat: found[1], lon: found[2] }) <= 6) return { city, area: found[0] };
+  }
+  let near: Row | null = null;
+  let nearKm = 3;
+  for (const row of bookOf(city).rows) {
+    const km = kmBetween(point, { lat: row[1], lon: row[2] });
+    if (km < nearKm) {
+      near = row;
+      nearKm = km;
+    }
+  }
+  return { city, area: near?.[0] ?? null };
+}

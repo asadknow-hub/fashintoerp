@@ -28,8 +28,10 @@ import {
   localPhone,
   digitsApart,
   formatDateTime,
+  formatDate,
   formatMoney,
   isUuid,
+  likeTerm,
   nameLikeness,
   optional,
   orderName,
@@ -67,6 +69,7 @@ import { nextRefNumber } from "@/lib/order-ref";
 import { getPrefs } from "@/lib/settings";
 import { changeStock, piecesShort, StockError } from "@/lib/stock";
 import { pinOf } from "@/lib/pin";
+import { type PinAddress, pinAddress } from "@/lib/pin-address";
 import type { Tx } from "@/db";
 
 // A pop-up was saved after someone else had changed the order under it.
@@ -1238,6 +1241,127 @@ export async function setPinLocation(orderId: string, typed: string): Promise<Ac
   });
   pagesChanged();
   return { ok: "Saved." };
+}
+
+// The address a pasted pin is at (city, area, street and building), for
+// Create Order to fill in what is still empty. Nothing when it can't tell.
+export async function findPinAddress(typed: string): Promise<PinAddress | null> {
+  await requireDesk();
+  if (typeof typed !== "string" || typed.length > 2000) return null;
+  return pinAddress(typed);
+}
+
+// "Look up an order": by its amount (the total or the COD), or by words of
+// its address, description, instruction or delivery time, for when the
+// number and the customer are forgotten. Every word typed must be there.
+export type FoundOrder = {
+  id: string;
+  name: string;
+  customer: string;
+  status: string;
+  total: string;
+  cod: string;
+  place: string;
+  date: string;
+  // Where it matched: "Total", "Street: Marina Gate 1…".
+  matched: string | null;
+};
+const lookupStatus: Record<string, string> = {
+  new: "New",
+  confirmed: "Assigned",
+  packed: "Packed",
+  shipped: "Dispatched",
+  delivered: "Delivered",
+  cancelled: "Cancelled",
+  returned: "Returned",
+};
+export async function lookUpOrders(typed: string): Promise<FoundOrder[]> {
+  const user = await requireDesk();
+  if (user.role === "logistics") return [];
+  const q = String(typed ?? "").replace(/[\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+  if (q.length < 2) return [];
+  // An amount: "249", "AED 249.50", "1,250".
+  const plain = q.replace(/^(aed|dhs?)\s*/i, "").replace(/(?<=\d),(?=\d{3}\b)/g, "");
+  const money = /^\d{1,9}(\.\d{1,2})?$/.test(plain) ? plain : null;
+  const words = q.split(" ").filter(Boolean).slice(0, 8);
+  const fields = {
+    Street: orders.street,
+    Area: orders.area,
+    City: orders.city,
+    Address: orders.shippingAddress,
+    Instruction: orders.instruction,
+    Description: orders.notes,
+    "Delivery time": orders.deliveryTime,
+    Gift: orders.giftNote,
+  };
+  // (The description written out from the items is not saved: the items
+  // themselves are looked in.)
+  const items = sql<string | null>`(select string_agg(concat_ws(' ', p.name, v.color, v.size), ', ')
+    from order_items i join variants v on v.id = i.variant_id join products p on p.id = v.product_id
+    where i.order_id = ${orders.id})`;
+  const all = sql`concat_ws(' ', ${sql.join(Object.values(fields), sql`, `)}, ${items})`;
+  const everyWord = and(...words.map((word) => sql`${all} ilike ${likeTerm(word)}`));
+  const { currency, timezone } = await getPrefs();
+  const rows = await db
+    .select({
+      id: orders.id,
+      number: orders.number,
+      ref: orders.trackingNumber,
+      status: orders.status,
+      customer: customers.name,
+      total: orders.total,
+      cod: orders.codAmount,
+      payment: orders.payment,
+      createdAt: orders.createdAt,
+      street: orders.street,
+      area: orders.area,
+      city: orders.city,
+      address: orders.shippingAddress,
+      instruction: orders.instruction,
+      notes: orders.notes,
+      deliveryTime: orders.deliveryTime,
+      gift: orders.giftNote,
+      items,
+    })
+    .from(orders)
+    .innerJoin(customers, eq(customers.id, orders.customerId))
+    .where(money ? or(eq(orders.total, money), eq(orders.codAmount, money), everyWord) : everyWord)
+    .orderBy(sql`${orders.createdAt} desc`)
+    .limit(40);
+  const first = words[0].toLowerCase();
+  return rows.map((row) => {
+    const said: [string, string | null][] = [
+      ["Street", row.street],
+      ["Area", row.area],
+      ["City", row.city],
+      ["Address", row.address],
+      ["Instruction", row.instruction],
+      ["Description", row.notes],
+      ["Delivery time", row.deliveryTime],
+      ["Gift", row.gift],
+      ["Items", row.items],
+    ];
+    const hit = said.find(([, value]) => value?.toLowerCase().includes(first));
+    const matched =
+      money && Number(row.total) === Number(money)
+        ? "Total"
+        : money && Number(row.cod) === Number(money)
+          ? "COD"
+          : hit
+            ? `${hit[0]}: ${hit[1]!.replace(/\s+/g, " ").slice(0, 90)}`
+            : null;
+    return {
+      id: row.id,
+      name: orderName(row.ref, row.number),
+      customer: row.customer,
+      status: lookupStatus[row.status] ?? row.status,
+      total: formatMoney(row.total, currency),
+      cod: row.payment === "cod" ? formatMoney(row.cod, currency) : "Paid",
+      place: [row.street, row.area, row.city].filter(Boolean).join(", "),
+      date: formatDate(row.createdAt, timezone),
+      matched,
+    };
+  });
 }
 
 // The star in an order's pop-up: the order comes first, on the board and on

@@ -13,6 +13,7 @@ import {
   Globe,
   Hash,
   MapPin,
+  LoaderCircle,
   MapPinned,
   Minus,
   Package,
@@ -59,8 +60,10 @@ import { type HeldPiece, piecesOf, piecesPicked } from "@/lib/held";
 import { pieceCost } from "@/lib/offer";
 import { pinHref, readPin } from "@/lib/pin";
 import { PiecePicker } from "../order-actions";
+import type { PinAddress } from "@/lib/pin-address";
 import {
   createOrder,
+  findPinAddress,
   sameOrderLately,
   lookupCustomer,
   lookupName,
@@ -138,9 +141,33 @@ const noCustomer = (name = "", phone = ""): Customer => ({
 
 // The place the customer sent on WhatsApp ("Location"), pasted as it came.
 // It says at once whether the exact spot was found in it.
-function PinField({ value, onChange }: { value: string; onChange: (pin: string) => void }) {
+// What a pasted pin told about the address: still being asked, or found
+// (and which of City, Area and Street it filled in).
+type PinLook = { pin: string; found: PinAddress | null; filled: string[] } | { pin: string; asking: true };
+
+function PinField({
+  value,
+  onChange,
+  look,
+  onUse,
+  now,
+}: {
+  value: string;
+  onChange: (pin: string) => void;
+  look: PinLook | null;
+  onUse: (found: PinAddress) => void;
+  // The address as it is now: "Use it" is offered when the pin says otherwise.
+  now: { city: string; area: string; street: string };
+}) {
   const read = readPin(value);
   const href = "error" in read ? null : pinHref(read.pin, read.point);
+  const shown = look && look.pin === value ? look : null;
+  const found = shown && "found" in shown ? shown.found : null;
+  const differs =
+    !!found &&
+    (found.city !== now.city ||
+      (!!found.area && found.area !== now.area) ||
+      (!!found.street && !now.street.toLowerCase().includes(found.street.toLowerCase())));
   return (
     <label className="mt-4 block max-sm:mt-2.5" data-order-pin-field>
       <Label>Pin location</Label>
@@ -170,6 +197,45 @@ function PinField({ value, onChange }: { value: string; onChange: (pin: string) 
                 </a>
               )}
             </>
+          )}
+        </span>
+      )}
+      {shown && (
+        <span className="mt-1 flex flex-wrap items-center gap-2 text-xs text-stone-700" data-pin-address>
+          {"asking" in shown ? (
+            <span className="inline-flex items-center gap-1 text-stone-500">
+              <LoaderCircle className="size-3.5 animate-spin" /> Finding the address…
+            </span>
+          ) : shown.found ? (
+            <>
+              <span data-pin-address-found>
+                <b>Address from the pin:</b>{" "}
+                {[shown.found.area, shown.found.city].filter(Boolean).join(", ")}
+                {shown.found.street ? ` · ${shown.found.street}` : ""}
+              </span>
+              {shown.filled.length > 0 && (
+                <span className="font-semibold text-emerald-700" data-pin-address-filled>
+                  ✓ Filled in: {shown.filled.join(", ")}. Add the apartment or villa number.
+                </span>
+              )}
+              {differs && (
+                <button
+                  type="button"
+                  data-pin-address-use
+                  onClick={(event) => {
+                    event.preventDefault();
+                    onUse(shown.found!);
+                  }}
+                  className="cursor-pointer font-bold text-brand underline"
+                >
+                  Use it
+                </button>
+              )}
+            </>
+          ) : (
+            <span className="text-stone-500" data-pin-address-none>
+              The address could not be read from this pin: please type it.
+            </span>
           )}
         </span>
       )}
@@ -924,6 +990,13 @@ function Editor({
   // When the customer wants the parcel, as they said it.
   const [deliveryTime, setDeliveryTime] = useState(draft?.deliveryTime ?? "");
   const [pin, setPin] = useState(draft?.pin ?? "");
+  const [pinLook, setPinLook] = useState<PinLook | null>(null);
+  const pinAsk = useRef(0);
+  // (The customer as typed now, for what a pin found a moment later.)
+  const customerNow = useRef(customer);
+  useEffect(() => {
+    customerNow.current = customer;
+  });
   // "Add a gift": something that goes into the parcel for free.
   const [gift, setGift] = useState(draft?.gift === true);
   const [giftNote, setGiftNote] = useState(draft?.giftNote ?? "");
@@ -1412,6 +1485,40 @@ function Editor({
   // place on the map. Only a city typed under "Other…" has no list.
   const listedCity = UAE_CITIES.includes(customer.city);
   const set = (change: Partial<Customer>) => setCustomer((current) => ({ ...current, ...change }));
+  // A pin pasted: the address it is at fills in City, Area and Street where
+  // they are still empty (in the UAE). What is typed is never written over.
+  const pinChanged = (value: string) => {
+    setPin(value);
+    const ask = ++pinAsk.current;
+    const read = readPin(value);
+    if ("error" in read || !read.pin || !inUae) return setPinLook(null);
+    setPinLook({ pin: value, asking: true });
+    window.setTimeout(async () => {
+      if (ask !== pinAsk.current) return;
+      const found = await findPinAddress(value).catch(() => null);
+      if (ask !== pinAsk.current) return;
+      const change: Partial<Customer> = {};
+      const current = customerNow.current;
+      if (found) {
+        if (!current.city.trim()) change.city = found.city;
+        const city = change.city ?? current.city;
+        if (!current.area.trim() && found.area && city === found.city) change.area = found.area;
+        if (!current.street.trim() && found.street) change.street = found.street;
+        set(change);
+      }
+      const filled = [change.city && "City", change.area && "Area", change.street && "Street"].filter((one): one is string => !!one);
+      setPinLook({ pin: value, found, filled });
+    }, 350);
+  };
+  // "Use it": the pin's address over what was there (what was typed in the
+  // street stays, after it: the apartment, the floor).
+  const applyPinAddress = (found: PinAddress) => {
+    setCustomer((current) => {
+      const typed = current.street.trim();
+      const street = !found.street || typed.toLowerCase().includes(found.street.toLowerCase()) ? typed : [found.street, typed].filter(Boolean).join(", ");
+      return { ...current, city: found.city, area: found.area ?? "", street };
+    });
+  };
   const sectionHead = "flex items-center gap-2.5 rounded-t-xl bg-brand-50 px-4 py-3";
   const th = "px-2 py-2.5 text-left text-[13px] font-semibold text-stone-800";
   const columns =
@@ -1977,7 +2084,7 @@ function Editor({
               </IconBox>
             </label>
           </div>
-          <PinField value={pin} onChange={setPin} />
+          <PinField value={pin} onChange={pinChanged} look={pinLook} onUse={applyPinAddress} now={customer} />
         </div>
       </section>
 
