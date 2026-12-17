@@ -375,6 +375,7 @@ export default async function OrdersPage({
         companyId: orders.deliveryCompanyId,
         company: deliveryCompanies.name,
         riderId: orders.riderId,
+        outWay: orders.outWay,
         riderName: orders.riderName,
         riderCash: orders.riderCash,
         // What the rider said when they could not deliver it.
@@ -677,6 +678,7 @@ export default async function OrdersPage({
     company: row.company ?? (row.riderName ? `Rider · ${row.riderName}` : null),
     companyId: row.companyId,
     riderId: row.riderId,
+    outWay: row.outWay === "rider" || row.outWay === "company" ? row.outWay : null,
     rider: row.riderName,
     riderCash: row.riderCash === null ? null : Number(row.riderCash),
     riderNote: row.riderNote,

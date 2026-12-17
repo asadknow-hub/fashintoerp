@@ -93,6 +93,9 @@ export type OrderCard = {
   // not deliver.
   riderId?: string | null;
   rider?: string | null;
+  // The way out it was given on to before anyone was chosen ("Assigned to
+  // Riders" with no rider yet).
+  outWay?: Way | null;
   riderCash?: number | null;
   riderNote?: string | null;
   // The day the rider put it on, when the customer asked for another day.
@@ -268,7 +271,7 @@ export function StepsModal({
   // The first step goes one of two ways: into a delivery company's portal,
   // or to one of our own riders.
   const firstDone = preset ? rank[preset] >= 1 : order.portalAt !== null;
-  const byRider = preset && way ? way === "rider" : !!order.riderId;
+  const byRider = preset && way ? way === "rider" : !!order.riderId || order.outWay === "rider";
   const [portal, setPortal] = useState(firstDone && !byRider);
   const [viaRider, setViaRider] = useState(firstDone && byRider);
   const [riders, setRiders] = useState<RiderChoice[] | null>(null);
@@ -304,9 +307,7 @@ export function StepsModal({
   const [onHold, setOnHold] = useState(
     (hold ?? !!order.packing?.holdAt) && !(preset ? rank[preset] >= 2 : order.dispatchedAt !== null),
   );
-  const [companyId, setCompanyId] = useState(
-    order.companyId ?? (companies.length === 1 ? companies[0].id : ""),
-  );
+  const [companyId, setCompanyId] = useState(order.companyId ?? "");
   // Not typed yet (null): the box follows the company's usual charge. Once
   // someone types, or empties the box to type a new amount, it is theirs.
   const [charge, setCharge] = useState<string | null>(
@@ -368,7 +369,9 @@ export function StepsModal({
     }
   }
 
-  const company = viaRider ? undefined : companies.find((c) => c.id === companyId);
+  // (With one company only, it is the one once the parcel goes out.)
+  const companyChosen = companyId || (companies.length === 1 && dispatched ? companies[0].id : "");
+  const company = viaRider ? undefined : companies.find((c) => c.id === companyChosen);
   // The riders to choose from: the list, and the one the order is with
   // (there before the list has arrived, or after their access was removed).
   const riderList =
@@ -378,8 +381,8 @@ export function StepsModal({
           ...(riders ?? []),
         ]
       : (riders ?? []);
-  // (With one rider only, there is nothing to choose.)
-  const riderChosen = riderId || (riderList.length === 1 ? riderList[0].id : "");
+  // (With one rider only, they are the one once the parcel goes out.)
+  const riderChosen = riderId || (riderList.length === 1 && dispatched ? riderList[0].id : "");
   const rider = riderList.find((one) => one.id === riderChosen);
   const usual = viaRider ? (rider ? rider.fee.toFixed(2) : "0.00") : company ? company.rate.toFixed(2) : "";
   const cashShown = cash ?? (order.codDue ?? 0).toFixed(2);
@@ -797,23 +800,49 @@ export function StepsModal({
             </div>
             {portal && (
               <div className="mt-2">
-                <label className="block">
-                  <span className="label">Which company?</span>
-                  <select
-                    name="companyId"
-                    aria-label="Delivery company"
-                    value={companyId}
-                    onChange={(event) => setCompanyId(event.target.value)}
-                    className="input"
-                  >
-                    <option value="">Choose the delivery company</option>
-                    {companies.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} — {currency} {c.rate.toFixed(2)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                {/* A button for each company, like the riders'. */}
+                <span className="label" id={`companies-${order.id}`}>
+                  Which company?
+                </span>
+                <input type="hidden" name="companyId" value={companyChosen} />
+                <div
+                  role="radiogroup"
+                  aria-labelledby={`companies-${order.id}`}
+                  data-company-choices
+                  className="flex flex-wrap gap-2"
+                >
+                  {companies.map((c) => {
+                    const on = c.id === companyChosen;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={on}
+                        data-company-choice={c.id}
+                        // (Pressed again, it is taken off: no company yet.)
+                        onClick={() => setCompanyId(on ? "" : c.id)}
+                        className={
+                          "flex cursor-pointer items-center gap-1.5 rounded-lg border-2 px-3 py-1.5 text-sm font-bold transition " +
+                          (on
+                            ? "border-brand bg-brand text-white shadow-sm"
+                            : "border-brand-300 bg-white text-brand-700 hover:bg-brand-50")
+                        }
+                      >
+                        {on && <Check className="size-4 shrink-0" strokeWidth={3} />}
+                        {c.name}
+                        <span className={"text-xs font-semibold " + (on ? "text-white/80" : "text-stone-500")}>
+                          {currency} {c.rate.toFixed(2)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {companies.length > 0 && !companyChosen && (
+                  <p className="mt-1.5 text-xs text-stone-500" data-no-company-yet>
+                    No company chosen yet: it waits in Assigned to Delivery Companies until one is.
+                  </p>
+                )}
                 {companies.length === 0 && (
                   <p className="mt-1.5 text-xs text-amber-800">
                     No delivery companies yet.{" "}
@@ -855,7 +884,8 @@ export function StepsModal({
                         role="radio"
                         aria-checked={on}
                         data-rider-choice={one.id}
-                        onClick={() => setRiderId(one.id)}
+                        // (Pressed again, they are taken off: no rider yet.)
+                        onClick={() => setRiderId(on ? "" : one.id)}
                         style={
                           on
                             ? { backgroundColor: colour, borderColor: colour, color: "#ffffff" }
@@ -876,10 +906,14 @@ export function StepsModal({
                   <p className="mt-1.5 text-xs text-amber-800" data-no-riders>
                     No riders yet. An Owner adds them under Staff, with the role Rider.
                   </p>
-                ) : (
+                ) : riderChosen ? (
                   <p className="mt-1.5 text-xs text-stone-500">
                     The rider sees this order on their phone, marks it picked up and delivered,
                     and hands over the cash they collect.
+                  </p>
+                ) : (
+                  <p className="mt-1.5 text-xs text-stone-500" data-no-rider-yet>
+                    No rider chosen yet: it waits in Assigned to Riders until one is.
                   </p>
                 )}
               </div>

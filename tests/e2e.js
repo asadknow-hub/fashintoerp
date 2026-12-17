@@ -1291,14 +1291,18 @@ const waMessage = (id, text) => ({
   const steps = page.locator("[role=dialog]:visible");
   await rowOf(1002).locator('button:has-text("Actions")').click();
   const stepNames = (await steps.locator("label[for]").allInnerTexts()).map((x) => x.trim()).join("|");
-  check("actions: the pop-up lists the steps, the first one going two ways", (await steps.getAttribute("aria-label")) === "Order FO779" && stepNames === "Created in delivery portal|Assign to private rider|Packed|On hold for packing|Dispatched|Delivered" && (await steps.locator("[data-rider-choices]").count()) === 0 && (await steps.locator('select[aria-label="Delivery company"]').count()) === 0, stepNames);
+  check("actions: the pop-up lists the steps, the first one going two ways", (await steps.getAttribute("aria-label")) === "Order FO779" && stepNames === "Created in delivery portal|Assign to private rider|Packed|On hold for packing|Dispatched|Delivered" && (await steps.locator("[data-rider-choices]").count()) === 0 && (await steps.locator("[data-company-choices]").count()) === 0, stepNames);
   await steps.locator("label:has-text('Created in delivery portal')").click();
-  const offeredCompanies = (await steps.locator('select[aria-label="Delivery company"] option').allInnerTexts()).join("|");
-  check("actions: ticking the portal step asks which company", offeredCompanies === "Choose the delivery company|Aramex — AED 18.00" && (await steps.locator('select[aria-label="Delivery company"]').inputValue()) !== "", offeredCompanies);
-  await steps.locator('select[aria-label="Delivery company"]').selectOption("");
+  const offeredCompanies = (await steps.locator("[data-company-choice]").allInnerTexts()).map((x) => x.replace(/\s+/g, " ").trim()).join("|");
+  check("actions: ticking the portal step shows the companies as buttons, none chosen yet", offeredCompanies === "Aramex AED 18.00" && (await steps.locator('[data-company-choice][aria-checked="true"]').count()) === 0 && (await steps.locator("[data-no-company-yet]").count()) === 1, offeredCompanies);
+  // Saved with no company chosen: it waits for one.
   await steps.locator('button:has-text("Save")').click();
-  await steps.locator('[role=alert]:has-text("Choose the delivery company.")').waitFor();
-  await steps.locator('select[aria-label="Delivery company"]').selectOption({ label: "Aramex — AED 18.00" });
+  await steps.waitFor({ state: "detached" });
+  await rowOf(1002).locator("text=In portal").waitFor();
+  check("actions: an order can be given on with no company chosen yet", askDb("select status || '|' || coalesce(out_way, '-') || '|' || coalesce(delivery_company_id::text, '-') from orders where number = 1002") === "confirmed|company|-", askDb("select status || '|' || coalesce(out_way, '-') || '|' || coalesce(delivery_company_id::text, '-') from orders where number = 1002"));
+  await rowOf(1002).locator('button:has-text("Actions")').click();
+  await steps.locator("[data-company-choices]").waitFor();
+  await steps.locator('[data-company-choice]:has-text("Aramex")').click();
   await steps.locator('button:has-text("Save")').click();
   await steps.waitFor({ state: "detached" });
   await rowOf(1002).locator("text=In portal").waitFor();
@@ -2791,7 +2795,7 @@ const waMessage = (id, text) => ({
   const companiesNow = sqlOne("select string_agg(name, ' / ' order by name) || '|' || count(*) from delivery_companies where active").split("|");
   const bundleCard = boardBox.locator(`[data-card="${bundleNo}"]`);
   const boardCardText = (await bundleCard.innerText()).replace(/\s+/g, " ");
-  check("board: one column per step, with the open orders as cards", (await boardBox.locator("h2").allInnerTexts()).join("|") === "New|Assigned for AWB|On hold for packing|Assigned to Riders|Assigned to Delivery Companies|Dispatched|Delivered" && (await lane("riders").locator("h2").count()) === 1 && (await lane("company").locator("h2").count()) === 1 && (await lane("company").evaluate((el) => parseFloat(getComputedStyle(el).borderLeftWidth) <= 1 && el.getBoundingClientRect().left >= el.previousElementSibling.getBoundingClientRect().right + 8)) && (await countIn("new")) === "2" && (await countIn("portal")) === "0" && /^FO\d+ Bundle Buyer • COD: AED 8,500\.00$/.test(boardCardText), boardCardText);
+  check("board: one column per step, with the open orders as cards", (await boardBox.locator("h2").allInnerTexts()).join("|") === "New|On hold for packing|Assigned to Riders|Assigned to Delivery Companies|Dispatched|Delivered" && (await lane("riders").locator("h2").count()) === 1 && (await lane("company").locator("h2").count()) === 1 && (await lane("company").evaluate((el) => parseFloat(getComputedStyle(el).borderLeftWidth) <= 1 && el.getBoundingClientRect().left >= el.previousElementSibling.getBoundingClientRect().right + 8)) && (await countIn("new")) === "2" && (await countIn("portal")) === "0" && /^FO\d+ Bundle Buyer • COD: AED 8,500\.00$/.test(boardCardText), boardCardText);
   // each column has a sort button: highest FO number first, until it is pressed
   {
     const namesIn = async (stage) => (await column(stage).locator("[data-card] b").allInnerTexts()).map((name) => Number(name.replace(/\D/g, "")));
@@ -2802,7 +2806,7 @@ const waMessage = (id, text) => ({
     const turned = await namesIn("new");
     const others = await boardBox.locator('[data-column-sort="desc"]').count();
     await sortNew.click();
-    check("board: every column has a sort button, highest FO number first by default", (await boardBox.locator("[data-column-sort]").count()) === 7 && was === "desc" && first.length === 2 && first[0] > first[1] && turned[0] < turned[1] && turned.join() === [...first].reverse().join() && others === 6 && (await namesIn("new")).join() === first.join(), first.join() + " -> " + turned.join());
+    check("board: every column has a sort button, highest FO number first by default", (await boardBox.locator("[data-column-sort]").count()) === 6 && was === "desc" && first.length === 2 && first[0] > first[1] && turned[0] < turned[1] && turned.join() === [...first].reverse().join() && others === 5 && (await namesIn("new")).join() === first.join(), first.join() + " -> " + turned.join());
   }
   // the clipboard button of a list: which of its orders can be packed from the shelf, and the items to take for them
   {
@@ -2858,15 +2862,15 @@ const waMessage = (id, text) => ({
   check("board: dropping a card on a list asks before saving, with that list's way out ticked", onRiders && (await boardSteps.locator("input[name=portal]").isChecked()) && !(await boardSteps.locator("input[name=rider]").isChecked()) && !(await boardSteps.locator("input[name=dispatched]").isChecked()) && (await countIn("new")) === "2");
   await boardSteps.locator('button:has-text("Save")').click();
   await boardSteps.waitFor({ state: "detached" });
-  // (given to a delivery company and not packed yet: it waits in "Assigned for AWB")
-  await column("awb").locator(`[data-card="${bundleNo}"]`).waitFor();
-  check("board: the card moves to 'Assigned for AWB' once saved, as it is not packed yet", (await countIn("new")) === "1" && (await countIn("awb")) === "1" && (await countIn("portal")) === "0" && (await lane("riders").locator("[data-card]").count()) === 0 && (await lane("company").locator("[data-card]").count()) === 0);
+  // (no company chosen yet: it waits in "Assigned to Delivery Companies" all the same)
+  await lane("company").locator(`[data-card="${bundleNo}"]`).waitFor();
+  check("board: the card moves to 'Assigned to Delivery Companies' once saved, with no company chosen yet", (await countIn("new")) === "1" && (await countIn("portal")) === "1" && (await lane("riders").locator("[data-card]").count()) === 0 && (await lane("company").locator("[data-card]").count()) === 1);
   // a card waiting with the delivery company has no "Created" word and no arrow;
   // in its pop-up a step is a tile: pressed anywhere on it, its box is ticked
   {
-    const cardSays = (await column("awb").locator(`[data-card="${bundleNo}"]`).innerText()).replace(/\s+/g, " ").trim() + " / " + (await column("awb").locator("[data-awb-group]").evaluateAll((all) => all.map((one) => one.dataset.awbGroup).join()));
+    const cardSays = (await lane("company").locator(`[data-card="${bundleNo}"]`).innerText()).replace(/\s+/g, " ").trim() + " / " + (await lane("company").locator("[data-awb-group]").evaluateAll((all) => all.map((one) => one.dataset.awbGroup).join()));
     const arrows = await boardBox.locator("[data-dispatch]").count();
-    await column("awb").locator(`[data-card="${bundleNo}"] button[aria-label^="Open order"]`).click();
+    await lane("company").locator(`[data-card="${bundleNo}"] button[aria-label^="Open order"]`).click();
     await boardSteps.waitFor();
     const press = async (name) => {
       const tile = boardSteps.locator(`[data-tile]:has(input[name=${name}])`);
@@ -2882,7 +2886,7 @@ const waMessage = (id, text) => ({
     await boardSteps.waitFor({ state: "detached" });
     await column("dispatched").locator(`[data-card="${bundleNo}"]`).waitFor();
     const moved = sqlOne(`select status || '|' || (dispatched_at is not null) || '|' || (delivery_company_id is not null) || '|' || (packed_at is not null) from orders where number = ${bundleNo}`);
-    check("board: a waiting card has no 'Created' word and no arrow (in 'Assigned for AWB' it is under the name of the delivery company it is with); in the pop-up a step is ticked by pressing anywhere on its tile", /^FO\d+ Bundle Buyer • COD: AED 8,500\.00 \/ Aramex$/.test(cardSays) && arrows === 0 && packedOn && !packedOff && sent && moved === "shipped|true|true|false" && (await countIn("portal")) === "0" && sqlOne(`select count(*) from audit_log where action = 'order.dispatched' and order_id = (select id from orders where number = ${bundleNo})`) === "1", cardSays + " " + arrows + " " + [packedOn, packedOff, sent].join() + " " + moved);
+    check("board: a waiting card has no 'Created' word and no arrow (it is under 'No company yet' until one is chosen); in the pop-up a step is ticked by pressing anywhere on its tile; with one company, it is the one once dispatched", /^FO\d+ Bundle Buyer • COD: AED 8,500\.00 \/ No company yet$/.test(cardSays) && arrows === 0 && packedOn && !packedOff && sent && moved === "shipped|true|true|false" && (await countIn("portal")) === "0" && sqlOne(`select count(*) from audit_log where action = 'order.dispatched' and order_id = (select id from orders where number = ${bundleNo})`) === "1", cardSays + " " + arrows + " " + [packedOn, packedOff, sent].join() + " " + moved);
   }
   await column("dispatched").locator(`[data-card="${bundleNo}"] button[aria-label^="Open order"]`).click();
   await boardSteps.locator("label:has-text('Delivered')").click();
@@ -3199,7 +3203,7 @@ const waMessage = (id, text) => ({
   await refuserRow.locator("text=In portal").waitFor();
   await refuserRow.locator('button:has-text("Actions")').click();
   await boardSteps.locator("label:has-text('Dispatched')").click();
-  const presetCompany = await boardSteps.locator('select[aria-label="Delivery company"] option:checked').innerText();
+  const presetCompany = await boardSteps.locator('[data-company-choice][aria-checked="true"]').innerText();
   await boardSteps.locator('button:has-text("Save")').click();
   await boardSteps.waitFor({ state: "detached" });
   await refuserRow.locator("text=Dispatched").waitFor();

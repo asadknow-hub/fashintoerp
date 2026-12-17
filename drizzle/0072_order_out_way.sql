@@ -1,0 +1,2 @@
+ALTER TABLE "orders" ADD COLUMN "out_way" text;--> statement-breakpoint
+ALTER TABLE "orders" ADD CONSTRAINT "orders_out_way_known" CHECK ("orders"."out_way" IS NULL OR "orders"."out_way" IN ('rider', 'company'));

@@ -1461,7 +1461,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await asked.locator("[data-ask-yes]").click();
     await boss.locator("[data-awb-said]").waitFor();
     const said = await flat(boss.locator("[data-awb-said]"));
-    check("awb: confirming moves the ticked orders to 'Assigned for AWB'; one left out goes back to New", /Move 1 order to Assigned for AWB( \(.+\))?\? 1 unticked order goes back to New\./.test(question) && said.includes("1 order is now in Assigned for AWB. 1 left out is back in New, for the next export.") && state("FO951") === "confirmed|false|true|true" && state("FO952") === "new|false|false|false" && sql("select summary from audit_log where action = 'order.portal' and order_id = (select id from orders where tracking_number = 'FO951')").includes("confirmed after the AWB upload") && sql("select summary from audit_log where action = 'orders.awb_confirmed'").includes("left out, back to New: FO952"), said + " | " + state("FO951") + " | " + state("FO952"));
+    check("awb: confirming moves the ticked orders to 'Assigned to Delivery Companies'; one left out goes back to New", /Move 1 order to Assigned to Delivery Companies( \(.+\))?\? 1 unticked order goes back to New\./.test(question) && said.includes("1 order is now in Assigned to Delivery Companies. 1 left out is back in New, for the next export.") && state("FO951") === "confirmed|false|true|true" && state("FO952") === "new|false|false|false" && sql("select summary from audit_log where action = 'order.portal' and order_id = (select id from orders where tracking_number = 'FO951')").includes("confirmed after the AWB upload") && sql("select summary from audit_log where action = 'orders.awb_confirmed'").includes("left out, back to New: FO952"), said + " | " + state("FO951") + " | " + state("FO952"));
     // the next export: the one left out is there again; called off, it stays New
     await box.waitFor();
     await boss.locator('[role=dialog]:visible button:has-text("Untick all")').click();
@@ -1539,12 +1539,11 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await asked.locator("[data-ask-yes]").click();
     await box.waitFor();
     const withRideNow = sql("select string_agg(o.tracking_number || ':' || o.status || ':' || c.name, ' ' order by o.tracking_number) from orders o join delivery_companies c on c.id = o.delivery_company_id where o.tracking_number in ('FO952', 'FO956')");
-    check("awb: RideNow's export waits, downloads again and is confirmed the same way; its orders are with RideNow", againName.endsWith("-2-orders.csv") && againCsv === csvWanted && rideQuestion.includes("Move 2 orders to Assigned for AWB (RideNow)?") && withRideNow === "FO952:confirmed:RideNow FO956:confirmed:RideNow", `${againName} ${rideQuestion} ${withRideNow}`);
+    check("awb: RideNow's export waits, downloads again and is confirmed the same way; its orders are with RideNow", againName.endsWith("-2-orders.csv") && againCsv === csvWanted && rideQuestion.includes("Move 2 orders to Assigned to Delivery Companies (RideNow)?") && withRideNow === "FO952:confirmed:RideNow FO956:confirmed:RideNow", `${againName} ${rideQuestion} ${withRideNow}`);
     await boss.keyboard.press("Escape");
-    await boss.locator(`[data-board]:visible [data-column="awb"] [data-card]:has-text("FO951")`).waitFor();
-    // (not packed yet, so they wait in "Assigned for AWB")
-    const companyLane = boss.locator('[data-board]:visible [data-column="awb"]');
-    check("awb: the board shows the confirmed orders under 'Assigned for AWB', each under the name of its company, and nothing waits", (await boss.locator("main:visible [data-awb-banner]").count()) === 0 && (await flat(button)) === "Export for AWB" && (await flat(companyLane.locator("h2"))) === "Assigned for AWB" && (await boss.locator('[data-board]:visible [data-lane="company"] [data-card]').count()) === 0 && (await companyLane.locator(`[data-awb-group="RideNow"] ~ [data-card]:has-text("FO956")`).count()) === 1 && (await companyLane.locator(`[data-awb-group="${firstCompany}"] ~ [data-card]:has-text("FO951")`).count()) === 1 && (await companyLane.locator("[data-card-company]").count()) === 0, (await flat(companyLane.locator("h2"))) + " " + (await companyLane.locator("[data-awb-group]").evaluateAll((all) => all.map((one) => one.dataset.awbGroup).join())));
+    await boss.locator(`[data-board]:visible [data-lane="company"] [data-card]:has-text("FO951")`).waitFor();
+    const companyLane = boss.locator('[data-board]:visible [data-lane="company"]');
+    check("awb: the board shows the confirmed orders under 'Assigned to Delivery Companies', each under the name of its company, and nothing waits", (await boss.locator("main:visible [data-awb-banner]").count()) === 0 && (await flat(button)) === "Export for AWB" && (await flat(companyLane.locator("h2"))) === "Assigned to Delivery Companies" && (await companyLane.locator(`[data-awb-group="RideNow"] ~ [data-card]:has-text("FO956")`).count()) === 1 && (await companyLane.locator(`[data-awb-group="${firstCompany}"] ~ [data-card]:has-text("FO951")`).count()) === 1 && (await companyLane.locator("[data-card-company]").count()) === 0, (await flat(companyLane.locator("h2"))) + " " + (await companyLane.locator("[data-awb-group]").evaluateAll((all) => all.map((one) => one.dataset.awbGroup).join())));
     sql(`delete from audit_log where order_id in (select id from orders where customer_id in ('${buyer}', '${other}'))`);
     sql(`delete from orders where customer_id in ('${buyer}', '${other}') and exchange_of_id is not null`);
     sql(`delete from orders where customer_id in ('${buyer}', '${other}')`);
@@ -1698,11 +1697,14 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     };
     await openCard(a);
     await dialog(staff).locator("label:has-text('Created in delivery portal')").click();
-    const companyAsked = await dialog(staff).locator('select[aria-label="Delivery company"]').count();
+    const companyAsked = await dialog(staff).locator("[data-company-choices]").count();
     await dialog(staff).locator("label:has-text('Assign to private rider')").click();
-    check("riders: the first step is either the delivery portal or a private rider, never both", companyAsked === 1 && (await dialog(staff).locator('select[aria-label="Delivery company"]').count()) === 0 && (await dialog(staff).locator("[data-rider-choices]").count()) === 1 && !(await dialog(staff).locator("input[name=portal]").isChecked()));
+    check("riders: the first step is either the delivery portal or a private rider, never both", companyAsked === 1 && (await dialog(staff).locator("[data-company-choices]").count()) === 0 && (await dialog(staff).locator("[data-rider-choices]").count()) === 1 && !(await dialog(staff).locator("input[name=portal]").isChecked()));
+    // (It may wait for its rider, but it can't be picked up by nobody.)
+    await dialog(staff).locator("label:has-text('Dispatched')").click();
     await dialog(staff).locator('button[type=submit]').click();
-    await dialog(staff).locator('[role=alert]:has-text("Choose the rider.")').waitFor();
+    await dialog(staff).locator('[role=alert]:has-text("Choose the rider before it is picked up.")').waitFor();
+    await dialog(staff).locator("label:has-text('Dispatched')").click();
     const riderNames = (await dialog(staff).locator("[data-rider-choices] button").allInnerTexts()).join("|");
     await dialog(staff).locator(`[data-rider-choice="${bilal}"]`).click();
     await save();
@@ -1720,7 +1722,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     // The other way still works as before.
     await openCard(d);
     await dialog(staff).locator("label:has-text('Created in delivery portal')").click();
-    await dialog(staff).locator('select[aria-label="Delivery company"]').selectOption({ index: 1 });
+    await dialog(staff).locator("[data-company-choice]").first().click();
     await save();
     check("riders: the delivery portal way works as before", order(d, "status || '|' || (delivery_company_id is not null) || '|' || coalesce(rider_id::text, 'no rider')") === "confirmed|true|no rider", order(d, "status"));
 
@@ -2162,7 +2164,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     // Back to the delivery portal: the rider is taken off.
     await openCard(c);
     await dialog(staff).locator("label:has-text('Created in delivery portal')").click();
-    await dialog(staff).locator('select[aria-label="Delivery company"]').selectOption({ index: 1 });
+    await dialog(staff).locator("[data-company-choice]").first().click();
     await save();
     check("riders: an order can be moved from a rider to a delivery company", order(c, "coalesce(rider_id::text, 'no rider') || '|' || coalesce(rider_name, 'no name') || '|' || (delivery_company_id is not null)") === "no rider|no name|true", order(c, "rider_name"));
 
@@ -2500,7 +2502,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await open();
     const popText = await flat(pop);
     await pop.locator("label:has-text('Created in delivery portal')").click();
-    await pop.locator('select[aria-label="Delivery company"]').selectOption({ index: 1 });
+    await pop.locator("[data-company-choice]").first().click();
     await save();
     check("logistics: the pop-up has the steps and Cancel, and no way into the full order, a return or an exchange", popText.includes("Logistics Customer E") && popText.includes("Cancel Order") && !popText.includes("Open the full order") && !popText.includes("return or an exchange") && order(e, "status || '|' || (delivery_company_id is not null)") === "confirmed|true", order(e, "status"));
     await open();
@@ -2986,14 +2988,14 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
         const afterRibbon = (text) => text.replace(/^\S+ [^[]*\[\] /, "");
         check("board: a card has a yellow ribbon once its AWB is printed and a green one once packed, with no words on it and no colour on the card itself", awbHue.startsWith("awb ") && /^awb [^[]*bg-yellow-/.test(awbHue) && !hue.test(afterRibbon(awbHue)) && /^packed [^[]*bg-emerald-/.test(packedHue) && !hue.test(afterRibbon(packedHue)) && !words.test(packedHue) && !words.test(holdHue) && !/ New$/.test(await flat(cardOf(y))), `${awbHue} | ${packedHue} | ${holdHue}`);
         const heads = (await boss.locator("[data-board]:visible h2").allInnerTexts()).map((x) => x.trim());
-        check("board: an order on hold for packing waits in its own list, after New and Assigned for AWB and before Assigned to Riders, and is in no other list", heads[0] === "New" && heads[1] === "Assigned for AWB" && heads[2] === "On hold for packing" && heads[3] === "Assigned to Riders" && (await inHoldList(y).count()) === 1 && (await cardOf(y).count()) === 1 && (await inNewList(y).count()) === 0 && /^awb [^[]*bg-yellow-/.test(holdHue) && !hue.test(afterRibbon(holdHue)), heads.join("|") + " " + holdHue);
+        check("board: an order on hold for packing waits in its own list, after New and before Assigned to Riders, and is in no other list", heads[0] === "New" && heads[1] === "On hold for packing" && heads[2] === "Assigned to Riders" && (await inHoldList(y).count()) === 1 && (await cardOf(y).count()) === 1 && (await inNewList(y).count()) === 0 && /^awb [^[]*bg-yellow-/.test(holdHue) && !hue.test(afterRibbon(holdHue)), heads.join("|") + " " + holdHue);
       }
       check("packing: putting it on hold takes Packed off", saysPacked.includes(`by ${bossName}`) && packingOf(y) === `false|nobody|true|${bossName}` && (await cardOf(y).getAttribute("data-tone")) !== "packed" && (await inHoldList(y).count()) === 1 && sql(`select string_agg(summary, ' / ' order by at, summary) from audit_log where order_id = '${y}' and action in ('order.packed', 'order.pack_hold')`).includes("Put on hold for packing"), packingOf(y) + " " + saysPacked);
 
       // A parcel that goes out is no longer on hold.
       await openCard(y);
       await dialog(boss).locator("label:has-text('Created in delivery portal')").click();
-      await dialog(boss).locator('select[aria-label="Delivery company"]').selectOption({ index: 1 });
+      await dialog(boss).locator("[data-company-choice]").first().click();
       await dialog(boss).locator("label:text-is('Dispatched')").click();
       const offHold = !(await holdBox.isChecked()) && (await holdBox.isDisabled());
       await save();
@@ -3022,19 +3024,19 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       const droppedOff = `${await dialog(boss).count()}|${await flat(movedNote)}`;
       check("board: a card dropped on 'On hold for packing' opens with that ticked and moves there once saved; dropped back on New, the hold comes off at once, with no pop-up", droppedOn === "true|false|false|nobody|false|nobody" && held === `false|nobody|true|${bossName}` && droppedOff === `0|${ref(y)} is back in New.` && packingOf(y) === "false|nobody|false|nobody" && (await inHoldList(y).count()) === 0 && order(y, "status") === "new", `${droppedOn} / ${held} / ${droppedOff} / ${packingOf(y)}`);
 
-      // Dropped on New after it was given to a delivery company (not packed yet,
-      // so it waits in "Assigned for AWB"), it goes back at once too.
+      // Dropped on New after it was given to a delivery company, it goes
+      // back at once too.
       {
         const undone = () => Number(sql(`select count(*) from audit_log where order_id = '${y}' and action = 'order.steps_undone'`));
         const undoneBefore = undone();
         sql(`update orders set status = 'confirmed', portal_at = now(), delivery_company_id = (select id from delivery_companies where active order by created_at limit 1) where id = '${y}'`);
         await boss.goto(`${BASE}/orders?view=board&q=${awb(y)}`);
-        const inCompanyList = boss.locator(`[data-board]:visible [data-column="awb"] [data-card]:has-text("${ref(y)}")`);
+        const inCompanyList = boss.locator(`[data-board]:visible [data-lane="company"] [data-card]:has-text("${ref(y)}")`);
         await inCompanyList.waitFor();
         await inCompanyList.dragTo(boss.locator('[data-board]:visible [data-column="new"]'));
         await inNewList(y).waitFor();
         await boss.locator(`main:visible [data-board-moved]:has-text("${ref(y)} is back in New.")`).waitFor();
-        check("board: a card given to a delivery company, dropped on New from 'Assigned for AWB', goes back at once, with no pop-up", (await dialog(boss).count()) === 0 && order(y, "status || '|' || coalesce(delivery_company_id::text, 'no company')") === "new|no company" && (await inCompanyList.count()) === 0 && undone() === undoneBefore + 1, `${order(y, "status")} ${undone()} ${undoneBefore}`);
+        check("board: a card given to a delivery company, dropped on New from 'Assigned to Delivery Companies', goes back at once, with no pop-up", (await dialog(boss).count()) === 0 && order(y, "status || '|' || coalesce(delivery_company_id::text, 'no company')") === "new|no company" && (await inCompanyList.count()) === 0 && undone() === undoneBefore + 1, `${order(y, "status")} ${undone()} ${undoneBefore}`);
       }
 
       // "Delete AWB": in the order's pop-up, and in Create AWB.
@@ -3217,8 +3219,8 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       const offered = await menuSays();
       await select();
       const gone = await staff.locator('main:visible [data-column="dispatched"] [data-card-tick], main:visible [data-column="delivered"] [data-card-tick]').count();
-      // (with our riders: packed ones in the riders' list, the others in "Assigned for AWB")
-      const ridersCards = 'main:visible :is([data-lane="riders"], [data-column="awb"]) [data-card]:has([data-rider])';
+      // (with our riders: in the riders' list)
+      const ridersCards = 'main:visible [data-lane="riders"] [data-card]:has([data-rider])';
       const withRiders = await staff.locator(ridersCards).count();
       const riderTicks = await staff.locator(`${ridersCards}:has([data-card-tick])`).count();
       const news = await staff.locator('main:visible [data-column="new"] [data-card]').count();
@@ -3345,8 +3347,8 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     {
       const starOf = (id) => sql(`select (starred_at is not null) || '|' || coalesce(starred_by_name, 'nobody') from orders where id = '${id}'`);
       await staff.goto(BASE + "/orders?view=board");
-      // (with a rider and not packed yet: both wait in "Assigned for AWB")
-      const ridersLane = staff.locator('main:visible [data-column="awb"]');
+      // (with a rider: both wait in "Assigned to Riders")
+      const ridersLane = staff.locator('main:visible [data-lane="riders"]');
       await ridersLane.locator(`[data-card="${numberOf(w)}"]`).waitFor();
       const firstCard = () => ridersLane.locator("[data-card]").first().getAttribute("data-card");
       // (one that is not on top of its list now)
@@ -4583,7 +4585,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     sql(`delete from customers where id = '${who}'`);
   }
 
-  /* ---------- Order Board: "Assigned for AWB", the list of what is given out and not packed yet ---------- */
+  /* ---------- Order Board: "Assigned to Riders" and "Assigned to Delivery Companies", with or without someone chosen yet ---------- */
   {
     const who = sql("insert into customers (name, phone) values ('Awb List Customer', '0501119411') returning id").split("\n")[0];
     const bilal = sql("select id from users where email = 'bilal.rider@example.com'");
@@ -4595,18 +4597,22 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       sql(`insert into order_items (order_id, variant_id, quantity, unit_price) values ('${id}', '${piece}', 1, 99)`);
       return id;
     };
-    const withRider = `, status, portal_at, rider_id, rider_name`;
-    const riderValues = `, 'confirmed', now(), '${bilal}', 'Bilal Rider'`;
-    const withCompany = `, status, portal_at, delivery_company_id`;
-    const companyValues = `, 'confirmed', now(), '${company}'`;
+    const withRider = `, status, portal_at, rider_id, rider_name, out_way`;
+    const riderValues = `, 'confirmed', now(), '${bilal}', 'Bilal Rider', 'rider'`;
+    const withCompany = `, status, portal_at, delivery_company_id, out_way`;
+    const companyValues = `, 'confirmed', now(), '${company}', 'company'`;
     const a1 = made("FOAWB1");
     const a2 = made("FOAWB2", withRider, riderValues);
     const a3 = made("FOAWB3", withCompany, companyValues);
     const a4 = made("FOAWB4", withRider + ", packed_at, packed_by_name", riderValues + ", now(), 'Someone'");
     const a5 = made("FOAWB5", withCompany + ", packed_at, packed_by_name", companyValues + ", now(), 'Someone'");
     const a6 = made("FOAWB6", withCompany + ", pack_hold_at, pack_hold_by_name", companyValues + ", now(), 'Someone'");
-    const all = [a1, a2, a3, a4, a5, a6].map((id) => `'${id}'`).join(", ");
+    // (Given on with nobody chosen yet.)
+    const a7 = made("FOAWB7", ", status, portal_at, out_way", ", 'confirmed', now(), 'rider'");
+    const a8 = made("FOAWB8", ", status, portal_at, out_way", ", 'confirmed', now(), 'company'");
+    const all = [a1, a2, a3, a4, a5, a6, a7, a8].map((id) => `'${id}'`).join(", ");
     const state = (id) => order(id, "status || '|' || (packed_at is not null) || '|' || (pack_hold_at is not null)");
+    const carrier = (id) => order(id, "status || '|' || coalesce(out_way, '-') || '|' || coalesce(rider_name, '-') || '|' || coalesce((select name from delivery_companies c where c.id = delivery_company_id), '-')");
     // (Made a while ago, for the age on their rows.)
     sql(`update orders set created_at = now() - interval '26 hours' where id = '${a1}'`);
     sql(`update orders set created_at = now() - interval '5 hours 10 minutes' where id = '${a3}'`);
@@ -4614,27 +4620,24 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
 
     await boss.goto(`${BASE}/orders?view=board&q=FOAWB`);
     const board = boss.locator("[data-board]:visible");
-    const awbList = board.locator('[data-column="awb"]');
     const ridersList = board.locator('[data-lane="riders"]');
     const companyList = board.locator('[data-lane="company"]');
-    await awbList.locator('[data-card]:has-text("FOAWB2")').waitFor();
+    await ridersList.locator('[data-card]:has-text("FOAWB2")').waitFor();
     const names = async (list) => (await list.locator("[data-card] b").allInnerTexts()).map((name) => name.trim()).sort().join();
-    const lists = async () => `${await names(board.locator('[data-column="new"]'))} | ${await names(awbList)} | ${await names(board.locator('[data-column="hold"]'))} | ${await names(ridersList)} | ${await names(companyList)}`;
+    const lists = async () => `${await names(board.locator('[data-column="new"]'))} | ${await names(board.locator('[data-column="hold"]'))} | ${await names(ridersList)} | ${await names(companyList)}`;
     const box = dialog(boss);
-    const packedBox = box.locator('[data-packing] input[name="packed"]');
     const save = async () => {
       await box.locator('button:has-text("Save")').click();
       await box.waitFor({ state: "hidden" });
     };
+    // (A list from its top: the name of a rider or a company, then its orders.)
+    const bunches = (list) => list.locator("li").evaluateAll((rows) => rows.map((row) => (row.dataset.awbGroup ? `[${row.dataset.awbGroup} ${row.querySelector("[data-awb-group-count]").textContent.trim()}]` : row.querySelector("b").textContent.trim())).join(" "));
 
-    // Given to a rider or a delivery company and not packed yet: it waits in "Assigned for AWB".
     const start = await lists();
     const heads = (await board.locator("h2").allInnerTexts()).map((x) => x.trim()).join("|");
-    // (The list from its top: the name of a company or a rider, then its orders.)
-    const bunches = () => awbList.locator("li").evaluateAll((rows) => rows.map((row) => (row.dataset.awbGroup ? `[${row.dataset.awbGroup} ${row.querySelector("[data-awb-group-count]").textContent.trim()}]` : row.querySelector("b").textContent.trim())).join(" "));
-    const chips = `${await flat(awbList.locator('[data-card]:has-text("FOAWB2") [data-rider]'))} / ${await awbList.locator("[data-card-company]").count()} / ${await bunches()}`;
-    check("board, Assigned for AWB: between New and On hold for packing is the list of the orders given to a rider or a delivery company and not packed yet, bunched up under the name of each company and each rider; packed ones are in their rider's or company's list, and one on hold stays on hold",
-      heads.startsWith("New|Assigned for AWB|On hold for packing|Assigned to Riders|Assigned to Delivery Companies|") && start === "FOAWB1 | FOAWB2,FOAWB3 | FOAWB6 | FOAWB4 | FOAWB5" && chips === `Rider · Bilal Rider / 0 / [${companyName} 1] FOAWB3 [Rider · Bilal Rider 1] FOAWB2` && (await flat(awbList.locator("[data-column-count]"))) === "2",
+    const chips = `${await flat(ridersList.locator('[data-card]:has-text("FOAWB2") [data-rider]'))} / ${await board.locator("[data-card-company]").count()} / ${await bunches(ridersList)} / ${await bunches(companyList)}`;
+    check("board: no 'Assigned for AWB' list; packed or not, an order given on is in its rider's or company's list, bunched up under each rider and company, the ones with nobody chosen yet first; one on hold stays on hold",
+      heads.startsWith("New|On hold for packing|Assigned to Riders|Assigned to Delivery Companies|") && start === "FOAWB1 | FOAWB6 | FOAWB2,FOAWB4,FOAWB7 | FOAWB3,FOAWB5,FOAWB8" && chips === `Rider · Bilal Rider / 0 / [No rider yet 1] FOAWB7 [Bilal Rider 2] FOAWB4 FOAWB2 / [No company yet 1] FOAWB8 [${companyName} 2] FOAWB5 FOAWB3`,
       `${heads} // ${start} // ${chips}`);
     // Every row says how old the order is, beside its number: minutes, hours, then days (amber after a day, red after three). It is not part of the row's words.
     const ageOf = async (name) => {
@@ -4647,60 +4650,62 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       /^0 m:stone:Made 0 m ago \(.+\) \| 5 h:stone:Made 5 h ago \(.+\) \| 1 d:amber:Made 1 d ago \(.+\) \| 4 d:rose:Made 4 d ago \(.+\)$/.test(ages) && shownAge === '"4 d"' && !(await flat(board.locator('[data-card]:has-text("FOAWB6")'))).includes("4 d") && (await board.locator('[data-column="delivered"] [data-card-age]').count()) === 0,
       ages + " // " + shownAge);
 
-    // Dragged on to its rider's list, the pop-up opens with Packed ticked: saved, it is packed and moves there.
-    await awbList.locator('[data-card]:has-text("FOAWB2")').dragTo(ridersList);
+    // A New card dropped on the riders' list: the pop-up opens on "Assign to
+    // private rider" with no rider chosen; saved like that, it waits there
+    // under "No rider yet".
+    await board.locator('[data-column="new"] [data-card]:has-text("FOAWB1")').dragTo(ridersList);
     await box.waitFor();
-    const dropped = `${await packedBox.isChecked()}|${state(a2)}`;
+    const asked = `${await box.locator("input[name=rider]").isChecked()}|${await box.locator('[data-rider-choice][aria-checked="true"]').count()}|${await flat(box.locator("[data-no-rider-yet]"))}`;
     await save();
-    await ridersList.locator('[data-card]:has-text("FOAWB2")').waitFor();
-    // Dragged back, it opens with Packed unticked: saved, it waits for its packing again.
-    await ridersList.locator('[data-card]:has-text("FOAWB4")').dragTo(awbList);
-    await box.waitFor();
-    const droppedBack = `${await packedBox.isChecked()}|${state(a4)}`;
-    await save();
-    await awbList.locator('[data-card]:has-text("FOAWB4")').waitFor();
-    check("board, Assigned for AWB: a card dragged on to its rider's list opens with Packed ticked and moves there once saved; dragged back, it opens with Packed unticked",
-      dropped === "true|confirmed|false|false" && state(a2) === "confirmed|true|false" && droppedBack === "false|confirmed|true|false" && state(a4) === "confirmed|false|false" && (await lists()) === "FOAWB1 | FOAWB3,FOAWB4 | FOAWB6 | FOAWB2 | FOAWB5",
-      `${dropped} ${state(a2)} ${droppedBack} ${state(a4)} // ${await lists()}`);
+    await ridersList.locator('[data-card]:has-text("FOAWB1")').waitFor();
+    const said = sql(`select summary from audit_log where order_id = '${a1}' and action = 'order.rider_assigned'`);
+    check("board: a card dropped on 'Assigned to Riders' can be saved with no rider chosen; it waits there under 'No rider yet'",
+      asked === "true|0|No rider chosen yet: it waits in Assigned to Riders until one is." && carrier(a1) === "confirmed|rider|-|-" && said === "Moved to Assigned to Riders, no rider chosen yet" && (await bunches(ridersList)).startsWith("[No rider yet 2] FOAWB7 FOAWB1 [Bilal Rider 2]"),
+      `${asked} // ${carrier(a1)} // ${said} // ${await bunches(ridersList)}`);
 
-    // A New card dropped on it is given out (the pop-up asks to whom), and waits there.
-    await board.locator('[data-column="new"] [data-card]:has-text("FOAWB1")').dragTo(awbList);
+    // Its rider chosen later in its pop-up: it moves under that rider.
+    await ridersList.locator('[data-card]:has-text("FOAWB7") button[aria-label^="Open order"]').click();
     await box.waitFor();
-    const asksWho = `${await box.locator("input[name=portal]").isChecked()}|${await packedBox.isChecked()}|${state(a1)}`;
-    if (await box.locator('select[aria-label="Delivery company"]').count()) await box.locator('select[aria-label="Delivery company"]').selectOption({ index: 1 });
+    await box.locator(`[data-rider-choice="${bilal}"]`).click();
     await save();
-    await awbList.locator('[data-card]:has-text("FOAWB1")').waitFor();
-    // Marked as packed in its pop-up, a card moves on to its company's list.
-    await awbList.locator('[data-card]:has-text("FOAWB3") button[aria-label^="Open order"]').click();
+    await ridersList.locator(`[data-awb-group="Bilal Rider"] ~ [data-card]:has-text("FOAWB7")`).waitFor();
+    // A company's buttons work the same way: pressed again, the choice is taken off.
+    await companyList.locator('[data-card]:has-text("FOAWB8") button[aria-label^="Open order"]').click();
     await box.waitFor();
-    await packedBox.check();
+    const pill = box.locator(`[data-company-choice="${company}"]`);
+    await pill.click();
+    const pressedOnce = await pill.getAttribute("aria-checked");
+    await pill.click();
+    const pressedTwice = await pill.getAttribute("aria-checked");
+    await pill.click();
     await save();
-    await companyList.locator('[data-card]:has-text("FOAWB3")').waitFor();
-    check("board, Assigned for AWB: a New card dropped on it is given out and waits there; marked as packed, a card moves on to its delivery company's list",
-      asksWho === "true|false|new|false|false" && order(a1, "status || '|' || (delivery_company_id is not null) || '|' || (packed_at is not null)") === "confirmed|true|false" && state(a3) === "confirmed|true|false" && (await lists()) === " | FOAWB1,FOAWB4 | FOAWB6 | FOAWB2 | FOAWB3,FOAWB5",
-      `${asksWho} ${order(a1, "status")} ${state(a3)} // ${await lists()}`);
+    await companyList.locator(`[data-awb-group="${companyName}"] ~ [data-card]:has-text("FOAWB8")`).waitFor();
+    check("board: the rider or company is chosen later from the same pop-up, the companies as buttons like the riders; the order then moves under its name",
+      carrier(a7) === "confirmed|rider|Bilal Rider|-" && carrier(a8) === `confirmed|company|-|${companyName}` && pressedOnce === "true" && pressedTwice === "false",
+      `${carrier(a7)} ${carrier(a8)} ${pressedOnce} ${pressedTwice}`);
 
-    // "What can be packed" has the tab "Packed": in Assigned for AWB it counts the ones packed from it too.
+    // Marked as packed in its pop-up, a card stays in its list (with a green ribbon).
+    await companyList.locator('[data-card]:has-text("FOAWB3") button[aria-label^="Open order"]').click();
+    await box.waitFor();
+    await box.locator('[data-packing] input[name="packed"]').check();
+    await save();
+    await companyList.locator('[data-card][data-tone="packed"]:has-text("FOAWB3")').waitFor();
+    check("board: marked as packed, a card stays in its rider's or company's list", state(a3) === "confirmed|true|false" && (await lists()) === " | FOAWB6 | FOAWB1,FOAWB2,FOAWB4,FOAWB7 | FOAWB3,FOAWB5,FOAWB8", `${state(a3)} // ${await lists()}`);
+
+    // "What can be packed" of a list has the tab "Packed": the ones of that list that are packed.
     const tabsSaid = async () => (await box.locator("[data-pack-tab]").evaluateAll((tabs) => tabs.map((one) => one.innerText.replace(/\s+/g, " ").trim()))).join(" | ");
     const packedOnes = async () => (await box.locator("[data-pack-order]").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-pack-order")))).sort().join();
-    await awbList.locator("[data-stock-list-button]").click();
+    await companyList.locator("[data-stock-list-button]").click();
     await box.locator("[data-pack-tab]").first().waitFor();
-    const awbTabs = await tabsSaid();
+    const companyTabs = await tabsSaid();
     await box.locator('[data-pack-tab="packed"]').click();
     await box.locator('[data-stock-list-tab="packed"]').waitFor();
-    const awbPacked = await packedOnes();
+    const companyPacked = await packedOnes();
     await boss.keyboard.press("Escape");
     await box.waitFor({ state: "hidden" });
-    // (a list where every order is packed opens on that tab)
-    await ridersList.locator("[data-stock-list-button]").click();
-    await box.locator("[data-pack-tab]").first().waitFor();
-    await box.locator("[data-pack-order]").first().waitFor();
-    const ridersOpened = `${await box.locator("[data-stock-list]").getAttribute("data-stock-list-tab")} / ${await packedOnes()}`;
-    await boss.keyboard.press("Escape");
-    await box.waitFor({ state: "hidden" });
-    check("board, what can be packed: the tab 'Packed' lists the orders that are packed; in Assigned for AWB it counts the ones packed from it, and a list with only packed orders opens on it",
-      /^Can be packed · \d+ \| Not enough stock · \d+ \| Items to take · \d+ \| Packed · 3$/.test(awbTabs) && awbPacked === "FOAWB2,FOAWB3,FOAWB5" && ridersOpened === "packed / FOAWB2",
-      `${awbTabs} // ${awbPacked} // ${ridersOpened}`);
+    check("board, what can be packed: the tab 'Packed' lists the orders of that list that are packed",
+      /^Can be packed · \d+ \| Not enough stock · \d+ \| Items to take · \d+ \| Packed · 2$/.test(companyTabs) && companyPacked === "FOAWB3,FOAWB5",
+      `${companyTabs} // ${companyPacked}`);
 
     sql(`delete from audit_log where order_id in (${all})`);
     sql(`delete from order_items where order_id in (${all})`);

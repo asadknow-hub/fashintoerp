@@ -415,6 +415,10 @@ export const orders = pgTable(
     //   riderFailedAt, riderNote: the rider went and could not deliver, and
     //     why. Emptied when the order is delivered after all, or given to
     //     someone else.
+    // Which way it goes out ("rider" or "company"), said when it is given
+    // on before its rider or company is chosen: it then waits in that list
+    // of the order board ("Assigned to Riders" with no rider yet).
+    outWay: text("out_way"),
     riderId: uuid("rider_id").references(() => users.id, { onDelete: "set null" }),
     riderName: text("rider_name"),
     riderCash: money("rider_cash"),
@@ -564,6 +568,7 @@ export const orders = pgTable(
       "orders_one_carrier",
       sql`${t.riderId} IS NULL OR ${t.deliveryCompanyId} IS NULL`,
     ),
+    check("orders_out_way_known", sql`${t.outWay} IS NULL OR ${t.outWay} IN ('rider', 'company')`),
     check("orders_rider_cash_not_negative", sql`${t.riderCash} IS NULL OR ${t.riderCash} >= 0`),
     check(
       "orders_cancel_reason_known",

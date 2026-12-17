@@ -1556,12 +1556,16 @@ export async function setOrderProgress(
     return { error: "Choose one way out: the delivery portal, or a private rider." };
   }
   const portal = dispatched || withRider || form.get("portal") === "on";
+  // Who it is with may be left for later while it waits in "Assigned to
+  // Riders" (or to Delivery Companies); it can't go out without one.
   const companyId = text(form, "companyId");
   const riderId = text(form, "riderId");
   if (withRider) {
-    if (!isUuid(riderId)) return { error: "Choose the rider." };
-  } else if (portal && !isUuid(companyId)) {
-    return { error: "Choose the delivery company." };
+    if (riderId !== "" && !isUuid(riderId)) return { error: "Choose the rider." };
+    if (dispatched && riderId === "") return { error: "Choose the rider before it is picked up." };
+  } else if (portal) {
+    if (companyId !== "" && !isUuid(companyId)) return { error: "Choose the delivery company." };
+    if (dispatched && companyId === "") return { error: "Choose the delivery company before it is handed over." };
   }
   const charge = delivered ? amount(form, "deliveryCharge") : null;
   if (delivered && (text(form, "deliveryCharge") === "" || charge === null)) {
@@ -1598,6 +1602,7 @@ export async function setOrderProgress(
     company: string | null;
     rider: string | null;
     newRider: boolean;
+    way: "rider" | "company" | null;
     cash: string | null;
     // Newly ticked (true), newly unticked (false), or as it was (null).
     packed: boolean | null;
@@ -1666,11 +1671,11 @@ export async function setOrderProgress(
       }
       let companyName: string | null = null;
       let riderName: string | null = null;
-      if (withRider) {
+      if (withRider && riderId) {
         const rider = (await ridersToChoose(tx, order.riderId)).find((one) => one.id === riderId);
         if (!rider) throw new StockError("That rider can no longer be chosen.");
         riderName = rider.name;
-      } else if (portal) {
+      } else if (portal && !withRider && companyId) {
         const [company] = await tx
           .select({ id: deliveryCompanies.id, name: deliveryCompanies.name })
           .from(deliveryCompanies)
@@ -1687,7 +1692,7 @@ export async function setOrderProgress(
       // typed, else what the rider said, else what the customer owed.
       const cash =
         withRider && delivered ? (cashSaid ?? order.riderCash ?? codDue(order)) : null;
-      const sameRider = withRider && order.riderId === riderId;
+      const sameRider = withRider && !!riderId && order.riderId === riderId;
       const wasPacked = order.packedAt !== null;
       const wasHeld = order.packHoldAt !== null;
       // (Never both: the one that was ticked here wins over the other.)
@@ -1698,7 +1703,8 @@ export async function setOrderProgress(
         to: status,
         company: companyName,
         rider: riderName,
-        newRider: withRider && !sameRider,
+        newRider: withRider && !!riderId && !sameRider,
+        way: withRider ? "rider" : portal ? "company" : null,
         cash: cash !== null && (order.riderCash === null || Number(order.riderCash) !== Number(cash)) ? cash : null,
         packed: packedNow === wasPacked ? null : packedNow,
         hold: heldNow === wasHeld ? null : heldNow,
@@ -1708,9 +1714,10 @@ export async function setOrderProgress(
         .set({
           status,
           ...stamps(status),
-          deliveryCompanyId: portal && !withRider ? companyId : null,
-          riderId: withRider ? riderId : null,
+          deliveryCompanyId: portal && !withRider && companyId ? companyId : null,
+          riderId: withRider && riderId ? riderId : null,
           riderName,
+          outWay: withRider ? "rider" : portal ? "company" : null,
           riderCash: cash,
           // What a rider reported about a try that failed is past once the
           // order is delivered, goes another way, or goes back a step.
@@ -1750,6 +1757,7 @@ export async function setOrderProgress(
     company: string | null;
     rider: string | null;
     newRider: boolean;
+    way: "rider" | "company" | null;
     cash: string | null;
     packed: boolean | null;
     hold: boolean | null;
@@ -1772,7 +1780,8 @@ export async function setOrderProgress(
     if (after > before) {
       if (before < 1) {
         if (change.rider) await line("order.rider_assigned", `Assigned to the rider ${change.rider}`);
-        else await line("order.portal", `Created in the delivery portal${change.company ? ` (${change.company})` : ""}`);
+        else if (change.way === "rider") await line("order.rider_assigned", "Moved to Assigned to Riders, no rider chosen yet");
+        else await line("order.portal", `Created in the delivery portal${change.company ? ` (${change.company})` : ", no company chosen yet"}`);
       } else if (change.newRider) {
         await line("order.rider_assigned", `Assigned to the rider ${change.rider}`);
       }
