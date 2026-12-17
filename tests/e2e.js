@@ -2472,9 +2472,20 @@ const waMessage = (id, text) => ({
     await page.locator('main:visible [data-sort="spent"]').click();
     await page.waitForURL("**/customers?sort=spent&dir=desc");
     const spent = (await firstCells(6)).map(amount);
+    // (an exchange for the customer with the most orders: it is not one more order)
+    execSync(`PGPASSWORD=erp psql -h localhost -U erp fashinto -Atc "insert into orders (customer_id, total, exchange_of_id, instruction) select customer_id, 100, id, 'TEST exchange' from orders where exchange_of_id is null and customer_id = (select customer_id from orders group by customer_id order by count(*) desc limit 1) limit 2"`);
     await page.locator('main:visible [data-sort="orders"]').click();
     await page.waitForURL("**/customers?sort=orders&dir=desc");
     const counts = (await firstCells(5)).map(Number);
+    {
+      // Orders counts the orders placed: an exchange is part of its order
+      const names = await page.locator("main:visible [data-customer-row]").evaluateAll((rows) => rows.slice(0, 50).map((row) => row.getAttribute("data-customer-row")));
+      const real = execSync(`PGPASSWORD=erp psql -h localhost -U erp fashinto -Atc "select c.name || '=' || count(o.id) filter (where o.exchange_of_id is null) from customers c left join orders o on o.customer_id = c.id group by c.id"`).toString().trim().split("\n");
+      const placed = Object.fromEntries(real.map((one) => [one.slice(0, one.lastIndexOf("=")), Number(one.slice(one.lastIndexOf("=") + 1))]));
+      const withExchange = Number(execSync(`PGPASSWORD=erp psql -h localhost -U erp fashinto -Atc "select count(distinct customer_id) from orders where exchange_of_id is not null"`).toString().trim());
+      execSync(`PGPASSWORD=erp psql -h localhost -U erp fashinto -Atc "delete from orders where instruction = 'TEST exchange'"`);
+      check("customers: Orders counts the orders placed, not their exchanges", withExchange > 0 && names.length === counts.length && names.every((name, i) => placed[name] === counts[i]), JSON.stringify(names.slice(0, 5)) + " " + counts.slice(0, 5));
+    }
     const sortedText = (list, way) => list.every((one, i) => i === 0 || way * list[i - 1].toLowerCase().localeCompare(one.toLowerCase()) <= 0);
     const sortedNum = (list) => list.every((one, i) => i === 0 || list[i - 1] >= one);
     const heads = await page.locator("main:visible table thead [data-sort]").count();

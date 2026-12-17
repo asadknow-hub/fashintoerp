@@ -22,7 +22,7 @@ const sorts = {
   city: { by: sql`lower(concat_ws(', ', ${customers.city}, ${customers.area}))`, first: "asc" },
   since: { by: sql`${customers.createdAt}`, first: "desc" },
   last: { by: sql`max(${orders.createdAt})`, first: "desc" },
-  orders: { by: sql`count(${orders.id})`, first: "desc" },
+  orders: { by: sql`count(${orders.id}) filter (where ${orders.exchangeOfId} is null)`, first: "desc" },
   spent: { by: spentSum, first: "desc" },
 } satisfies Record<string, { by: SQL; first: "asc" | "desc" }>;
 type SortKey = keyof typeof sorts;
@@ -60,7 +60,8 @@ export default async function CustomersPage({
         city: customers.city,
         area: customers.area,
         createdAt: customers.createdAt,
-        orderCount: sql<number>`count(${orders.id})::int`,
+        // Orders they placed: an exchange is part of its order, not one more.
+        orderCount: sql<number>`(count(${orders.id}) filter (where ${orders.exchangeOfId} is null))::int`,
         // What they paid for goods: not cancelled or returned orders, and not
         // the delivery charge of an exchange.
         spent: sql<string>`${spentSum}`,
