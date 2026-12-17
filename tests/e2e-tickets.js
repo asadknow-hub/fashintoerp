@@ -63,7 +63,7 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 
   const shown = (page) => page.locator("main:visible [data-tickets]");
   const list = (page, status) => shown(page).locator(`[data-ticket-list="${status}"]`);
-  const namesIn = async (page, status) => (await list(page, status).locator("[data-ticket] b").allInnerTexts()).map((x) => x.trim()).join();
+  const namesIn = async (page, status) => (await list(page, status).locator("[data-ticket] [data-ticket-number]").allInnerTexts()).map((x) => x.trim()).join();
   const form = (page) => page.locator("[data-ticket-form]");
   const box = (page) => page.locator("[data-ticket-box]");
   // (What the box shows once it has caught up with what was done.)
@@ -75,7 +75,7 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
   const menu = (await boss.locator('[data-nav-group="Orders"] a').allInnerTexts()).map((x) => x.trim()).join("|");
   const empty = `${(await shown(boss).locator("[data-ticket-list] h2").allInnerTexts()).map((x) => x.replace(/\s+/g, " ").trim()).join("|")} / ${await flat(shown(boss).locator("[data-ticket-filters]"))} / ${await shown(boss).locator("[data-ticket]").count()}`;
   check("tickets: the board is in the menu under Orders, with the lists Open, Waiting and Done, and the kinds to narrow it by",
-    menu.endsWith("|Riders|Tickets") && empty === "Open|Waiting|Done last 14 days / All · 0 Stock problem · 0 Complaint · 0 Request · 0 Query · 0 Mine · 0 / 0",
+    menu.endsWith("|Riders|Tickets") && empty === "Open|Waiting|Done last 14 days / All · 0 Stock problem · 0 Complaint · 0 Request · 0 Query · 0 See all Show mine · 0 / 0",
     menu + " // " + empty);
 
   // A stock problem needs its order; the order is found by its number, its customer or the mobile.
@@ -102,7 +102,7 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
   const T1 = `T-${first}`;
   const card = await flat(list(boss, "open").locator(`[data-ticket="${T1}"]`));
   check("tickets: a stock problem needs its order, found by number, name or mobile; made, it is in Open with its order, its customer and who does it (who has not accepted it yet)",
-    kinds === "Stock problem|Complaint|Request|Query / stock" && noOrder === "Choose the order the ticket is about." && byMobile === "FOTK1 Ticket Tester · New" && byName === 2 && /^FOTK1 New On hold for packing Ticket Tester · \+?\d+ · Dubai Marina, Dubai 1 × .+ \/ 0$/.test(picked) && card === `${T1} Stock problem Black M is out of stock, ask for another size or color FOTK1 • Ticket Tester ${staffName} Not accepted` && ticket(first, "kind || '|' || status || '|' || created_by_name || '|' || assigned_to_name") === `stock|open|${bossName}|${staffName}` && sql(`select summary from audit_log where action = 'ticket.created' and order_id = '${held}'`) === `Ticket ${T1} made (Stock problem, for ${staffName}): Black M is out of stock, ask for another size or color`,
+    kinds === "Stock problem|Complaint|Request|Query / stock" && noOrder === "Choose the order the ticket is about." && byMobile === "FOTK1 Ticket Tester · New" && byName === 2 && /^FOTK1 New On hold for packing Ticket Tester · \+?\d+ · Dubai Marina, Dubai 1 × .+ \/ 0$/.test(picked) && card === `${T1} Stock problem Ticket Tester FOTK1 Black M is out of stock, ask for another size or color Made by ${bossName} ${staffName} Not accepted` && ticket(first, "kind || '|' || status || '|' || created_by_name || '|' || assigned_to_name") === `stock|open|${bossName}|${staffName}` && sql(`select summary from audit_log where action = 'ticket.created' and order_id = '${held}'`) === `Ticket ${T1} made (Stock problem, for ${staffName}, seeking resolution in 3 days): Black M is out of stock, ask for another size or color`,
     [kinds, noOrder, byMobile, byName, picked, card].join(" // "));
 
   // The same order again: it says this might be a duplicate, and opens the ticket there is.
@@ -215,7 +215,7 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
   await staff.locator("main:visible [data-order-tickets]").waitFor();
   const onOrder = `${await flat(staff.locator("main:visible [data-order-tickets]"))} / ${(await flat(staff.locator("main:visible [data-order-timeline]"))).includes(`Ticket ${T1} done: Customer chose Grey M`)}`;
   check("tickets: marking a stock problem as done asks how it was solved and takes the order off hold for packing; it is in Done with that, and on the order's page and timeline",
-    offersRelease === "true|Take FOTK1 off hold for packing, so it can be packed" && mustSay === "Write how it was solved." && /^solved\|Customer chose Grey M\|.+\|true \/ true\|new \/ Done .+: Customer chose Grey M$/.test(solved) && solved.includes(`|${staffName}|`) && doneCard === `${T1} Stock problem Black M is out of stock, ask for another size or color FOTK1 • Ticket Tester Customer chose Grey M Nobody yet 1` && logged === `Ticket ${T1} done: Customer chose Grey M | Taken off hold for packing (ticket ${T1} done)` && onOrder === `Tickets ${T1} · Stock problem · Done / true`,
+    offersRelease === "true|Take FOTK1 off hold for packing, so it can be packed" && mustSay === "Write how it was solved." && /^solved\|Customer chose Grey M\|.+\|true \/ true\|new \/ Done .+: Customer chose Grey M$/.test(solved) && solved.includes(`|${staffName}|`) && doneCard === `${T1} Stock problem Ticket Tester FOTK1 Black M is out of stock, ask for another size or color Customer chose Grey M Made by ${bossName} Nobody yet 1` && logged === `Ticket ${T1} done: Customer chose Grey M | Taken off hold for packing (ticket ${T1} done)` && onOrder === `Tickets ${T1} · Stock problem · Done / true`,
     [offersRelease, mustSay, solved, doneCard, logged, onOrder].join(" // "));
 
   /* ---------- From an order; a complaint ---------- */
@@ -250,7 +250,7 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
   await staff.keyboard.press("Escape");
   await box(staff).waitFor({ state: "detached" });
   check("tickets: a complaint says what it is (defective item, wrong item sent, size or color change) and how it started (WhatsApp, SMS, call, in person): both are asked for, kept, and shown on the ticket",
-    choices === "Defective item|Wrong item sent|Size change request|Color change request / How did it start? WhatsApp|SMS|Call|In person" && noReason === "Choose what the complaint is." && noWay === "Choose how it started." && complaintIs === `defective|whatsapp / Ticket ${T2} made (Complaint: Defective item, by WhatsApp): Arrived torn at the sleeve` && complaintBox === "Complaint · Defective item / Started by WhatsApp",
+    choices === "Defective item|Wrong item sent|Size change request|Color change request / How did it start? WhatsApp|SMS|Call|In person" && noReason === "Choose what the complaint is." && noWay === "Choose how it started." && complaintIs === `defective|whatsapp / Ticket ${T2} made (Complaint: Defective item, by WhatsApp, seeking resolution in 3 days): Arrived torn at the sleeve` && complaintBox === "Complaint · Defective item / Started by WhatsApp",
     [choices, noReason, noWay, complaintIs, complaintBox].join(" // "));
   // The Order Board: the order's row has the ticket's mark, and its pop-up the ticket and "Make a ticket".
   await boss.goto(BASE + "/orders?view=board&q=FOTK");
@@ -265,7 +265,7 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
   const fromBoard = `${await form(boss).locator('[data-ticket-kind-choice][aria-pressed="true"]').getAttribute("data-ticket-kind-choice")}|${await form(boss).locator("[data-ticket-order]").getAttribute("data-ticket-order")}|${await form(boss).locator("[data-ticket-duplicate]").count()}`;
   await boss.keyboard.press("Escape");
   check("tickets: 'Make a ticket' on an order's page or its pop-up on the board starts one about that order (a complaint once it is delivered); the order's row on the board has the mark of its ticket that is not done",
-    fromOrder === "complaint|FOTK2|0" && complaint === `${T2} Complaint · Defective item Arrived torn at the sleeve FOTK2 • Ticket Arrived Nobody yet 1 /  / complaint|${staffName}|1` && marks === `1|Ticket ${T2}: Complaint, Open` && inPop === `0|/tickets?new=${held}&kind=stock` && fromBoard === "stock|FOTK1|0",
+    fromOrder === "complaint|FOTK2|0" && complaint === `${T2} Complaint · Defective item Ticket Arrived FOTK2 Arrived torn at the sleeve Made by ${staffName} Nobody yet 1 /  / complaint|${staffName}|1` && marks === `1|Ticket ${T2}: Complaint, Open` && inPop === `0|/tickets?new=${held}&kind=stock` && fromBoard === "stock|FOTK1|0",
     [fromOrder, complaint, marks, inPop, fromBoard].join(" // "));
 
   /* ---------- Requests and queries: no order needed ---------- */
@@ -318,8 +318,111 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
   const asker = `${await flat(box(boss).locator("[data-ticket-contact]"))}|${await box(boss).locator("[data-ticket-order]").count()}|${await flat(box(boss).locator("[data-ticket-way-said]"))}`;
   await boss.keyboard.press("Escape");
   check("tickets: a request to one of us and a query (who asks, their number, how it started) need no order; the board narrows by kind and to 'Mine'; a request is done with nothing to write, and can be opened again",
-    asksFor === "Something one of us has to do: a size chart, a video of a product. / What has to be done? / 0 / 0" && queryAsks === "0|4" && cards === `T-${third} Request Size chart for the Sample Hoodie ${staffName} Not accepted / T-${fourth} Query Asks the price for 200 hoodies Wholesale Buyer Nobody yet` && rows === `request|true|${staffName} / query|true|Wholesale Buyer|0501119899|call` && counts === "All · 3 Stock problem · 0 Complaint · 1 Request · 1 Query · 1 Mine · 0" && onlyRequests === `T-${third}|` && hers === `Mine · 1|T-${third}` && noRelease === 0 && requestDone === `solved|nothing|Ticket T-${third}: Ticket T-${third} done` && again === "open|true|true" && asker === "Wholesale Buyer · 0501119899|0|Started by Call",
+    asksFor === "Something one of us has to do: a size chart, a video of a product. / What has to be done? / 0 / 0" && queryAsks === "0|4" && cards === `T-${third} Request Size chart for the Sample Hoodie Made by ${bossName} ${staffName} Not accepted / T-${fourth} Query Wholesale Buyer Asks the price for 200 hoodies Made by ${bossName} Nobody yet` && rows === `request|true|${staffName} / query|true|Wholesale Buyer|0501119899|call` && counts === "All · 3 Stock problem · 0 Complaint · 1 Request · 1 Query · 1 See all Show mine · 0" && onlyRequests === `T-${third}|` && hers === `Show mine · 1|T-${third}` && noRelease === 0 && requestDone === `solved|nothing|Ticket T-${third}: Ticket T-${third} done` && again === "open|true|true" && asker === "Wholesale Buyer · 0501119899|0|Started by Call",
     [asksFor, queryAsks, cards, rows, counts, onlyRequests, hers, noRelease, requestDone, again, asker].join(" // "));
+
+  /* ---------- Resolution days, My Actions, daily reports, private notes ---------- */
+  // A ticket says in how many days it should be solved (3 unless chosen).
+  const defaultDays = ticket(second, "round(extract(epoch from due_at - created_at) / 86400)");
+  await shown(boss).locator("[data-ticket-new]").click();
+  await form(boss).locator('[data-ticket-kind-choice="request"]').click();
+  const resolveOffer = `${(await form(boss).locator("[data-ticket-resolve] option").allInnerTexts()).length}|${await form(boss).locator("[data-ticket-resolve]").inputValue()}|${await flat(form(boss).locator("[data-ticket-resolve] option:checked"))}`;
+  await form(boss).locator("[data-ticket-problem]").fill("Count the black tees on the shelf");
+  await form(boss).locator("[data-ticket-person]").selectOption({ value: staffId });
+  await form(boss).locator("[data-ticket-resolve]").selectOption("7");
+  await form(boss).locator("[data-ticket-save]").click();
+  await form(boss).waitFor({ state: "detached" });
+  const fifth = numberOf("Count the black tees on the shelf");
+  const T5 = `T-${fifth}`;
+  const sevenDays = `${ticket(fifth, "round(extract(epoch from due_at - created_at) / 86400)")}|${sql(`select summary from audit_log where action = 'ticket.created' and summary like 'Ticket ${T5} %'`)}`;
+  await list(boss, "open").locator(`[data-ticket="${T5}"]`).waitFor();
+  const dueChip = await list(boss, "open").locator(`[data-ticket="${T5}"] [data-ticket-due]`).getAttribute("data-ticket-due");
+  // She sees it in "My Actions" and accepts it from there.
+  await staff.goto(BASE + "/tickets");
+  await shown(staff).waitFor();
+  const actions = staff.locator("[data-my-actions]");
+  await actions.locator("[data-my-actions-button]").click();
+  await actions.locator(`[data-my-action-accept="${T5}"]`).waitFor();
+  const toAccept = await flat(actions.locator('[data-my-action="accept"]').filter({ hasText: T5 }));
+  await actions.locator(`[data-my-action-accept="${T5}"]`).click();
+  await actions.locator(`[data-my-action-accept="${T5}"]`).waitFor({ state: "detached" });
+  const acceptedThere = ticket(fifth, "(accepted_at is not null)");
+  await staff.keyboard.press("Escape");
+  // The next day her report is due: it is in "My Actions" and on the row, and is written in a pop-up opened from there.
+  sql(`update tickets set accepted_at = now() - interval '1 day', created_at = now() - interval '1 day' where number = ${fifth}`);
+  await staff.reload();
+  await shown(staff).waitFor();
+  const dueMark = await list(staff, "open").locator(`[data-ticket="${T5}"] [data-ticket-report-due-chip]`).count();
+  await actions.locator("[data-my-actions-button]").click();
+  await actions.locator(`[data-my-action-report="${T5}"]`).click();
+  const report = staff.locator("[data-report-box]");
+  await report.waitFor();
+  const emptyOff = await report.locator("[data-report-save]").isDisabled();
+  const picks = (await report.locator("[data-report-pick]").allInnerTexts()).map((x) => x.trim()).join("|");
+  await report.locator('[data-report-pick="Still no answer"]').click();
+  await report.locator('[data-report-pick="Stock issue"]').click();
+  await report.locator('[data-report-pick="Stock issue"]').click();
+  await report.locator("[data-report-text]").fill("Called at noon, will try again later");
+  await report.locator("[data-report-save]").click();
+  await report.waitFor({ state: "detached" });
+  const reported = `${sql(`select replace(n.body, chr(10), ' / ') || '|' || n.user_name from ticket_notes n join tickets t on t.id = n.ticket_id where t.number = ${fifth} and n.kind = 'report'`)}|${sql(`select summary from audit_log where action = 'ticket.report' and summary like '%${T5}%'`)}`;
+  await actions.locator("[data-my-actions-button]").click();
+  await actions.locator("[data-my-actions-panel]").waitFor();
+  await staff.waitForTimeout(300);
+  const reportGone = await actions.locator(`[data-my-action-report="${T5}"]`).count();
+  await staff.keyboard.press("Escape");
+  // In the ticket: the report, and a note only she can see.
+  await list(staff, "open").locator(`[data-ticket="${T5}"]`).click();
+  await box(staff).waitFor();
+  const reportShown = (await flat(box(staff).locator('[data-ticket-line="report"]'))).replace(/ · [A-Z][a-z]{2} \d+, .*$/, "");
+  await box(staff).locator("[data-ticket-secret-text]").fill("Ask Bilal, he packed the last batch");
+  await box(staff).locator("[data-ticket-secret-save]").click();
+  await box(staff).locator("[data-ticket-secret-note]").waitFor();
+  const secretSaid = `${await flat(box(staff).locator("[data-ticket-secret]"))}`.replace(/ [A-Z][a-z]{2} \d+, .*$/, "");
+  // The report pop-up over the ticket closes alone with Escape.
+  await box(staff).locator("[data-ticket-report-open]").click();
+  await report.waitFor();
+  await staff.keyboard.press("Escape");
+  await report.waitFor({ state: "detached" });
+  const boxStays = await box(staff).count();
+  await staff.keyboard.press("Escape");
+  await box(staff).waitFor({ state: "detached" });
+  await list(boss, "open").locator(`[data-ticket="${T5}"]`).click();
+  await box(boss).waitFor();
+  await box(boss).locator('[data-ticket-line="report"]').waitFor();
+  const hidden = `${await box(boss).locator("[data-ticket-secret-note]").count()}|${(await box(boss).innerText()).includes("Ask Bilal")}|${sql("select count(*) from audit_log where summary like '%Ask Bilal%'")}`;
+  await boss.keyboard.press("Escape");
+  // Its time is over: done, or more time with a reason.
+  sql(`update tickets set due_at = now() - interval '2 hours' where number = ${fifth}`);
+  await staff.reload();
+  await shown(staff).waitFor();
+  await actions.locator("[data-my-actions-button]").click();
+  const lateSaid = await flat(actions.locator(`[data-my-action-late="${T5}"]`));
+  await actions.locator(`[data-my-action-late="${T5}"]`).click();
+  await box(staff).waitFor();
+  const lateBox = await flat(box(staff).locator("[data-ticket-late]"));
+  await box(staff).locator("[data-ticket-more-time]").click();
+  await box(staff).locator("[data-ticket-time-days]").selectOption("2");
+  await box(staff).locator("[data-ticket-time-save]").click();
+  await box(staff).locator("[data-ticket-error]").waitFor();
+  const needsWhy = `${await flat(box(staff).locator("[data-ticket-error]"))}|${ticket(fifth, "(due_at < now())")}`;
+  await box(staff).locator("[data-ticket-time-why]").fill("The shelf is being moved today");
+  await box(staff).locator("[data-ticket-time-save]").click();
+  await box(staff).locator("[data-ticket-time-form]").waitFor({ state: "detached" });
+  await box(staff).locator('[data-ticket-line="step"]:has-text("More time")').waitFor();
+  const moreTime = `${ticket(fifth, "round(extract(epoch from due_at - now()) / 3600)")}|${await box(staff).locator("[data-ticket-late]").count()}|${await flat(box(staff).locator('[data-ticket-line="step"]:has-text("More time")'))}`.replace(/ · [A-Z][a-z]{2} \d+, .*$/, "");
+  const timeLogged = sql(`select summary from audit_log where action = 'ticket.time' and summary like '%${T5}%'`);
+  await staff.keyboard.press("Escape");
+  check("tickets: 'Seeking resolution in N days' (3 unless chosen); the person it is given to accepts it from 'My Actions'; their daily report is due there and on the row, written in a pop-up with quick buttons; private notes are theirs alone; when its time is over it is done or given more time with a reason",
+    defaultDays === "3" && resolveOffer === "10|3|Seeking resolution in 3 days" && sevenDays === `7|Ticket ${T5} made (Request, for ${staffName}, seeking resolution in 7 days): Count the black tees on the shelf` && dueChip === "Due in 7 d"
+      && toAccept === `Accept ${T5} Count the black tees on the shelf Accept` && acceptedThere === "t"
+      && dueMark === 1 && emptyOff === true && picks === "Still no answer|No address|Stock issue|Customer will reply later|Waiting for the courier"
+      && reported === `Still no answer / Called at noon, will try again later|${staffName}|Daily report on ticket ${T5}: Still no answer · Called at noon, will try again later` && reportGone === 0
+      && reportShown === `Still no answer Called at noon, will try again later ${staffName}` && secretSaid === "My private notes Cannot be seen by anyone else. Ask Bilal, he packed the last batch" && boxStays === 1 && hidden === "0|false|0"
+      && lateSaid === `${T5}: its time is over Mark it as done, or ask for more time. Count the black tees on the shelf` && lateBox === "Its time is over. Mark it as done, or ask for more time and say why."
+      && needsWhy === "Its time is over: write why it needs more time.|t" && moreTime === `48|0|More time: seeking resolution in 2 days (The shelf is being moved today) · ${staffName}`
+      && timeLogged === `Ticket ${T5}: More time: seeking resolution in 2 days (The shelf is being moved today)`,
+    [defaultDays, resolveOffer, sevenDays, dueChip, toAccept, acceptedThere, dueMark, emptyOff, picks, reported, reportGone, reportShown, secretSaid, boxStays, hidden, lateSaid, lateBox, needsWhy, moreTime, timeLogged].join(" // "));
 
   /* ---------- Who can ---------- */
   // The Logistics Manager works with tickets too (and has no link to the order's page); a rider has no tickets.

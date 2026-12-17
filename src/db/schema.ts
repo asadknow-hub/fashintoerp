@@ -1116,6 +1116,9 @@ export const tickets = pgTable(
     solvedAt: timestamp("solved_at", { withTimezone: true }),
     solvedByName: text("solved_by_name"),
     outcome: text("outcome"),
+    // When it should be solved by ("Seeking resolution in 3 days" from when
+    // it was made). When that is over, it is done or given more time.
+    dueAt: timestamp("due_at", { withTimezone: true }),
   },
   (t) => [
     index("tickets_order_idx").on(t.orderId),
@@ -1135,8 +1138,10 @@ export const tickets = pgTable(
 ).enableRLS();
 
 // What was done about a ticket, one line under the other: a note someone
-// wrote after a call ("note"), or a step the system wrote down ("step":
-// moved to waiting, solved, opened again, given to someone).
+// wrote after a call ("note"), a step the system wrote down ("step":
+// moved to waiting, solved, opened again, given to someone), a daily report
+// ("report": where it stands today), or a note only its writer ever sees
+// ("private").
 export const ticketNotes = pgTable(
   "ticket_notes",
   {
@@ -1152,7 +1157,7 @@ export const ticketNotes = pgTable(
   },
   (t) => [
     index("ticket_notes_ticket_idx").on(t.ticketId, t.createdAt),
-    check("ticket_notes_kind_known", sql`${t.kind} IN ('note', 'step')`),
+    check("ticket_notes_kind_known", sql`${t.kind} IN ('note', 'step', 'report', 'private')`),
   ],
 ).enableRLS();
 

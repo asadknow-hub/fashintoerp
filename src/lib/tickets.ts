@@ -4,9 +4,11 @@ import { db } from "@/db";
 import { customers, orderItems, orders, products, ticketNotes, ticketPhotos, tickets, users, variants } from "@/db/schema";
 import { orderName, variantLabel } from "@/lib/format";
 import { roleName } from "@/lib/roles";
+import { getPrefs } from "@/lib/settings";
 import type {
   TicketCard,
   TicketKind,
+  TicketLineKind,
   TicketMark,
   TicketOrder,
   TicketPerson,
@@ -28,7 +30,20 @@ const statusWords: Record<string, string> = {
 // A solved ticket stays on the board for this many days.
 export const SOLVED_DAYS = 14;
 
-const card = {
+// The person on a ticket owes today's daily report: it is accepted (before
+// today) and not done, and they have not written one today. Days are the
+// business's own (its time zone).
+export const reportDueSql = (timezone: string) => sql<boolean>`(
+  ${tickets.status} <> 'solved' and ${tickets.assignedToId} is not null and ${tickets.acceptedAt} is not null
+  and (${tickets.acceptedAt} at time zone ${timezone})::date < (now() at time zone ${timezone})::date
+  and not exists (
+    select 1 from ticket_notes r where r.ticket_id = ${tickets.id} and r.kind = 'report'
+      and r.user_id = ${tickets.assignedToId}
+      and (r.created_at at time zone ${timezone})::date = (now() at time zone ${timezone})::date
+  )
+)`;
+
+const card = (timezone: string) => ({
   id: tickets.id,
   number: tickets.number,
   kind: tickets.kind,
@@ -52,11 +67,18 @@ const card = {
   phone: customers.phone,
   photos: sql<number>`(select count(*)::int from ticket_photos p where p.ticket_id = ${tickets.id})`,
   notes: sql<number>`(select count(*)::int from ticket_notes n where n.ticket_id = ${tickets.id} and n.kind = 'note')`,
-};
+  reports: sql<number>`(select count(*)::int from ticket_notes n where n.ticket_id = ${tickets.id} and n.kind = 'report')`,
+  dueAt: tickets.dueAt,
+  // (A private note is nobody else's business: it does not count.)
+  updatedAt: sql<string>`greatest(${tickets.createdAt}, ${tickets.acceptedAt}, ${tickets.solvedAt},
+    (select max(n.created_at) from ticket_notes n where n.ticket_id = ${tickets.id} and n.kind <> 'private'))::text`,
+  reportDue: reportDueSql(timezone),
+});
 
 async function cards(where: SQL | undefined, order: SQL[]): Promise<TicketCard[]> {
+  const { timezone } = await getPrefs();
   const rows = await db
-    .select(card)
+    .select(card(timezone))
     .from(tickets)
     .leftJoin(orders, eq(orders.id, tickets.orderId))
     .leftJoin(customers, eq(customers.id, orders.customerId))
@@ -84,6 +106,10 @@ async function cards(where: SQL | undefined, order: SQL[]): Promise<TicketCard[]
     contactPhone: row.orderId ? row.phone : row.contactPhone,
     photos: Number(row.photos),
     notes: Number(row.notes),
+    reports: Number(row.reports),
+    dueAt: row.dueAt ? row.dueAt.toISOString() : null,
+    updatedAt: new Date(row.updatedAt).toISOString(),
+    reportDue: row.reportDue === true,
   }));
 }
 
@@ -182,20 +208,31 @@ export async function ticketOrders(where: SQL | undefined, limit = 8): Promise<T
   }));
 }
 
-// What was written on a ticket, and its photos.
-export async function ticketInside(id: string) {
-  const [lines, pictures] = await Promise.all([
-    db.select().from(ticketNotes).where(eq(ticketNotes.ticketId, id)).orderBy(asc(ticketNotes.createdAt)),
+// What was written on a ticket, and its photos. Private notes are only
+// ever read for the one who wrote them.
+export async function ticketInside(id: string, viewerId: string) {
+  const [lines, secret, pictures] = await Promise.all([
+    db
+      .select()
+      .from(ticketNotes)
+      .where(and(eq(ticketNotes.ticketId, id), ne(ticketNotes.kind, "private")))
+      .orderBy(asc(ticketNotes.createdAt)),
+    db
+      .select({ id: ticketNotes.id, body: ticketNotes.body, createdAt: ticketNotes.createdAt })
+      .from(ticketNotes)
+      .where(and(eq(ticketNotes.ticketId, id), eq(ticketNotes.kind, "private"), eq(ticketNotes.userId, viewerId)))
+      .orderBy(asc(ticketNotes.createdAt)),
     db.select().from(ticketPhotos).where(eq(ticketPhotos.ticketId, id)).orderBy(asc(ticketPhotos.createdAt)),
   ]);
   return {
     lines: lines.map((line) => ({
       id: line.id,
-      kind: line.kind as "note" | "step",
+      kind: line.kind as TicketLineKind,
       body: line.body,
       by: line.userName,
       at: line.createdAt.toISOString(),
     })),
+    secret: secret.map((line) => ({ id: line.id, body: line.body, at: line.createdAt.toISOString() })),
     pictures: pictures.map((picture) => ({ id: picture.id, url: picture.url, by: picture.userName })),
   };
 }

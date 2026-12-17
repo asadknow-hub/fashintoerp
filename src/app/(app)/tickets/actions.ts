@@ -11,6 +11,10 @@ import { inFolder, isOurUrl, removeFile, sameStore } from "@/lib/media";
 import {
   asksWay,
   awaitsAccept,
+  DEFAULT_RESOLVE_DAYS,
+  isResolveDays,
+  reportPicks,
+  resolveLabel,
   isKind,
   isReason,
   isWay,
@@ -104,6 +108,8 @@ export async function createTicket(input: {
   problem: string;
   assignedToId?: string | null;
   photos?: string[];
+  // "Seeking resolution in N days" (1 to 10; 3 when not said).
+  resolveDays?: number;
 }): Promise<Outcome> {
   const user = await requireDesk();
   if (!isKind(input?.kind)) return { error: "Choose what the ticket is." };
@@ -121,6 +127,8 @@ export async function createTicket(input: {
   if (problem.length < 3) {
     return { error: kind === "request" ? "Write what has to be done." : kind === "query" ? "Write what they ask." : "Write what the problem is." };
   }
+  const days = input.resolveDays === undefined ? DEFAULT_RESOLVE_DAYS : input.resolveDays;
+  if (!isResolveDays(days)) return { error: "Choose in how many days it should be solved (1 to 10)." };
   const photos = await ourPhotos(input.photos);
   if (photos === null) return { error: `A ticket takes up to ${MOST_PHOTOS} photos, added here.` };
   const person = await personNamed(input.assignedToId);
@@ -147,6 +155,7 @@ export async function createTicket(input: {
         acceptedAt: person?.id === user.id ? sql`now()` : null,
         createdById: user.id,
         createdByName: user.name,
+        dueAt: sql`now() + make_interval(days => ${days})`,
       })
       .returning({ id: tickets.id, number: tickets.number });
     if (photos.length > 0) {
@@ -162,6 +171,7 @@ export async function createTicket(input: {
       reason ? `${kindLabel[kind]}: ${reasonLabel[reason]}` : kindLabel[kind],
       startedVia ? `by ${wayLabel[startedVia]}` : null,
       person ? `for ${person.name}` : null,
+      resolveLabel(days).toLowerCase(),
     ]
       .filter(Boolean)
       .join(", ")}): ${problem}`,
@@ -172,13 +182,13 @@ export async function createTicket(input: {
 
 // Everything a ticket's pop-up shows.
 export async function ticketDetail(id: string): Promise<TicketDetail | null> {
-  await requireDesk();
+  const user = await requireDesk();
   if (!isUuid(String(id))) return null;
   const ticket = await oneTicket(id);
   if (!ticket) return null;
   const [found, inside] = await Promise.all([
     ticket.orderId ? ticketOrders(eq(orders.id, ticket.orderId), 1) : [],
-    ticketInside(id),
+    ticketInside(id, user.id),
   ]);
   return { ...ticket, order: found[0] ?? null, ...inside };
 }
@@ -330,7 +340,14 @@ export async function reopenTicket(id: string): Promise<Outcome> {
   if (ticket.status !== "solved") return { ok: "This ticket is open already." };
   await db
     .update(tickets)
-    .set({ status: "open", solvedAt: null, solvedByName: null, outcome: null })
+    // (A fresh start: it is to be solved in the usual time from now.)
+    .set({
+      status: "open",
+      solvedAt: null,
+      solvedByName: null,
+      outcome: null,
+      dueAt: sql`now() + make_interval(days => ${DEFAULT_RESOLVE_DAYS})`,
+    })
     .where(eq(tickets.id, ticket.id));
   await step(ticket.id, user, "Opened again");
   await audit(user, {
@@ -401,4 +418,68 @@ export async function removeTicketPhoto(photoId: string): Promise<Outcome> {
   await step(gone.ticketId, user, "Removed a photo");
   pagesChanged();
   return { ok: "Removed." };
+}
+
+// Today's daily report on a ticket: where it stands, in a few words or a
+// press of the usual ones ("Still no answer"). Everyone can write one; the
+// person on the ticket owes one every day it is open.
+export async function addTicketReport(id: string, picks: string[], typed: string): Promise<Outcome> {
+  const user = await requireDesk();
+  const ticket = await theTicket(id);
+  if (!ticket) return { error: "That ticket is no longer there." };
+  if (ticket.status === "solved") return { error: "This ticket is done: no report is needed." };
+  const chosen = (Array.isArray(picks) ? picks : []).filter((one): one is string =>
+    (reportPicks as readonly string[]).includes(String(one)),
+  );
+  const words = clean(typed, 2000);
+  const body = [[...new Set(chosen)].join(" · "), words].filter(Boolean).join("\n");
+  if (!body) return { error: "Press one of the buttons or write where it stands." };
+  await db.insert(ticketNotes).values({ ticketId: ticket.id, kind: "report", body, userId: user.id, userName: user.name });
+  await audit(user, {
+    area: "orders",
+    action: "ticket.report",
+    ...(await about(ticket.orderId, ticket.number)),
+    summary: `Daily report on ticket ${ticketName(ticket.number)}: ${body.replace(/\n/g, " · ")}`,
+  });
+  pagesChanged();
+  return { ok: "Report saved." };
+}
+
+// A note only its writer ever sees: kept off the activity log as well.
+export async function addPrivateTicketNote(id: string, typed: string): Promise<Outcome> {
+  const user = await requireDesk();
+  const ticket = await theTicket(id);
+  if (!ticket) return { error: "That ticket is no longer there." };
+  const body = clean(typed, 2000);
+  if (!body) return { error: "Write the note first." };
+  await db.insert(ticketNotes).values({ ticketId: ticket.id, kind: "private", body, userId: user.id, userName: user.name });
+  return { ok: "Saved. Only you can see it." };
+}
+
+// The time a ticket has to be solved in: set again, from today ("needs 2
+// more days"). When its time is over, saying why is a must: that is how it
+// is escalated instead of being left.
+export async function setTicketTime(id: string, days: number, typed: string): Promise<Outcome> {
+  const user = await requireDesk();
+  const ticket = await theTicket(id);
+  if (!ticket) return { error: "That ticket is no longer there." };
+  if (ticket.status === "solved") return { error: "This ticket is done. Open it again first." };
+  if (!isResolveDays(days)) return { error: "Choose in how many days it should be solved (1 to 10)." };
+  const why = clean(typed, 500);
+  const late = ticket.dueAt !== null && ticket.dueAt.getTime() < Date.now();
+  if (late && why.length < 3) return { error: "Its time is over: write why it needs more time." };
+  await db
+    .update(tickets)
+    .set({ dueAt: sql`now() + make_interval(days => ${days})` })
+    .where(eq(tickets.id, ticket.id));
+  const said = `${late ? "More time" : "Time changed"}: ${resolveLabel(days).toLowerCase()}${why ? ` (${why})` : ""}`;
+  await step(ticket.id, user, said);
+  await audit(user, {
+    area: "orders",
+    action: "ticket.time",
+    ...(await about(ticket.orderId, ticket.number)),
+    summary: `Ticket ${ticketName(ticket.number)}: ${said}`,
+  });
+  pagesChanged();
+  return { ok: late ? "More time given." : "Saved." };
 }

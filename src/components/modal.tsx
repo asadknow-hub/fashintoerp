@@ -21,6 +21,7 @@ export function Modal({
   wide?: boolean | "xl";
 }) {
   const box = useRef<HTMLDivElement>(null);
+  const layer = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   useEffect(() => {
     close.current = onClose;
@@ -28,7 +29,11 @@ export function Modal({
 
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") close.current();
+      if (event.key !== "Escape") return;
+      // (A pop-up opened over another one closes first, alone.)
+      const shown = [...document.querySelectorAll("[data-modal]")].filter((one) => one.getClientRects().length > 0);
+      if (shown.length > 1 && shown[shown.length - 1] !== layer.current) return;
+      close.current();
     };
     document.addEventListener("keydown", escape);
     // The page behind stays put while the pop-up is open.
@@ -43,6 +48,7 @@ export function Modal({
 
   return (
     <div
+      ref={layer}
       data-modal
       className="fixed inset-0 z-50 flex cursor-default items-start justify-center overflow-y-auto bg-stone-900/45 p-3 max-sm:items-end max-sm:p-0 sm:p-6"
       onMouseDown={(event) => {

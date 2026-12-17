@@ -15,7 +15,9 @@ import { orders, products, riderHandovers, variants } from "@/db/schema";
 import { requireDesk } from "@/lib/auth";
 import { manages } from "@/lib/roles";
 import { getSettings } from "@/lib/settings";
+import { myActions } from "@/lib/my-actions";
 import { waitingForStock } from "@/lib/shelf";
+import { MyActionsMenu } from "./my-actions";
 
 export default function AppLayout({ children }: LayoutProps<"/">) {
   return (
@@ -48,6 +50,9 @@ export default function AppLayout({ children }: LayoutProps<"/">) {
             <SearchBox />
             <Suspense>
               <WhoIsOnline />
+            </Suspense>
+            <Suspense>
+              <MyActions />
             </Suspense>
             <Suspense fallback={<Bell className="m-1 size-5 text-stone-400" />}>
               <Alerts />
@@ -176,6 +181,12 @@ async function Alerts() {
       ))}
     </Menu>
   );
+}
+
+// "My Actions": what is waiting on the one signed in.
+async function MyActions() {
+  const user = await requireDesk();
+  return <MyActionsMenu actions={await myActions(user)} />;
 }
 
 // Every screen says "still here" now and then; Owners and the System Admin

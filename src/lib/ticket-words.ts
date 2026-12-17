@@ -57,6 +57,25 @@ export const isWay = (value: unknown): value is TicketWay =>
 // A complaint and a query come from a customer: how they started is asked.
 export const asksWay = (kind: TicketKind) => kind === "complaint" || kind === "query";
 
+// How long a ticket may take to be solved: "Seeking resolution in 3 days".
+// When that time is over and it is not done, the person on it marks it done
+// or asks for more time (saying why).
+export const RESOLVE_DAYS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
+export const DEFAULT_RESOLVE_DAYS = 3;
+export const resolveLabel = (days: number) => `Seeking resolution in ${days} ${days === 1 ? "day" : "days"}`;
+export const isResolveDays = (value: unknown): value is number =>
+  typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 10;
+
+// The daily report: every day a ticket is open, the person on it says where
+// it stands. A few things are said so often that they are one press.
+export const reportPicks = [
+  "Still no answer",
+  "No address",
+  "Stock issue",
+  "Customer will reply later",
+  "Waiting for the courier",
+] as const;
+
 export const isKind = (value: unknown): value is TicketKind =>
   typeof value === "string" && (ticketKinds as readonly string[]).includes(value);
 // A stock problem and a complaint are always about an order.
@@ -75,6 +94,12 @@ export type TicketMark = { id: string; number: number; kind: TicketKind; status:
 // A ticket as a row of the board.
 export type TicketCard = TicketMark & {
   problem: string;
+  // When it should be solved by (ISO), and since when anything last
+  // happened on it (a note, a report, a step).
+  dueAt: string | null;
+  updatedAt: string;
+  // The person on it owes today's daily report.
+  reportDue: boolean;
   assignedToId: string | null;
   assignedToName: string | null;
   // When the person it is given to accepted it (ISO); until then it waits.
@@ -95,6 +120,7 @@ export type TicketCard = TicketMark & {
   contactPhone: string | null;
   photos: number;
   notes: number;
+  reports: number;
 };
 
 // The order a ticket is about (or would be about), as the pop-ups show it.
@@ -113,9 +139,12 @@ export type TicketOrder = {
   active: TicketMark[];
 };
 
+export type TicketLineKind = "note" | "step" | "report";
 export type TicketDetail = TicketCard & {
   order: TicketOrder | null;
-  lines: { id: string; kind: "note" | "step"; body: string; by: string; at: string }[];
+  lines: { id: string; kind: TicketLineKind; body: string; by: string; at: string }[];
+  // The notes only the one looking wrote for themselves: nobody else sees them.
+  secret: { id: string; body: string; at: string }[];
   pictures: { id: string; url: string; by: string }[];
 };
 

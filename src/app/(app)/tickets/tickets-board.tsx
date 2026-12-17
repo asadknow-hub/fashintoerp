@@ -1,14 +1,17 @@
 "use client";
 
 import {
+  CalendarClock,
   Check,
   CircleHelp,
   ClipboardCheck,
+  ClipboardList,
   ExternalLink,
   Hand,
   Hourglass,
   ImagePlus,
   LoaderCircle,
+  LockKeyhole,
   type LucideIcon,
   MessageCircle,
   MessageSquareText,
@@ -34,10 +37,13 @@ import { IMAGE_TYPES, MAX_IMAGE_BYTES, type MediaMode } from "@/lib/media-rules"
 import {
   asksWay,
   awaitsAccept,
+  DEFAULT_RESOLVE_DAYS,
   kindHint,
   kindLabel,
   needsOrder,
   reasonLabel,
+  RESOLVE_DAYS,
+  resolveLabel,
   statusLabel,
   type TicketCard,
   type TicketDetail,
@@ -56,6 +62,7 @@ import {
 } from "@/lib/ticket-words";
 import {
   acceptTicket,
+  addPrivateTicketNote,
   addTicketNote,
   addTicketPhotos,
   assignTicket,
@@ -64,9 +71,11 @@ import {
   moveTicket,
   removeTicketPhoto,
   reopenTicket,
+  setTicketTime,
   solveTicket,
   ticketDetail,
 } from "./actions";
+import { ReportBox } from "./report-box";
 
 // The Tickets board: three lists (Open, Waiting, Done), a row for each
 // ticket. A row opens the ticket: what it is about, its order, its photos,
@@ -99,6 +108,17 @@ const wayIcon: Record<TicketWay, LucideIcon> = {
   call: Phone,
   in_person: UserRound,
 };
+
+const HOUR = 3_600_000;
+// "5 m ago", "just now".
+const agoWords = (ms: number) => (ms < 60_000 ? "just now" : `${ageShort(ms)} ago`);
+// How long is left to solve it: "Due in 3 d", "Due in 5 h", "1 d late".
+function dueWords(dueAt: string, now: number) {
+  const left = new Date(dueAt).getTime() - now;
+  if (left < 0) return { late: true, soon: true, words: `${ageShort(-left)} late` };
+  const hours = Math.max(1, Math.ceil(left / HOUR));
+  return { late: false, soon: hours <= 24, words: hours <= 24 ? `Due in ${hours} h` : `Due in ${Math.round(hours / 24)} d` };
+}
 
 // What the ticket is; a complaint also says which ("Complaint · Defective item").
 function KindChip({ kind, reason = null }: { kind: TicketKind; reason?: TicketReason | null }) {
@@ -328,6 +348,7 @@ function NewTicket({
   const [way, setWay] = useState<TicketWay | null>(null);
   const [problem, setProblem] = useState("");
   const [person, setPerson] = useState("");
+  const [resolveDays, setResolveDays] = useState<number>(DEFAULT_RESOLVE_DAYS);
   const [photos, setPhotos] = useState<string[]>([]);
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -375,6 +396,7 @@ function NewTicket({
         problem,
         assignedToId: person || null,
         photos,
+        resolveDays,
       }).catch(() => failed);
       if (outcome.error) setError(outcome.error);
       else onClose();
@@ -566,17 +588,34 @@ function NewTicket({
           />
         </label>
 
-        <label className="block">
-          <span className="label">Who does it</span>
-          <select data-ticket-person value={person} onChange={(event) => setPerson(event.target.value)} className="input">
-            <option value="">Nobody yet</option>
-            {people.map((one) => (
-              <option key={one.id} value={one.id}>
-                {one.name} · {one.called}
-              </option>
-            ))}
-          </select>
-        </label>
+        <div className="grid gap-2 sm:grid-cols-2">
+          <label className="block">
+            <span className="label">Who does it</span>
+            <select data-ticket-person value={person} onChange={(event) => setPerson(event.target.value)} className="input">
+              <option value="">Nobody yet</option>
+              {people.map((one) => (
+                <option key={one.id} value={one.id}>
+                  {one.name} · {one.called}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block">
+            <span className="label">Resolution</span>
+            <select
+              data-ticket-resolve
+              value={resolveDays}
+              onChange={(event) => setResolveDays(Number(event.target.value))}
+              className="input"
+            >
+              {RESOLVE_DAYS.map((days) => (
+                <option key={days} value={days}>
+                  {resolveLabel(days)}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
 
         <div>
           <span className="label">Photos</span>
@@ -633,6 +672,13 @@ function TicketBox({
   const [closing, setClosing] = useState(false);
   const [outcome, setOutcome] = useState("");
   const [offHold, setOffHold] = useState(true);
+  const [reporting, setReporting] = useState(false);
+  // Asking for more time: in how many days, and why.
+  const [timing, setTiming] = useState(false);
+  const [timeDays, setTimeDays] = useState<number>(DEFAULT_RESOLVE_DAYS);
+  const [timeWhy, setTimeWhy] = useState("");
+  const [secret, setSecret] = useState("");
+  const [now] = useState(() => Date.now());
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [working, work] = useTransition();
@@ -672,6 +718,14 @@ function TicketBox({
   const order = ticket.order;
   const canRelease = ticket.kind === "stock" && !!order?.onHold;
   const mustSay = ticket.kind === "stock" || ticket.kind === "complaint";
+  const due = ticket.dueAt && !done ? dueWords(ticket.dueAt, now) : null;
+  const late = !!due?.late;
+  const reports = ticket.lines.filter((line) => line.kind === "report");
+  const story = ticket.lines.filter((line) => line.kind !== "report");
+  const reload = async () => {
+    const fresh = await ticketDetail(id).catch(() => null);
+    if (alive.current && fresh) setTicket(fresh);
+  };
   const addFiles = async (files: File[]) => {
     setError(null);
     setAdding(true);
@@ -682,6 +736,7 @@ function TicketBox({
   };
 
   return (
+    <>
     <Modal
       title={`Ticket ${ticketName(ticket.number)}`}
       subtitle={`${kindLabel[ticket.kind]} · ${statusLabel[ticket.status]} · made by ${ticket.createdByName}, ${formatDateTime(new Date(ticket.createdAt), timezone)}`}
@@ -769,6 +824,85 @@ function TicketBox({
             )}
           </label>
 
+          {ticket.dueAt && !done && due && (
+            <div data-ticket-resolution>
+              <span className="label">Resolution</span>
+              <div
+                className={
+                  "flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-xs " +
+                  (late ? "border-rose-300 bg-rose-50 text-rose-900" : due.soon ? "border-amber-300 bg-amber-50 text-amber-900" : "border-stone-200 bg-stone-50 text-stone-700")
+                }
+              >
+                <CalendarClock className="size-4 shrink-0" />
+                <span className="min-w-0 flex-1" data-ticket-due-said>
+                  <b>{due.words}</b> · by {formatDateTime(new Date(ticket.dueAt), timezone)}
+                </span>
+                {!timing && (
+                  <button
+                    type="button"
+                    data-ticket-more-time
+                    onClick={() => {
+                      setError(null);
+                      setTiming(true);
+                    }}
+                    className="cursor-pointer font-semibold underline"
+                  >
+                    {late ? "Ask for more time" : "Change"}
+                  </button>
+                )}
+              </div>
+              {timing && (
+                <form
+                  data-ticket-time-form
+                  className="mt-2 space-y-2 rounded-lg border border-stone-200 p-3"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    if (working) return;
+                    if (late && timeWhy.trim().length < 3) return setError("Its time is over: write why it needs more time.");
+                    run(
+                      () => setTicketTime(id, timeDays, timeWhy),
+                      () => {
+                        setTiming(false);
+                        setTimeWhy("");
+                      },
+                    );
+                  }}
+                >
+                  <select
+                    data-ticket-time-days
+                    value={timeDays}
+                    onChange={(event) => setTimeDays(Number(event.target.value))}
+                    className="input"
+                  >
+                    {RESOLVE_DAYS.map((days) => (
+                      <option key={days} value={days}>
+                        {resolveLabel(days)}
+                      </option>
+                    ))}
+                  </select>
+                  <textarea
+                    data-ticket-time-why
+                    value={timeWhy}
+                    rows={2}
+                    maxLength={500}
+                    placeholder={late ? "Why does it need more time? (a must)" : "Why? (if there is something to say)"}
+                    onChange={(event) => setTimeWhy(event.target.value)}
+                    className="input"
+                  />
+                  <div className="flex justify-end gap-2">
+                    <button type="button" onClick={() => setTiming(false)} className="btn-secondary">
+                      Cancel
+                    </button>
+                    <button type="submit" disabled={working} className="btn" data-ticket-time-save>
+                      {working && <LoaderCircle className="size-4 animate-spin" />}
+                      Save
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
+
           <div>
             <span className="label">Photos</span>
             <div className="flex flex-wrap gap-2" data-ticket-photos>
@@ -788,14 +922,84 @@ function TicketBox({
               )}
             </div>
           </div>
+
+          <div data-ticket-secret className="rounded-lg border border-dashed border-stone-300 bg-stone-50/60 p-3">
+            <span className="flex items-center gap-1.5 text-xs font-bold text-stone-800">
+              <LockKeyhole className="size-3.5" /> My private notes
+            </span>
+            <span className="mb-2 block text-[11px] text-stone-500">Cannot be seen by anyone else.</span>
+            {ticket.secret.length > 0 && (
+              <ul className="mb-2 space-y-1.5">
+                {ticket.secret.map((line) => (
+                  <li key={line.id} data-ticket-secret-note className="rounded-md bg-white px-2.5 py-1.5 text-xs shadow-sm">
+                    <span className="block whitespace-pre-wrap break-words text-stone-900">{line.body}</span>
+                    <span className="text-[11px] text-stone-500">{formatDateTime(new Date(line.at), timezone)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <form
+              className="flex items-end gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (working || !secret.trim()) return;
+                run(
+                  () => addPrivateTicketNote(id, secret),
+                  () => setSecret(""),
+                );
+              }}
+            >
+              <textarea
+                data-ticket-secret-text
+                aria-label="A private note"
+                placeholder="Only for you…"
+                value={secret}
+                rows={1}
+                maxLength={2000}
+                onChange={(event) => setSecret(event.target.value)}
+                className="input min-w-0 flex-1"
+              />
+              <button type="submit" disabled={working || !secret.trim()} className="btn-secondary" data-ticket-secret-save>
+                Save
+              </button>
+            </form>
+          </div>
         </div>
 
         <div className="flex min-w-0 flex-col gap-3">
+          {(!done || reports.length > 0) && (
+            <div data-ticket-reports>
+              <div className="mb-1 flex items-center gap-2">
+                <span className="label mb-0 flex-1">Daily reports</span>
+                {!done && (
+                  <button type="button" data-ticket-report-open onClick={() => setReporting(true)} className="btn-secondary px-2.5 py-1 text-xs">
+                    <ClipboardList className="size-3.5" /> Write today&apos;s report
+                  </button>
+                )}
+              </div>
+              {ticket.reportDue && !done && (
+                <p data-ticket-report-due className="mb-1.5 rounded-md bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-900">
+                  {ticket.assignedToId === me ? "Your report for today is due." : `${ticket.assignedToName ?? "Their"} report for today is due.`}
+                </p>
+              )}
+              <ul className="max-h-48 space-y-1.5 overflow-y-auto">
+                {reports.length === 0 && <li className="text-xs text-stone-500">No report yet. One a day while it is open.</li>}
+                {[...reports].reverse().map((line) => (
+                  <li key={line.id} data-ticket-line="report" className="rounded-lg border-l-4 border-sky-400 bg-sky-50 px-3 py-2 text-xs">
+                    <span className="block whitespace-pre-wrap break-words text-sm text-stone-900">{line.body}</span>
+                    <span className="text-stone-500">
+                      {line.by} · {formatDateTime(new Date(line.at), timezone)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           <div>
             <span className="label">What was done</span>
             <ul className="max-h-64 space-y-1.5 overflow-y-auto" data-ticket-lines>
-              {ticket.lines.length === 0 && <li className="text-xs text-stone-500">Nothing yet. Write a note after every call.</li>}
-              {ticket.lines.map((line) => (
+              {story.length === 0 && <li className="text-xs text-stone-500">Nothing yet. Write a note after every call.</li>}
+              {story.map((line) => (
                 <li
                   key={line.id}
                   data-ticket-line={line.kind}
@@ -851,6 +1055,14 @@ function TicketBox({
             </p>
           )}
 
+          {late && !waits && !closing && !timing && (
+            <p data-ticket-late role="alert" className="flex items-start gap-2 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-900">
+              <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+              <span>
+                <b>Its time is over.</b> Mark it as done, or ask for more time and say why.
+              </span>
+            </p>
+          )}
           {waits ? (
             // Nothing moves before the person it is given to takes it.
             <div
@@ -968,6 +1180,16 @@ function TicketBox({
         </div>
       </div>
     </Modal>
+    {reporting && (
+      <ReportBox
+        ticketId={id}
+        name={ticketName(ticket.number)}
+        about={[ticket.customer, ticket.orderName].filter(Boolean).join(" · ") || null}
+        onClose={() => setReporting(false)}
+        onSaved={reload}
+      />
+    )}
+    </>
   );
 }
 
@@ -1049,11 +1271,33 @@ export function TicketsBoard({
             {kindLabel[one]} · {active.filter((card) => card.kind === one).length}
           </button>
         ))}
-        <span className="mx-1 h-5 w-px bg-stone-300" aria-hidden />
-        <button type="button" aria-pressed={mine} data-ticket-mine onClick={() => setMine(!mine)} className={chip(mine)}>
-          <UserRound className="mr-1 inline size-3.5 align-[-2px]" />
-          Mine · {active.filter((card) => card.assignedToId === me).length}
-        </button>
+        <div className="ml-auto inline-flex rounded-full border border-stone-300 bg-white p-0.5" role="group" data-ticket-scope>
+          <button
+            type="button"
+            aria-pressed={!mine}
+            data-ticket-all
+            onClick={() => setMine(false)}
+            className={
+              "cursor-pointer rounded-full px-3 py-1 text-xs font-semibold " +
+              (!mine ? "bg-stone-800 text-white" : "text-stone-600 hover:bg-stone-100")
+            }
+          >
+            See all
+          </button>
+          <button
+            type="button"
+            aria-pressed={mine}
+            data-ticket-mine
+            onClick={() => setMine(true)}
+            className={
+              "cursor-pointer rounded-full px-3 py-1 text-xs font-semibold " +
+              (mine ? "bg-stone-800 text-white" : "text-stone-600 hover:bg-stone-100")
+            }
+          >
+            <UserRound className="mr-1 inline size-3.5 align-[-2px]" />
+            Show mine · {active.filter((card) => card.assignedToId === me).length}
+          </button>
+        </div>
       </div>
 
       <div className="grid items-start gap-3 md:grid-cols-3" data-ticket-board>
@@ -1084,7 +1328,9 @@ export function TicketsBoard({
               ) : (
                 <ul className="max-h-[calc(100dvh-15rem)] min-h-24 divide-y divide-stone-100 overflow-y-auto">
                   {rows.map((card) => {
-                    const age = now - new Date(card.createdAt).getTime();
+                    const since = now - new Date(card.updatedAt).getTime();
+                    const due = status !== "solved" && card.dueAt ? dueWords(card.dueAt, now) : null;
+                    const waiting = awaitsAccept(card);
                     return (
                       <li key={card.id}>
                         <button
@@ -1092,72 +1338,95 @@ export function TicketsBoard({
                           data-ticket={ticketName(card.number)}
                           aria-label={`Open ticket ${ticketName(card.number)}`}
                           onClick={() => setOpen(card.id)}
-                          className="block w-full cursor-pointer px-3 py-2 text-left hover:bg-black/5"
+                          className={
+                            "block w-full cursor-pointer border-l-4 px-3 py-2.5 text-left hover:bg-black/5 " +
+                            (due?.late ? "border-rose-400" : card.reportDue && status !== "solved" ? "border-amber-400" : "border-transparent")
+                          }
                         >
                           <span className="flex items-center gap-1.5">
-                            <b className="text-sm tabular-nums">{ticketName(card.number)}</b>
+                            <b data-ticket-number className="text-sm tabular-nums">
+                              {ticketName(card.number)}
+                            </b>
                             <KindChip kind={card.kind} reason={card.reason} />
-                            {status !== "solved" && (
-                              <span
-                                suppressHydrationWarning
-                                data-ticket-age={ageShort(age)}
-                                role="img"
-                                aria-label={`Made ${ageShort(age)} ago`}
-                                title={`Made ${ageShort(age)} ago`}
-                                className={
-                                  "ml-auto shrink-0 text-[11px] font-semibold tabular-nums after:content-[attr(data-ticket-age)] " +
-                                  (age >= 3 * 24 * 3_600_000
-                                    ? "text-rose-700"
-                                    : age >= 24 * 3_600_000
-                                      ? "text-amber-700"
-                                      : "text-stone-500")
-                                }
-                              />
-                            )}
+                            <span
+                              suppressHydrationWarning
+                              data-ticket-updated={`Updated ${agoWords(since)}`}
+                              title={`Last update ${formatDateTime(new Date(card.updatedAt), timezone)}`}
+                              className="ml-auto shrink-0 text-[11px] text-stone-500 tabular-nums after:content-[attr(data-ticket-updated)]"
+                            />
                           </span>
-                          <span className="mt-0.5 line-clamp-2 text-xs break-words text-stone-800" data-ticket-said>
-                            {card.problem}
-                          </span>
-                          {(card.orderName || card.customer) && (
-                            <span className="mt-0.5 block truncate text-xs text-stone-600" data-ticket-about>
-                              {[card.orderName, card.customer].filter(Boolean).join(" • ")}
+                          {(card.customer || card.orderName) && (
+                            <span className="mt-1 flex min-w-0 items-baseline gap-1.5 text-sm" data-ticket-about>
+                              {card.customer && <b className="truncate text-stone-900">{card.customer}</b>}
+                              {card.orderName && (
+                                <span className="shrink-0 rounded bg-stone-100 px-1.5 text-xs font-semibold text-stone-700 tabular-nums">
+                                  {card.orderName}
+                                </span>
+                              )}
                             </span>
                           )}
+                          <span className="mt-0.5 line-clamp-2 text-xs break-words text-stone-700" data-ticket-said>
+                            {card.problem}
+                          </span>
                           {status === "solved" && card.outcome && (
                             <span className="mt-0.5 block truncate text-xs text-emerald-800" data-ticket-ended>
                               {card.outcome}
                             </span>
                           )}
-                          <span className="mt-1 flex items-center gap-2 text-[11px] text-stone-500">
+                          <span className="mt-1.5 grid grid-cols-2 gap-x-2 text-[11px] text-stone-500">
+                            <span className="truncate" data-ticket-made-by>
+                              Made by <b className="font-semibold text-stone-700">{card.createdByName}</b>
+                            </span>
                             <span
                               data-ticket-person-said
                               className={
-                                "inline-flex min-w-0 items-center gap-1 font-semibold " +
+                                "inline-flex min-w-0 items-center gap-1 " +
                                 (card.assignedToName ? "text-stone-700" : status === "solved" ? "" : "text-amber-700")
                               }
                             >
                               <UserRound className="size-3 shrink-0" />
-                              <span className="truncate">{card.assignedToName ?? "Nobody yet"}</span>
+                              <span className="truncate font-semibold">{card.assignedToName ?? "Nobody yet"}</span>
                             </span>
-                            {awaitsAccept(card) && (
-                              <span
-                                data-ticket-unaccepted
-                                className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 font-semibold text-amber-900"
-                              >
-                                Not accepted
-                              </span>
-                            )}
-                            {card.notes > 0 && (
-                              <span className="inline-flex items-center gap-0.5" title={`${card.notes} notes`}>
-                                <StickyNote className="size-3" /> {card.notes}
-                              </span>
-                            )}
-                            {card.photos > 0 && (
-                              <span className="inline-flex items-center gap-0.5" title={`${card.photos} photos`}>
-                                <ImagePlus className="size-3" /> {card.photos}
-                              </span>
-                            )}
                           </span>
+                          {(waiting || due || (card.reportDue && status !== "solved") || card.notes > 0 || card.reports > 0 || card.photos > 0) && (
+                            <span className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-stone-500">
+                              {waiting && (
+                                <span data-ticket-unaccepted className="rounded bg-amber-100 px-1.5 py-0.5 font-semibold text-amber-900">
+                                  Not accepted
+                                </span>
+                              )}
+                              {due && (
+                                <span
+                                  suppressHydrationWarning
+                                  data-ticket-due={due.words}
+                                  className={
+                                    "rounded px-1.5 py-0.5 font-semibold after:content-[attr(data-ticket-due)] " +
+                                    (due.late ? "bg-rose-100 text-rose-800" : due.soon ? "bg-amber-50 text-amber-800" : "bg-stone-100 text-stone-600")
+                                  }
+                                />
+                              )}
+                              {card.reportDue && status !== "solved" && (
+                                <span data-ticket-report-due-chip className="rounded bg-sky-100 px-1.5 py-0.5 font-semibold text-sky-900">
+                                  Report due
+                                </span>
+                              )}
+                              {card.reports > 0 && (
+                                <span className="inline-flex items-center gap-0.5" title={`${card.reports} daily reports`}>
+                                  <ClipboardList className="size-3" /> {card.reports}
+                                </span>
+                              )}
+                              {card.notes > 0 && (
+                                <span className="inline-flex items-center gap-0.5" title={`${card.notes} notes`}>
+                                  <StickyNote className="size-3" /> {card.notes}
+                                </span>
+                              )}
+                              {card.photos > 0 && (
+                                <span className="inline-flex items-center gap-0.5" title={`${card.photos} photos`}>
+                                  <ImagePlus className="size-3" /> {card.photos}
+                                </span>
+                              )}
+                            </span>
+                          )}
                         </button>
                       </li>
                     );
