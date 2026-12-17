@@ -52,7 +52,7 @@ const menu: Entry[] = [
     icon: Wallet,
     manager: true,
     items: [
-      { label: "Transactions", href: "/accounts" },
+      { label: "Transactions", href: "/accounts/transactions" },
       { label: "Payouts", href: "/accounts/payouts" },
       { label: "Delivery Receipts", href: "/accounts/receipts" },
       { label: "Marketing Spend", href: "/accounts/marketing" },
@@ -109,6 +109,7 @@ function place(pathname: string, params: URLSearchParams): Place {
   if (pathname.startsWith("/accounts/receipts/")) {
     return { section: "Accounts", item: "Delivery Receipts", page: "Statement" };
   }
+  if (pathname === "/accounts") return { section: "Accounts" };
   if (pathname.startsWith("/accounts") || pathname === "/purchases") {
     return { section: "Accounts", item: "Transactions" };
   }

@@ -290,7 +290,7 @@ export async function Overview({
       icon: PiggyBank,
       tone: "bg-amber-50 border-amber-100",
       iconTone: "bg-amber-100 text-amber-600",
-      href: "/accounts?cat=stock&p=all",
+      href: "/accounts/transactions?cat=stock&p=all",
     },
     {
       label: "Units Sold",
@@ -456,8 +456,8 @@ export async function Overview({
         <Block title="Money in stock" icon={<Coins />}>
           <dl className="space-y-2 text-sm">
             {[
-              ["Total paid for stock", show(paid.total), "/accounts?cat=stock&p=all"],
-              ["Units purchased", String(paid.units), "/accounts?cat=stock&p=all"],
+              ["Total paid for stock", show(paid.total), "/accounts/transactions?cat=stock&p=all"],
+              ["Units purchased", String(paid.units), "/accounts/transactions?cat=stock&p=all"],
               ["Inventory value (at cost)", show(stock.cost), "/inventory"],
               ["Inventory value (at selling price)", show(stock.selling), "/inventory"],
               ["Items low or out of stock", String(low.items), "/inventory?view=low"],

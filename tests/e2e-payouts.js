@@ -227,7 +227,7 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
   check("create a payout: it asks which owner takes the money (the one making it, unless another is picked)", takenPills.split(",").includes("Paytest Partner") && takenPills.split(",").includes("Test Owner") && !takenPills.includes("Paytest Rider") && takenFirst && sql("select coalesce(taken_by_name, '') from payout_draws where number = 1") === "Paytest Partner" && (await flat(row1)).includes("by Test Owner · taken by Paytest Partner"), takenPills + " | " + (await flat(row1)));
   {
     const books = await boss.context().newPage();
-    await books.goto(BASE + "/accounts?cat=in");
+    await books.goto(BASE + "/accounts/transactions?cat=in");
     const partner = books.locator('[data-in-hand]:visible [data-hand="Paytest Partner"] [data-held]');
     await partner.waitFor();
     check("create a payout: on Accounts the money is in the hand of the owner who took it", (await flat(partner)) === "AED 200.00" && (await flat(books.locator('[data-transactions]:visible tr:has-text("Payout 1: Stock from the supplier")'))).includes("+ AED 200.00 Payout 1: Stock from the supplier Paytest Partner"), await flat(books.locator("[data-in-hand]:visible")));
@@ -433,7 +433,7 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
     const handOf = () => flat(books.locator('[data-in-hand]:visible [data-hand="Test Owner"] [data-held]'));
     const billOnAccounts = () => books.locator('[data-bills]:visible [data-bill*="PAYTEST stock"]').count();
     const openBooks = async () => {
-      await books.goto(BASE + "/accounts");
+      await books.goto(BASE + "/accounts/transactions");
       await books.locator("[data-spend-frame]:visible").waitFor();
     };
     await openBooks();

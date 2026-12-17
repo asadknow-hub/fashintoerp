@@ -705,7 +705,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
   check("staff: duties can be ticked when adding someone", (await boss.locator("main:visible [data-duties] input[type=checkbox]").count()) === 4);
 
   // reports still open, with a part return in the numbers
-  for (const path of ["/reports", "/accounts/payouts", "/accounts", "/accounts/receipts", "/accounts/marketing", "/inventory", "/orders", "/customers"]) {
+  for (const path of ["/reports", "/accounts/payouts", "/accounts", "/accounts/transactions", "/accounts/receipts", "/accounts/marketing", "/inventory", "/orders", "/customers"]) {
     await boss.goto(BASE + path);
     await boss.locator("main:visible h1").first().waitFor();
     const text = await boss.locator("main:visible").innerText();
@@ -1823,7 +1823,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     const screen = await flat(rider.locator("[data-rider-screen]"));
     check("riders: a rider signs in to their own screen and sees only the orders given to them", screen.includes("Bilal Rider") && (await card(a).count()) === 1 && (await card(b).count()) === 1 && (await card(c).count()) === 0 && (await card(d).count()) === 0 && !screen.includes("Rider Customer C") && !screen.includes("Rider Customer D"), screen.slice(0, 200));
     const went = [];
-    for (const path of ["/", "/orders", "/orders/" + c, "/orders/new", "/customers", "/inventory", "/accounts", "/accounts/receipts", "/reports", "/staff", "/riders", "/settings", "/delivery-status", "/search?q=Rider"]) {
+    for (const path of ["/", "/orders", "/orders/" + c, "/orders/new", "/customers", "/inventory", "/accounts", "/accounts/transactions", "/accounts/receipts", "/reports", "/staff", "/riders", "/settings", "/delivery-status", "/search?q=Rider"]) {
       await rider.goto(BASE + path);
       await rider.locator("[data-rider-screen]").waitFor();
       if (new URL(rider.url()).pathname !== "/rider") went.push(path);
@@ -2472,7 +2472,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     const menuLines = (await lm.locator("[data-sidebar] nav a").allInnerTexts()).map((x) => x.trim()).join("|");
     check("logistics: signing in opens the order board; the menu has the board, the delivery status, the riders and the tickets, and nothing else", menuLines === "Orders|Order Board|Delivery Status|Riders|Tickets" && !(await lm.locator("[data-search-box]").isVisible()) && (await flat(lm.locator("[data-role]"))) === "Logistics Manager", menuLines);
     const went = [];
-    for (const path of ["/", "/orders", "/orders?status=open", "/orders/new", "/products", "/inventory", "/inventory/new", "/customers", "/accounts", "/accounts/payouts", "/accounts/pnl", "/accounts/receipts", "/accounts/marketing", "/purchases", "/reports", "/staff", "/staff/new", "/activity", "/settings", "/search?q=Customer", "/rider"]) {
+    for (const path of ["/", "/orders", "/orders?status=open", "/orders/new", "/products", "/inventory", "/inventory/new", "/customers", "/accounts", "/accounts/transactions", "/accounts/payouts", "/accounts/pnl", "/accounts/receipts", "/accounts/marketing", "/purchases", "/reports", "/staff", "/staff/new", "/activity", "/settings", "/search?q=Customer", "/rider"]) {
       await lm.goto(BASE + path);
       await lm.locator("[data-board]:visible").waitFor();
       if (lm.url() !== BASE + "/orders?view=board") went.push(path + " -> " + lm.url());

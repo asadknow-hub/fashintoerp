@@ -11,6 +11,7 @@ import { countsAsSale, soldAmount } from "@/lib/order-amount";
 import { builtAt, heldPage } from "@/lib/page-life";
 import { dayLabel } from "@/lib/salary";
 import { getPrefs } from "@/lib/settings";
+import { ListPaste } from "./list-paste";
 import { SpendButton, type SpendLine } from "./spend-form";
 
 // Marketing Spend: what has been spent on advertising each product so far,
@@ -179,7 +180,10 @@ export default async function MarketingPage() {
           title="Marketing Spend"
           subtitle="What has been spent on advertising each product so far, and what one order has cost."
         />
-        <SpendButton products={free} currency={currency} today={today} />
+        <div className="flex flex-wrap items-center gap-2">
+          <ListPaste currency={currency} />
+          <SpendButton products={free} currency={currency} today={today} />
+        </div>
       </div>
 
       <dl

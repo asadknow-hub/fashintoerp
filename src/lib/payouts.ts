@@ -147,6 +147,10 @@ const countedOrders = sql`
     where g.confirmed_at is not null
   )`;
 
+// The ids of the delivered orders whose money came in (a paid statement,
+// or a rider's cash handed over): a query of one column, order_id.
+export const paidOrderIds = sql`${countedOrders} select order_id from counted`;
+
 // Money sent back to a customer counts on the side the order went out by.
 const refundSide = sql<Side>`case when ${orders.riderId} is not null then 'riders' else 'company' end`;
 const refunded = sql`${orders.refundSentAt} is not null and ${customerRefund} >= 0.005`;

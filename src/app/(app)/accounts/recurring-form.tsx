@@ -27,8 +27,11 @@ export function RecurringButton({
   cost,
   kind,
   currency,
+  status,
 }: {
   cost?: Recurring;
+  // This month's bill of it: paid, due or late.
+  status?: { text: string; tone: "paid" | "due" | "late" };
   // The kind of spending of the column it is in.
   kind: string;
   currency: string;
@@ -70,6 +73,21 @@ export function RecurringButton({
             <span className="block text-stone-500">
               {cost.stopped ? "Stopped" : `Every month on the ${nth(cost.dayOfMonth)}`}
             </span>
+            {status && (
+              <span
+                data-recurring-status={status.tone}
+                className={
+                  "block " +
+                  (status.tone === "paid"
+                    ? "text-emerald-700"
+                    : status.tone === "late"
+                      ? "font-semibold text-rose-700"
+                      : "text-amber-700")
+                }
+              >
+                {status.text}
+              </span>
+            )}
           </span>
           <b className="shrink-0 text-stone-900 tabular-nums">{formatMoney(cost.amount, currency)}</b>
         </button>

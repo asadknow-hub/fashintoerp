@@ -1692,10 +1692,14 @@ const waMessage = (id, text) => ({
     // in the accounts book, and not in Payouts
     const books2 = await browser.newPage({ viewport: { width: 1280, height: 850 } });
     await books2.context().addCookies(await page.context().cookies());
-    await books2.goto(BASE + "/accounts?cat=salaries&p=all");
+    await books2.goto(BASE + "/accounts/transactions?cat=salaries&p=all");
     await books2.locator("[data-transactions]:visible").waitFor();
     const salaryLines = (await books2.locator("[data-transactions]:visible tbody tr").evaluateAll((rows) => rows.map((row) => row.innerText.replace(/\s+/g, " ").trim()))).join(" || ");
-    check("salary: Accounts lists the advance and what was paid on pay day, by who paid", salaryLines.replace(/Salaries /g, " ").replace(/\s+/g, " ").includes("− AED 3,000.00 Salary: Temp Renamed · PAY-1002 (advance deducted) Test Owner") && salaryLines.replace(/Salaries /g, " ").replace(/\s+/g, " ").includes("− AED 500.00 Salary advance: Temp Renamed · ADV-1001 Test Owner") && (await flatText(books2.locator("[data-account-totals]"))).includes("Money out − AED 3,500.00"), salaryLines);
+    check("salary: Accounts lists the advance and what was paid on pay day, by who paid", salaryLines.replace(/Salaries /g, " ").replace(/\s+/g, " ").includes("− AED 3,000.00 Salary: Temp Renamed · PAY-1002 (advance deducted) Test Owner") && salaryLines.replace(/Salaries /g, " ").replace(/\s+/g, " ").includes("− AED 500.00 Salary advance: Temp Renamed · ADV-1001 Test Owner") && (await flatText(books2.locator("[data-account-totals]"))).includes("Spent AED 3,500.00"), salaryLines);
+    {
+      const dueLine = books2.locator('[data-salaries-due]:visible [data-salary-due="Temp Renamed"]');
+      check("salary: Transactions lists this month's salary from the profile, marked paid", (await dueLine.count()) === 1 && (await dueLine.getAttribute("data-salary-state")) === "paid" && (await flatText(dueLine)) === "Temp Renamed Paid AED 3,500.00", (await dueLine.count()) ? await flatText(dueLine) : "missing");
+    }
     await books2.goto(BASE + "/accounts/payouts");
     await books2.locator("[data-bank]:visible").waitFor();
     check("salary: Payouts leaves salaries out", !(await flatText(books2.locator("main:visible"))).includes("Salar"));
@@ -1818,33 +1822,51 @@ const waMessage = (id, text) => ({
   // purchase, and bills typed in), and every line: date, amount, purpose, by
   await page.click('[data-sidebar] nav a:text-is("Accounts")');
   await page.waitForURL(BASE + "/accounts");
+  {
+    // the Accounts page itself: the money coming in from the orders
+    const tiles = page.locator("main:visible [data-money-in]");
+    await tiles.waitFor();
+    const tileValue = async (key) => (await page.locator(`main:visible [data-money-tile="${key}"] [data-money-value]`).innerText()).trim();
+    const sqlO = (query) => execSync(`PGPASSWORD=erp psql -h localhost -U erp fashinto -Atc "${query}"`).toString().trim();
+    const thisMonth = sqlO("select count(*) from orders where exchange_of_id is null and date_trunc('month', created_at at time zone (select timezone from settings limit 1)) = date_trunc('month', now() at time zone (select timezone from settings limit 1))");
+    check("accounts: the Accounts page counts this month's unique orders", (await tileValue("orders")) === thisMonth && (await page.locator("main:visible [data-partners]").count()) === 1 && (await page.locator('main:visible [data-accounts-pages] a[href="/accounts/transactions"]').count()) === 1, (await tileValue("orders")) + " vs " + thisMonth);
+    await page.locator('main:visible a:text-is("All time")').click();
+    await page.waitForURL(BASE + "/accounts?p=all");
+    const allOrders = sqlO("select count(*) from orders where exchange_of_id is null");
+    check("accounts: all time counts every order once (exchanges are not new orders)", (await tileValue("orders")) === allOrders, (await tileValue("orders")) + " vs " + allOrders);
+    await page.goto(BASE + "/accounts?cat=in");
+    await page.waitForURL(BASE + "/accounts/transactions?cat=in");
+    check("accounts: an old address of the list of lines opens Transactions", true);
+  }
+  await page.click('[data-sidebar] nav a:text-is("Transactions")');
+  await page.waitForURL(BASE + "/accounts/transactions");
   const bookTable = page.locator("[data-transactions]:visible");
   const billsBox = page.locator("[data-bills]:visible");
   const handBox = page.locator("[data-in-hand]:visible");
   await billsBox.waitFor();
   const text1 = async (locator) => (await locator.innerText()).replace(/\s+/g, " ").trim();
-  const bookTotals = () => text1(page.locator("[data-account-totals]:visible"));
+  const bookTotals = async () => (await page.locator("[data-account-totals]:visible [data-total-link]").evaluateAll((tiles) => tiles.map((tile) => tile.querySelector("dt").innerText.trim() + " " + tile.querySelector("dd").innerText.trim()))).join(" ");
   const sqlA = (query) => execSync(`PGPASSWORD=erp psql -h localhost -U erp fashinto -Atc "${query}"`).toString().trim();
   const stockBills = Number(sqlA("select count(*) from stock_purchases where total_cost > 0"));
-  check("accounts: every stock purchase with an amount is a bill to pay, not money out until it is paid", stockBills === 4 && (await billsBox.locator('[data-bill^="Stock: "]').count()) === 4 && (await text1(billsBox.locator("[data-bills-owed]"))) === "4 bills · AED 131,700.00 left" && (await bookTotals()).startsWith("Money out − AED 0.00"), (await text1(billsBox.locator("[data-bills-owed]"))) + " / " + (await bookTotals()));
+  check("accounts: every stock purchase with an amount is a bill to pay, not money out until it is paid", stockBills === 4 && (await billsBox.locator('[data-bill^="Stock: "]').count()) === 4 && (await text1(billsBox.locator("[data-bills-owed]"))) === "4 bills · AED 131,700.00 left" && (await bookTotals()).startsWith("Spent AED 0.00"), (await text1(billsBox.locator("[data-bills-owed]"))) + " / " + (await bookTotals()));
   const owners = sqlA("select string_agg(name, ',' order by name) from users where active and role in ('admin', 'owner')");
   check("accounts: money in hand lists the owners, with nothing taken yet", (await handBox.locator("[data-hand]").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-hand")).join(","))) === owners && (await text1(handBox.locator('[data-hand="Test Owner"] [data-held]'))) === "AED 0.00", await text1(handBox));
   check("accounts: a purchase with no amount yet is pointed out", (await text1(page.locator("main:visible"))).includes("1 stock purchase has no amount yet"));
   await page.locator('main:visible a:has-text("Show them")').click();
-  await page.waitForURL(BASE + "/accounts?cat=missing#book");
+  await page.waitForURL(BASE + "/accounts/transactions?cat=missing#book");
   await page.locator('main:visible >> text=Showing only stock purchases with no amount yet').waitFor();
   check("accounts: 'show them' lists only the purchases without an amount", (await bookTable.locator("tbody tr").count()) === 1 && (await text1(bookTable)).includes("Add amount"));
   await page.goto(BASE + "/purchases");
-  await page.waitForURL(BASE + "/accounts?cat=stock&p=all");
+  await page.waitForURL(BASE + "/accounts/transactions?cat=stock&p=all");
   check("accounts: the old Purchases address lands on what was paid for stock", (await text1(page.locator('[data-account-kinds]:visible a[class*="bg-brand"]'))) === "Stock");
   await page.click('[data-sidebar] nav a:text-is("Transactions")');
-  await page.waitForURL(BASE + "/accounts");
+  await page.waitForURL(BASE + "/accounts/transactions");
   check("accounts: no list of lines until it is asked for", (await page.locator("#book:visible").count()) === 0 && (await page.locator("[data-spend-frame]:visible [data-kind]").count()) === 6);
-  await page.locator('[data-total-link="Money out"]:visible').click();
-  await page.waitForURL(BASE + "/accounts?cat=out#book");
+  await page.locator('[data-total-link="Spent"]:visible').click();
+  await page.waitForURL(BASE + "/accounts/transactions?cat=out#book");
   await page.locator("#book:visible [data-book-close]").click();
-  await page.waitForURL(BASE + "/accounts");
-  await page.goto(BASE + "/accounts?cat=all");
+  await page.waitForURL(BASE + "/accounts/transactions");
+  await page.goto(BASE + "/accounts/transactions?cat=all");
   // pay something that is not a bill, and money received
   const payBox = page.locator("[data-transaction-form]:visible");
   const addLine = async (what, amount, purpose) => {
@@ -1878,7 +1900,7 @@ const waMessage = (id, text) => ({
   const packaging = await text1(bookTable.locator('tr:has-text("Packaging")'));
   const shelves = await text1(bookTable.locator('tr:has-text("Sold old shelves")'));
   check("accounts: a line shows its date, amount, purpose and who it was by", /^[A-Z][a-z]{2} \d{1,2}, \d{4} − AED 250\.00 PackagingMiscellaneous Test Owner$/.test(packaging) && shelves.includes("+ AED 100.00 Sold old shelves Test Owner"), packaging + " | " + shelves);
-  check("accounts: the totals follow", (await bookTotals()) === "Money out − AED 250.00 Money in + AED 100.00 In less out − AED 150.00", await bookTotals());
+  check("accounts: the totals follow", (await bookTotals()) === "Spent AED 250.00 Received AED 100.00", await bookTotals());
   // correct one
   await bookTable.locator('tr:has-text("Packaging") button[aria-label="Edit: Packaging"]').click();
   await payBox.waitFor();
@@ -1887,11 +1909,11 @@ const waMessage = (id, text) => ({
   await payBox.locator("[data-pay-save]").click();
   await payBox.waitFor({ state: "detached" });
   await bookTable.locator('tr:has-text("Packaging"):has-text("AED 300.00")').waitFor();
-  check("accounts: a line can be corrected", (await bookTotals()).includes("Money out − AED 300.00"));
+  check("accounts: a line can be corrected", (await bookTotals()).includes("Spent AED 300.00"));
   {
     const misc = page.locator('[data-spend-frame]:visible [data-kind="misc"]');
     const line = await text1(misc.locator('[data-kind-line="Packaging"]'));
-    check("accounts: what was paid is a line in its column, with the total", /^Packaging [A-Z][a-z]{2} \d{1,2}, \d{4} AED 300\.00$/.test(line) && (await text1(misc.locator("[data-kind-total]"))) === "− AED 300.00" && (await text1(misc.locator("[data-kind-lines]"))) === "1 payment", line);
+    check("accounts: what was paid is a line in its column, with the total", /^Packaging [A-Z][a-z]{2} \d{1,2}, \d{4} AED 300\.00$/.test(line) && (await text1(misc.locator("[data-kind-total]"))) === "− AED 300.00" && /^1 payment in [A-Z][a-z]+ \d{4}$/.test(await text1(misc.locator("[data-kind-lines]"))), line);
     // "+" on a column: a payment of that kind
     await page.locator('[data-spend-frame]:visible [data-kind-add="subscriptions"]').click();
     await payBox.waitFor();
@@ -1915,7 +1937,7 @@ const waMessage = (id, text) => ({
     const monthName = new Date().toLocaleDateString("en-US", { timeZone: zone, month: "short", year: "numeric" });
     const shopifyBill = billsBox.locator(`[data-bill="Shopify · ${monthName}"]`);
     await shopifyBill.waitFor();
-    check("accounts: a monthly cost shows in its column and its bill for this month is to pay", (await text1(shopify)) === "Shopify Every month on the 5th AED 150.00" && (await text1(shopifyBill.locator("[data-bill-left]"))) === "AED 150.00" && sqlA("select category || ' ' || total || ' ' || period from bills where recurring_id is not null") === "subscriptions 150.00 " + new Date().toLocaleDateString("en-CA", { timeZone: zone }).slice(0, 7), await text1(shopify));
+    check("accounts: a monthly cost shows in its column and its bill for this month is to pay", /^Shopify Every month on the 5th (Due|Late · was due) \d{1,2} \w{3} \d{4} AED 150\.00$/.test(await text1(shopify)) && (await text1(shopifyBill.locator("[data-bill-left]"))) === "AED 150.00" && sqlA("select category || ' ' || total || ' ' || period from bills where recurring_id is not null") === "subscriptions 150.00 " + new Date().toLocaleDateString("en-CA", { timeZone: zone }).slice(0, 7), await text1(shopify));
     await page.reload();
     await shopify.waitFor();
     check("accounts: the month's bill is made once", sqlA("select count(*) from bills where recurring_id is not null") === "1");
@@ -1948,12 +1970,12 @@ const waMessage = (id, text) => ({
     check("accounts: a monthly cost can be deleted, with its unpaid bills", sqlA("select (select count(*) from recurring_costs) + (select count(*) from bills where recurring_id is not null)") === "0" && sqlA("select count(*) from audit_log where action like 'recurring.%'") === "3");
   }
   check("accounts: what was paid comes out of the hand of who paid it", (await text1(handBox.locator('[data-hand="Test Owner"] [data-held]'))) === "− AED 200.00", await text1(handBox));
-  await page.locator('[data-account-kinds]:visible a:has-text("Money in")').click();
-  await page.waitForURL(BASE + "/accounts?cat=in#book");
-  check("accounts: Money in shows only what came in", (await bookTable.locator("tbody tr").count()) === 1 && (await text1(bookTable)).includes("Sold old shelves"));
+  await page.locator('[data-account-kinds]:visible a:has-text("Received")').click();
+  await page.waitForURL(BASE + "/accounts/transactions?cat=in#book");
+  check("accounts: Received shows only what came in", (await bookTable.locator("tbody tr").count()) === 1 && (await text1(bookTable)).includes("Sold old shelves"));
   check("accounts: what was added is in the activity log", sqlA("select count(*) from audit_log where area = 'money' and action not like 'salary.%' and action not like 'marketing.%' and action not like 'recurring.%'") === "3");
   // a bill typed in, paid in two parts
-  await page.goto(BASE + "/accounts?cat=all");
+  await page.goto(BASE + "/accounts/transactions?cat=all");
   await billsBox.locator("[data-new-bill]").click();
   const billForm = page.locator("[data-bill-form]:visible");
   await billForm.locator("[name=name]").fill("Rent December");
@@ -2003,7 +2025,7 @@ const waMessage = (id, text) => ({
   await payBox.locator("[data-pay-save]").click();
   await payBox.waitFor({ state: "detached" });
   await billsBox.locator(`[data-bill="${stockName}"]`).waitFor({ state: "detached" });
-  check("accounts: a stock purchase paid in full leaves the list and is money out", (await text1(billsBox.locator("[data-bills-owed]"))) === `3 bills · AED ${(131700 - Number(stockAll)).toLocaleString("en", { minimumFractionDigits: 2 })} left` && (await bookTotals()).startsWith(`Money out − AED ${(2300 + Number(stockAll)).toLocaleString("en", { minimumFractionDigits: 2 })}`), (await text1(billsBox.locator("[data-bills-owed]"))) + " / " + (await bookTotals()));
+  check("accounts: a stock purchase paid in full leaves the list and is money out", (await text1(billsBox.locator("[data-bills-owed]"))) === `3 bills · AED ${(131700 - Number(stockAll)).toLocaleString("en", { minimumFractionDigits: 2 })} left` && (await bookTotals()).startsWith(`Spent AED ${(2300 + Number(stockAll)).toLocaleString("en", { minimumFractionDigits: 2 })}`), (await text1(billsBox.locator("[data-bills-owed]"))) + " / " + (await bookTotals()));
   check("accounts: the hand of who paid goes down by all of it", (await text1(handBox.locator('[data-hand="Test Owner"] [data-held]'))) === `− AED ${(2200 + Number(stockAll)).toLocaleString("en", { minimumFractionDigits: 2 })}`, await text1(handBox));
   check("accounts: paying for stock is not counted again as an expense in Reports (the stock counts as it is sold)", sqlA("select coalesce(sum(amount), 0) from transactions where direction = 'out' and stock_purchase_id is null") === "2300.00");
   // ---- marketing spend: a running figure per product, its history, and the CPA
@@ -2062,9 +2084,13 @@ const waMessage = (id, text) => ({
     // in the accounts book
     // (money for ads is counted in Accounts by what was paid for it, a
     // payout For Marketing or a payment; these figures are not counted again)
-    await page.goto(BASE + "/accounts?cat=marketing&p=all");
+    await page.goto(BASE + "/accounts/transactions?cat=marketing&p=all");
     await page.locator("[data-spend-frame]:visible").waitFor();
     check("marketing: the running figures are not counted again as money spent in Accounts", !(await page.locator("main:visible").innerText()).includes("Marketing spend: Linen Shirt"));
+    {
+      const column = page.locator('[data-spend-frame]:visible [data-kind="marketing"]');
+      check("marketing: Transactions shows the total spent so far, and each product under it", (await flatText(column.locator("[data-ads-so-far]"))) === "AED 1,200.00" && (await flatText(column.locator('[data-ads-line="Linen Shirt"]'))).includes("AED 1,200.00") && (await column.locator("[data-kind-total]").count()) === 1, await flatText(column));
+    }
     // profit per delivered order: paid − delivery − stock cost − marketing
     await page.goto(BASE + "/accounts/marketing");
     await row.waitFor();
@@ -2117,6 +2143,22 @@ const waMessage = (id, text) => ({
     await spendBox.waitFor({ state: "detached" });
     await main.locator("text=No marketing spend yet").waitFor();
     check("marketing: a product can be taken off the list, with its history", sqlNow("select (select count(*) from marketing_spend) + (select count(*) from marketing_spend_log)") === "0");
+    // many products at once, from a pasted list (or a small CSV file)
+    {
+      const sku = sqlNow("select sku from products where name = 'Linen Shirt'");
+      await main.locator("[data-list-paste]").click();
+      const listBox = page.locator("[data-list-form]:visible");
+      await listBox.locator("[data-list-text]").fill(`SKU, Amount\n${sku}, 1,500\nNo Such Thing 20`);
+      await listBox.locator("[data-list-check-button]").click();
+      await listBox.locator("[data-list-check]").waitFor();
+      const checked = await listBox.locator("[data-list-line]").evaluateAll((lines) => lines.map((line) => line.getAttribute("data-list-line") + ":" + line.innerText.replace(/\s+/g, " ").trim()).join(" | "));
+      check("marketing list: each line is checked first: the product found by its SKU, and a line that is not understood", checked === "ok:Linen Shirt AED 1,500.00 was AED 0.00 | problem:No Such Thing 20 No product with the SKU or name “No Such Thing”." && (await flatText(listBox.locator("[data-list-save]"))) === "Save 1 product" && sqlNow("select count(*) from marketing_spend") === "0", checked);
+      await listBox.locator("[data-list-save]").click();
+      await listBox.waitFor({ state: "detached" });
+      await row.waitFor();
+      check("marketing list: saving it sets the spent so far, kept in the history and the activity log", (await flatText(row.locator("[data-spent]"))) === "AED 1,500.00" && sqlNow("select string_agg(l.before || '>' || l.after, ' | ') from marketing_spend_log l") === "0.00>1500.00" && sqlNow("select count(*) from audit_log where action = 'marketing.list'") === "1");
+      sqlNow("delete from marketing_spend");
+    }
     // staff can't open it
     await page.goto(wasAt);
   }
@@ -2131,17 +2173,17 @@ const waMessage = (id, text) => ({
   check("Payouts: the old P&L address lands there", true);
   // delete one again
   await page.click('[data-sidebar] nav a:text-is("Transactions")');
-  await page.waitForURL(BASE + "/accounts");
-  await page.locator('[data-total-link="Money in"]:visible').click();
-  await page.waitForURL(BASE + "/accounts?cat=in#book");
+  await page.waitForURL(BASE + "/accounts/transactions");
+  await page.locator('[data-total-link="Received"]:visible').click();
+  await page.waitForURL(BASE + "/accounts/transactions?cat=in#book");
   await bookTable.locator('tr:has-text("Sold old shelves") button[aria-label="Edit: Sold old shelves"]').click();
   onceAsk(page, (d) => d.accept());
   await page.locator('[data-transaction-form]:visible button:has-text("Delete")').click();
   await answerAsk(page);
   await bookTable.locator('tr:has-text("Sold old shelves")').waitFor({ state: "detached" });
-  check("accounts: a transaction can be deleted", (await bookTotals()).includes("Money in + AED 0.00"));
+  check("accounts: a transaction can be deleted", (await bookTotals()).includes("Received AED 0.00"));
   await page.locator('[data-account-kinds]:visible a:text-is("Stock")').click();
-  await page.waitForURL(BASE + "/accounts?cat=stock#book");
+  await page.waitForURL(BASE + "/accounts/transactions?cat=stock#book");
   await bookTable.locator("tbody a:has-text('Linen Shirt')").first().click();
   await page.waitForSelector("[data-stock-formula]");
   check("a stock purchase opens its product", true);
@@ -2166,10 +2208,10 @@ const waMessage = (id, text) => ({
     ["Delivery Status", "/delivery-status", "Delivery Status", "Delivery Status", "Orders / Delivery Status"],
     ["Order Board", "/orders?view=board", "Order Board", "Order Board", "Orders / Order Board"],
     ["Products", "/products", "Products", "Products", "Products / All Products"],
-    ["Accounts", "/accounts", "Accounts", "Transactions", "Accounts / Transactions"],
+    ["Accounts", "/accounts", "Accounts", "Accounts", "Accounts"],
     ["Payouts", "/accounts/payouts", "Payouts", "Payouts", "Accounts / Payouts"],
     ["Delivery Receipts", "/accounts/receipts", "Delivery Receipts", "Delivery Receipts", "Accounts / Delivery Receipts"],
-    ["Transactions", "/accounts", "Accounts", "Transactions", "Accounts / Transactions"],
+    ["Transactions", "/accounts/transactions", "Transactions", "Transactions", "Accounts / Transactions"],
     ["Reports", "/reports", "Reports", "Reports", "Reports"],
     ["Customers", "/customers", "Customers", "Customers", "Customers"],
     ["Staff", "/staff", "Staff", "Staff", "Staff"],
@@ -2534,7 +2576,7 @@ const waMessage = (id, text) => ({
   check("staff role: Staff page is blocked", page.url() === BASE + "/");
   const staffMenu = (await page.locator("[data-sidebar] nav").innerText()).replace(/\s+/g, " ");
   check("staff role: no Reports, Accounts, Add Product, Staff or Activity Log in the menu", !/Reports|Accounts|Payouts|P&L|Add Product|Activity Log/.test(staffMenu) && staffMenu.includes("Orders") && staffMenu.includes("Products") && staffMenu.includes("Customers"), staffMenu);
-  for (const closed of ["/reports", "/reports?tab=products", "/reports?tab=people&period=all", "/accounts", "/accounts/payouts", "/accounts/pnl", "/accounts/marketing", "/purchases", "/inventory/new"]) {
+  for (const closed of ["/reports", "/reports?tab=products", "/reports?tab=people&period=all", "/accounts", "/accounts/transactions", "/accounts/payouts", "/accounts/pnl", "/accounts/marketing", "/purchases", "/inventory/new"]) {
     await page.goto(BASE + closed);
     await page.waitForURL(BASE + "/");
   }
