@@ -3139,12 +3139,21 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
             return (await hit.count()) ? await flat(hit.locator("[data-order-lookup-matched]")) : `not found (${await lookBox.locator("[data-order-lookup-hit]").count()})`;
           };
           const looked = [await lookFor("AED 1,234.75"), await lookFor("palm tower 3101"), await lookFor("bell twice"), await lookFor("kaftan silver"), await lookFor("palm tower 9999")].join(" | ");
+          // Only in one field: the price, or the address.
+          await lookBox.locator('[data-order-lookup-in="price"]').click();
+          const byPrice = await lookFor("1234.75");
+          await lookBox.locator("[data-order-lookup-input]").fill("palm");
+          const notAmount = await flat(lookBox.locator("[data-order-lookup-not-amount]"));
+          await lookBox.locator('[data-order-lookup-in="address"]').click();
+          const inAddress = `${await lookFor("palm 3101")}|${await lookFor("bell twice")}`;
+          await lookBox.locator('[data-order-lookup-in="all"]').click();
           await lookBox.locator("[data-order-lookup-input]").fill("ring the bell");
           await lookBox.locator('[data-order-lookup-hit="FOLOOK9"]').click();
           await staff.waitForURL((url) => url.pathname === `/orders/${lookId}`);
-          check("look up an order: the magnifier finds an order by its total or COD, or by words of its address, instruction or description, and opens it",
-            looked === "Found in Total | Found in Street: Palm Tower 77, Apt 3101 | Found in Instruction: Ring the bell twice | Found in Description: Silver kaftan | not found (0)",
-            looked);
+          check("look up an order: the magnifier finds an order by its total or COD, or by words of its address, instruction or description (everywhere, or in the one field chosen), and opens it",
+            looked === "Found in Total | Found in Street: Palm Tower 77, Apt 3101 | Found in Instruction: Ring the bell twice | Found in Description: Silver kaftan | not found (0)"
+              && byPrice === "Found in Total" && notAmount === "Type an amount, like 249 or 249.50." && inAddress === "Found in Street: Palm Tower 77, Apt 3101|not found (0)",
+            [looked, byPrice, notAmount, inAddress].join(" // "));
           sql(`delete from orders where id = '${lookId}'`);
           sql("delete from customers where name = 'Lookup Tester'");
           // (Back to the gift's order, as the rest expects.)

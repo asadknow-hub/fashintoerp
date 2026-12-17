@@ -1275,32 +1275,44 @@ const lookupStatus: Record<string, string> = {
   cancelled: "Cancelled",
   returned: "Returned",
 };
-export async function lookUpOrders(typed: string): Promise<FoundOrder[]> {
+// Where to look: everywhere, or only in one of these.
+const lookupWhere = ["all", "price", "address", "description", "instruction", "delivery"] as const;
+type LookupWhere = (typeof lookupWhere)[number];
+export async function lookUpOrders(typed: string, where: string = "all"): Promise<FoundOrder[]> {
   const user = await requireDesk();
   if (user.role === "logistics") return [];
+  const field: LookupWhere = (lookupWhere as readonly string[]).includes(where) ? (where as LookupWhere) : "all";
   const q = String(typed ?? "").replace(/[\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
-  if (q.length < 2) return [];
+  if (q.length < (field === "price" ? 1 : 2)) return [];
   // An amount: "249", "AED 249.50", "1,250".
   const plain = q.replace(/^(aed|dhs?)\s*/i, "").replace(/(?<=\d),(?=\d{3}\b)/g, "");
   const money = /^\d{1,9}(\.\d{1,2})?$/.test(plain) ? plain : null;
+  if (field === "price" && !money) return [];
   const words = q.split(" ").filter(Boolean).slice(0, 8);
-  const fields = {
-    Street: orders.street,
-    Area: orders.area,
-    City: orders.city,
-    Address: orders.shippingAddress,
-    Instruction: orders.instruction,
-    Description: orders.notes,
-    "Delivery time": orders.deliveryTime,
-    Gift: orders.giftNote,
-  };
   // (The description written out from the items is not saved: the items
   // themselves are looked in.)
   const items = sql<string | null>`(select string_agg(concat_ws(' ', p.name, v.color, v.size), ', ')
     from order_items i join variants v on v.id = i.variant_id join products p on p.id = v.product_id
     where i.order_id = ${orders.id})`;
-  const all = sql`concat_ws(' ', ${sql.join(Object.values(fields), sql`, `)}, ${items})`;
-  const everyWord = and(...words.map((word) => sql`${all} ilike ${likeTerm(word)}`));
+  // Each place words are looked in: what it is called, and which field it is part of.
+  const places = [
+    { label: "Street", column: orders.street, key: "street", in: "address" },
+    { label: "Area", column: orders.area, key: "area", in: "address" },
+    { label: "City", column: orders.city, key: "city", in: "address" },
+    { label: "Address", column: orders.shippingAddress, key: "address", in: "address" },
+    { label: "Instruction", column: orders.instruction, key: "instruction", in: "instruction" },
+    { label: "Description", column: orders.notes, key: "notes", in: "description" },
+    { label: "Items", column: items, key: "items", in: "description" },
+    { label: "Delivery time", column: orders.deliveryTime, key: "deliveryTime", in: "delivery" },
+    { label: "Gift", column: orders.giftNote, key: "gift", in: "all" },
+  ] as const;
+  const lookIn = places.filter((place) => field === "all" || place.in === field);
+  const text = sql`concat_ws(' ', ${sql.join(
+    lookIn.map((place) => place.column),
+    sql`, `,
+  )})`;
+  const everyWord = and(...words.map((word) => sql`${text} ilike ${likeTerm(word)}`));
+  const amountIs = money ? or(eq(orders.total, money), eq(orders.codAmount, money)) : undefined;
   const { currency, timezone } = await getPrefs();
   const rows = await db
     .select({
@@ -1325,30 +1337,20 @@ export async function lookUpOrders(typed: string): Promise<FoundOrder[]> {
     })
     .from(orders)
     .innerJoin(customers, eq(customers.id, orders.customerId))
-    .where(money ? or(eq(orders.total, money), eq(orders.codAmount, money), everyWord) : everyWord)
+    .where(field === "price" ? amountIs : field === "all" && amountIs ? or(amountIs, everyWord) : everyWord)
     .orderBy(sql`${orders.createdAt} desc`)
     .limit(40);
   const first = words[0].toLowerCase();
   return rows.map((row) => {
-    const said: [string, string | null][] = [
-      ["Street", row.street],
-      ["Area", row.area],
-      ["City", row.city],
-      ["Address", row.address],
-      ["Instruction", row.instruction],
-      ["Description", row.notes],
-      ["Delivery time", row.deliveryTime],
-      ["Gift", row.gift],
-      ["Items", row.items],
-    ];
-    const hit = said.find(([, value]) => value?.toLowerCase().includes(first));
+    const hit = lookIn.find((place) => row[place.key]?.toLowerCase().includes(first));
+    const priced = field === "all" || field === "price";
     const matched =
-      money && Number(row.total) === Number(money)
+      priced && money && Number(row.total) === Number(money)
         ? "Total"
-        : money && Number(row.cod) === Number(money)
+        : priced && money && Number(row.cod) === Number(money)
           ? "COD"
-          : hit
-            ? `${hit[0]}: ${hit[1]!.replace(/\s+/g, " ").slice(0, 90)}`
+          : hit && field !== "price"
+            ? `${hit.label}: ${row[hit.key]!.replace(/\s+/g, " ").slice(0, 90)}`
             : null;
     return {
       id: row.id,
