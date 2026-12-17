@@ -20,7 +20,7 @@ mkdir -p tests/shots
 (nohup npx next start -p 3000 > tests/shots/server.log 2>&1 &); sleep 6
 # Only what failed is printed, then the count.
 timeout 575 node tests/e2e.js 2>&1 | grep -v "^PASS" | cut -c1-1200 | tail -25
-timeout 680 node tests/e2e-items.js 2>&1 | grep -v "^PASS" | cut -c1-1200 | tail -15
+timeout 800 node tests/e2e-items.js 2>&1 | grep -v "^PASS" | cut -c1-1200 | tail -15
 timeout 240 node tests/e2e-team.js 2>&1 | grep -v "^PASS" | cut -c1-1200 | tail -15
 timeout 200 node tests/e2e-payouts.js 2>&1 | grep -v "^PASS" | cut -c1-1200 | tail -15
 timeout 200 node tests/e2e-tickets.js 2>&1 | grep -v "^PASS" | cut -c1-1200 | tail -15

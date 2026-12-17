@@ -401,6 +401,8 @@ export type OrderDetails = {
   instruction: string;
   // When the customer wants the parcel ("" when it was not said).
   deliveryTime: string;
+  // The place the customer sent on WhatsApp ("" when there is none).
+  pin: string;
   // The gift in the parcel ("" when there is none), and its size.
   giftNote: string;
   giftSize: string;
@@ -639,6 +641,18 @@ export function EditOrder({
                   defaultValue={details.deliveryTime}
                   maxLength={80}
                   placeholder="For example: After 6 PM"
+                  className="input"
+                />,
+                true,
+              )}
+              <input type="hidden" name="pinAsked" value="1" />
+              {field(
+                "Pin location",
+                <input
+                  name="pin"
+                  defaultValue={details.pin}
+                  maxLength={1000}
+                  placeholder="Paste the location from WhatsApp"
                   className="input"
                 />,
                 true,

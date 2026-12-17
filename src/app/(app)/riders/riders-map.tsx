@@ -4,6 +4,7 @@ import "leaflet/dist/leaflet.css";
 import type { LayerGroup, Map as StreetMap } from "leaflet";
 import { Bike, ExternalLink, LocateOff } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { MAP_ATTRIBUTION, MAP_TILES, MAP_TILES_MAX_ZOOM } from "@/lib/map-tiles";
 
 // The office's map of the riders: a named pin where each rider is (the last
 // place their phone shared), and a dot for each place they still have
@@ -139,10 +140,7 @@ function Streets({ riders, focus }: { riders: MapRider[]; focus: string | null }
       if (gone || !holder.current) return;
       const L = (leaflet as { default?: typeof import("leaflet") }).default ?? leaflet;
       map = L.map(holder.current, { zoomControl: true });
-      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        maxZoom: 18,
-        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors',
-      }).addTo(map);
+      L.tileLayer(MAP_TILES, { maxZoom: MAP_TILES_MAX_ZOOM, attribution: MAP_ATTRIBUTION }).addTo(map);
       map.attributionControl.setPrefix(false);
       made.current = { L, map, layer: L.layerGroup().addTo(map) };
       setReady(true);

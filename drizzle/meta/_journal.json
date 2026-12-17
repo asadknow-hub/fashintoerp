@@ -491,6 +491,20 @@
       "when": 1797467402216,
       "tag": "0069_payout_for_salaries",
       "breakpoints": true
+    },
+    {
+      "idx": 70,
+      "version": "7",
+      "when": 1797504005435,
+      "tag": "0070_rider_escalate",
+      "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1797505373230,
+      "tag": "0071_order_pin",
+      "breakpoints": true
     }
   ]
 }

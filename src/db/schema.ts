@@ -420,6 +420,17 @@ export const orders = pgTable(
     riderCash: money("rider_cash"),
     riderFailedAt: timestamp("rider_failed_at", { withTimezone: true }),
     riderNote: text("rider_note"),
+    // The rider asked the office for help with it ("Escalate": the customer
+    // does not answer…). Someone of the office tries to reach the customer,
+    // and hands it back to the rider with what they found out (a note "for
+    // the rider", see orderNotes); then this is emptied.
+    riderEscalatedAt: timestamp("rider_escalated_at", { withTimezone: true }),
+    // The place the customer sent on WhatsApp ("Location"), or a Google Maps
+    // link, pasted on the order; and the exact point it says, when it says
+    // one (the riders' maps put the order there).
+    pinLocation: text("pin_location"),
+    pinLat: doublePrecision("pin_lat"),
+    pinLon: doublePrecision("pin_lon"),
     // When the rider opened WhatsApp for the customer's first and second
     // number: their screen shows who has been written to.
     riderMessagedAt: timestamp("rider_messaged_at", { withTimezone: true }),
@@ -1044,6 +1055,9 @@ export const orderNotes = pgTable(
     // account is deleted later.
     userId: uuid("user_id").references(() => users.id, { onDelete: "set null" }),
     userName: text("user_name").notNull(),
+    // Between the rider and the office: written by the rider, or by the
+    // office to the rider. The rider sees only these (on their screen).
+    forRider: boolean("for_rider").notNull().default(false),
     createdAt: createdAt(),
   },
   (t) => [index("order_notes_order_idx").on(t.orderId, t.createdAt)],

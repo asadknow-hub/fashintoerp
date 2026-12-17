@@ -1,5 +1,6 @@
 "use client";
 
+import { MapPinned } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { RiderOrderCard } from "./rider-screen";
 
@@ -35,10 +36,16 @@ type Drag = {
 export function RiderRail({
   groups,
   onSort,
+  route,
+  onRoute,
 }: {
   groups: RailGroup[];
   // The orders of one list in their new order.
   onSort: (group: RiderOrderCard["state"], ids: string[], moved: string) => void;
+  // The orders are in map order (the button at the top turns it on and off):
+  // then they can't be moved by hand.
+  route: boolean;
+  onRoute: () => void;
 }) {
   const rail = useRef<HTMLElement>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
@@ -109,7 +116,7 @@ export function RiderRail({
   };
 
   const press = (event: React.PointerEvent<HTMLButtonElement>, group: RailGroup, id: string) => {
-    if (event.button !== 0 || live.current) return;
+    if (event.button !== 0 || live.current || route) return;
     const strip = rail.current;
     const pill = event.currentTarget;
     if (!strip) return;
@@ -231,6 +238,23 @@ export function RiderRail({
       onContextMenu={(event) => event.preventDefault()}
       className="fixed top-0 bottom-0 left-0 z-30 w-[54px] overflow-x-hidden overflow-y-auto overscroll-contain border-r border-stone-200 bg-white pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] [scrollbar-width:none] select-none [-webkit-touch-callout:none]"
     >
+      <div className="mb-2 px-1">
+        <button
+          type="button"
+          data-rail-route
+          aria-pressed={route}
+          aria-label={route ? "In map order. Tap to go back to your own order." : "Put the orders in map order, nearest stop first"}
+          title={route ? "Back to my order" : "Map order"}
+          onClick={onRoute}
+          className={
+            "flex w-full cursor-pointer flex-col items-center gap-0.5 rounded-xl border py-1.5 text-[9.5px] leading-none font-extrabold " +
+            (route ? "border-[#0e2e2b] bg-[#0e2e2b] text-white" : "border-stone-300 bg-[#fdf4ce] text-[#0e2e2b] active:bg-amber-100")
+          }
+        >
+          <MapPinned className="size-4" />
+          {route ? "Map ✓" : "Map"}
+        </button>
+      </div>
       {shown.map((group) => (
         <div key={group.key} data-rail-list={group.key} className="mb-2 px-1">
           <p className="mb-1 flex items-center justify-center gap-1 text-[10px] font-bold text-stone-500 tabular-nums" title={group.title}>
@@ -250,7 +274,7 @@ export function RiderRail({
                     data-rail-name={card.name}
                     data-held={held ? "" : undefined}
                     aria-current={here === card.id ? "true" : undefined}
-                    aria-label={`${card.name}, ${group.title}. Tap to go to it; hold and move to change its place.`}
+                    aria-label={`${card.name}, ${group.title}. Tap to go to it${route ? "" : "; hold and move to change its place"}.`}
                     onPointerDown={(event) => press(event, group, card.id)}
                     onClick={() => {
                       if (!dragged.current) go(card.id);

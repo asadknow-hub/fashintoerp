@@ -66,6 +66,7 @@ import { cancelOpen, inStockOrder, liveExchange, notInExport } from "@/lib/order
 import { nextRefNumber } from "@/lib/order-ref";
 import { getPrefs } from "@/lib/settings";
 import { changeStock, piecesShort, StockError } from "@/lib/stock";
+import { pinOf } from "@/lib/pin";
 import type { Tx } from "@/db";
 
 // A pop-up was saved after someone else had changed the order under it.
@@ -333,6 +334,9 @@ export async function createOrder(
     return { error: "The FO number is FO followed by its number." };
   }
   if ("error" in picked) return { error: picked.error };
+  // The place the customer sent on WhatsApp, when it was pasted.
+  const pin = await pinOf(form.get("pin"));
+  if ("error" in pin) return { error: pin.error };
   // An order dated today is saved with this moment; an earlier day keeps
   // the time of day it was typed in.
   const createdAt =
@@ -481,6 +485,7 @@ export async function createOrder(
           total: total.toFixed(2),
           instruction: upTo(300, text(form, "instruction")) || null,
           deliveryTime: upTo(80, text(form, "deliveryTime").replace(/\s+/g, " ")) || null,
+          ...pin,
           giftNote: gift.note,
           giftSize: gift.size,
           // A description left as written from the items is not kept: the
@@ -684,6 +689,9 @@ export async function editOrder(
   // (On the Edit Order pop-up an empty box means no gift.)
   const gift = form.has("giftAsked") ? readGift(form, text(form, "giftNote") !== "") : null;
   if (gift && "error" in gift) return { error: gift.error };
+  // The pin, when the form has its box.
+  const pin = form.get("pinAsked") === "1" ? await pinOf(form.get("pin")) : null;
+  if (pin && "error" in pin) return { error: pin.error };
   if (full) {
     if (!name) return { error: "Enter the receiver's name." };
     if (!phone) return { error: "Enter the receiver's mobile number." };
@@ -716,6 +724,7 @@ export async function editOrder(
           shippingFee: orders.shippingFee,
           instruction: orders.instruction,
           deliveryTime: orders.deliveryTime,
+          pinLocation: orders.pinLocation,
           giftNote: orders.giftNote,
           giftSize: orders.giftSize,
         })
@@ -763,6 +772,7 @@ export async function editOrder(
         const timeSaid = form.get("deliveryTimeAsked") === "1";
         const deliveryTime = timeSaid ? upTo(80, text(form, "deliveryTime").replace(/\s+/g, " ")) || null : order.deliveryTime;
         changed("customer's delivery time", order.deliveryTime, deliveryTime);
+        if (pin) changed("pin location", order.pinLocation, pin.pinLocation);
         if (gift) {
           changed(
             "gift",
@@ -796,6 +806,7 @@ export async function editOrder(
           total: (Number(items.net) + Number(shippingFee)).toFixed(2),
           instruction: upTo(300, text(form, "instruction")) || null,
           deliveryTime,
+          ...(pin && pin.pinLocation !== order.pinLocation ? pin : {}),
           ...(gift ? { giftNote: gift.note, giftSize: gift.size } : {}),
         };
         paidNow =
@@ -1197,6 +1208,32 @@ export async function setDeliveryTime(orderId: string, typed: string): Promise<A
     action: "order.edited",
     subject: `Order ${orderName(order.ref, order.number)}`,
     summary: `Edited: customer's delivery time ${order.deliveryTime || "empty"} → ${deliveryTime || "empty"}`,
+    orderId,
+  });
+  pagesChanged();
+  return { ok: "Saved." };
+}
+
+// The pin location of an order: the place the customer sent on WhatsApp, or
+// a Google Maps link, pasted on the order page or in the board's pop-up.
+// Empty takes it away.
+export async function setPinLocation(orderId: string, typed: string): Promise<ActionState> {
+  const user = await requireDesk();
+  if (!isUuid(String(orderId))) return { error: "Order not found." };
+  const read = await pinOf(typed);
+  if ("error" in read) return { error: read.error };
+  const [order] = await db
+    .select({ number: orders.number, ref: orders.trackingNumber, pin: orders.pinLocation })
+    .from(orders)
+    .where(eq(orders.id, orderId));
+  if (!order) return { error: "Order not found." };
+  if ((order.pin ?? null) === read.pinLocation) return { ok: "Saved." };
+  await db.update(orders).set(read).where(eq(orders.id, orderId));
+  await audit(user, {
+    area: "orders",
+    action: "order.edited",
+    subject: `Order ${orderName(order.ref, order.number)}`,
+    summary: `Edited: pin location ${order.pin || "empty"} → ${read.pinLocation || "empty"}`,
     orderId,
   });
   pagesChanged();

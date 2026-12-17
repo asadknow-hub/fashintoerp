@@ -5,17 +5,19 @@ import {
   CalendarClock,
   Check,
   CheckCheck,
+  LifeBuoy,
   MapPin,
   MessageCircle,
   PackageCheck,
   Phone,
   ScanBarcode,
   Star,
+  StickyNote,
   Truck,
   Undo2,
   X,
 } from "lucide-react";
-import { useActionState, useOptimistic, useState, useTransition } from "react";
+import { useActionState, useOptimistic, useState, useSyncExternalStore, useTransition } from "react";
 import { confirmBox } from "@/components/ask";
 import { Modal } from "@/components/modal";
 import { Scanner } from "@/components/scanner";
@@ -25,6 +27,7 @@ import {
   riderDelivered,
   riderHandsOver,
   riderMessaged,
+  riderNote,
   riderPickedUp,
   riderScan,
   riderSchedules,
@@ -32,7 +35,7 @@ import {
   riderTakesBack,
 } from "./actions";
 import { RiderLocation } from "./rider-location";
-import { RiderMap } from "./rider-map";
+import { lastPlace, RiderMap, routeRanks } from "./rider-map";
 import { RiderRail } from "./rider-rail";
 
 // An order as the rider sees it: who, where, what is in the parcel and what
@@ -52,6 +55,8 @@ export type RiderOrderCard = {
   // areas of the UAE (the middle of the city, `rough`, when the area is not
   // in it). Nothing when even the city is not known.
   spot: { lat: number; lon: number; name: string; city: string; rough: boolean } | null;
+  // The place the customer sent on WhatsApp, ready to open in Google Maps.
+  pin: string | null;
   instruction: string | null;
   // When the customer wants the parcel, as the office wrote it.
   deliveryTime: string | null;
@@ -80,6 +85,10 @@ export type RiderOrderCard = {
   messaged2: boolean;
   // What the rider said when a try failed.
   problem: string | null;
+  // The rider asked the office for help with it, and it is not handed back yet.
+  escalated: boolean;
+  // The notes between the rider and the office, oldest first.
+  notes: { body: string; who: string; mine: boolean; when: string }[];
   // The cash collected, once delivered.
   cashText: string | null;
   when: string;
@@ -152,7 +161,12 @@ function RiderOrder({
   const link = "flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-stone-200 bg-white px-2 py-2 text-xs font-bold text-stone-800 active:bg-stone-100";
   const linkUsed =
     "flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-emerald-600 bg-emerald-600 px-2 py-2 text-xs font-bold text-white active:bg-emerald-700";
-  const map = (
+  // The customer's own pin when they sent one: the exact place.
+  const map = order.pin ? (
+    <a href={order.pin} target="_blank" rel="noreferrer" data-rider-pin className={linkUsed}>
+      <MapPin className="size-3.5" /> Pin
+    </a>
+  ) : (
     <a
       href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(where)}`}
       target="_blank"
@@ -172,48 +186,73 @@ function RiderOrder({
       data-saving={working ? "" : undefined}
       className={
         "scroll-mt-3 overflow-hidden rounded-2xl border bg-white shadow-sm " +
-        (order.star ? "border-amber-400 ring-2 ring-amber-200" : "border-stone-200")
+        (order.state === "delivered"
+          ? "border-emerald-500"
+          : order.star
+            ? "border-amber-400 ring-2 ring-amber-200"
+            : order.escalated
+              ? "border-orange-300"
+              : "border-stone-200")
       }
     >
+      {order.state === "delivered" && (
+        <p
+          data-rider-done
+          className="flex items-center gap-1.5 bg-emerald-600 px-3.5 py-1.5 text-xs font-extrabold tracking-wide text-white uppercase"
+        >
+          <Check className="size-3.5" /> Delivered
+        </p>
+      )}
       <div className="flex items-start gap-3 px-3.5 pt-3">
         <div className="min-w-0 flex-1">
-          <p className="text-base leading-tight font-extrabold tabular-nums">
-            {order.name}
-            {order.star && (
-              <span
-                data-rider-star
-                className="ml-2 inline-flex items-center gap-1 rounded bg-amber-400 px-1.5 py-0.5 align-middle text-[11px] font-extrabold text-amber-950"
-              >
-                <Star className="size-3 fill-amber-950" /> Priority
-              </span>
-            )}
-            {order.exchange && (
-              <span className="ml-2 rounded bg-violet-100 px-1.5 py-0.5 align-middle text-[11px] font-bold text-violet-800">
-                Exchange
-              </span>
-            )}
-          </p>
-          <p className="truncate text-sm font-semibold text-stone-700">{order.customer}</p>
-        </div>
-        <div className="shrink-0 text-right" data-rider-due>
-          {order.state === "delivered" ? (
-            <>
-              <p className="text-[11px] font-semibold text-stone-500 uppercase">Collected</p>
-              <p className="text-base font-extrabold text-emerald-700 tabular-nums">{order.cashText ?? "—"}</p>
-            </>
-          ) : order.state === "back" ? (
-            <p className="rounded-lg bg-rose-100 px-2 py-1 text-xs font-bold text-rose-800">Cancelled</p>
-          ) : order.due > 0 ? (
-            <>
-              <p className="text-[11px] font-semibold text-stone-500 uppercase">Collect</p>
-              <p className="text-base font-extrabold tabular-nums">{order.dueText}</p>
-            </>
-          ) : (
-            <p className="rounded-lg bg-emerald-100 px-2 py-1 text-xs font-bold text-emerald-800">
-              Paid · collect nothing
+          <p className="truncate text-base leading-tight font-extrabold">{order.customer}</p>
+          {(order.star || order.exchange || order.escalated) && (
+            <p className="mt-1 flex flex-wrap gap-1.5">
+              {order.star && (
+                <span
+                  data-rider-star
+                  className="inline-flex items-center gap-1 rounded bg-amber-400 px-1.5 py-0.5 text-[11px] font-extrabold text-amber-950"
+                >
+                  <Star className="size-3 fill-amber-950" /> Priority
+                </span>
+              )}
+              {order.exchange && (
+                <span className="rounded bg-violet-100 px-1.5 py-0.5 text-[11px] font-bold text-violet-800">Exchange</span>
+              )}
+              {order.escalated && (
+                <span
+                  data-rider-escalated
+                  className="inline-flex items-center gap-1 rounded bg-orange-100 px-1.5 py-0.5 text-[11px] font-bold text-orange-800"
+                >
+                  <LifeBuoy className="size-3" /> Escalated
+                </span>
+              )}
             </p>
           )}
+          <div className="mt-1.5" data-rider-due>
+            {order.state === "delivered" ? (
+              <p className="text-sm text-stone-600">
+                Collected <b className="font-extrabold text-emerald-700 tabular-nums">{order.cashText ?? "—"}</b>
+              </p>
+            ) : order.state === "back" ? (
+              <p className="w-fit rounded-lg bg-rose-100 px-2 py-1 text-xs font-bold text-rose-800">Cancelled</p>
+            ) : order.due > 0 ? (
+              <p className="text-sm text-stone-600">
+                Collect <b className="text-base font-extrabold text-stone-900 tabular-nums">{order.dueText}</b>
+              </p>
+            ) : (
+              <p className="w-fit rounded-lg bg-emerald-100 px-2 py-1 text-xs font-bold text-emerald-800">
+                Paid · collect nothing
+              </p>
+            )}
+          </div>
         </div>
+        <p
+          data-rider-number
+          className="shrink-0 text-right text-2xl leading-none font-black tracking-tight text-stone-900 tabular-nums"
+        >
+          {order.name}
+        </p>
       </div>
 
       <div className="space-y-1.5 px-3.5 pt-2 text-sm">
@@ -336,9 +375,9 @@ function RiderOrder({
               type="button"
               data-rider-deliver
               onClick={() => setAsking("delivered")}
-              className={big + " bg-emerald-600 active:bg-emerald-700"}
+              className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-3 text-sm font-extrabold text-emerald-800 active:bg-emerald-100"
             >
-              <PackageCheck className="size-4" /> Delivered
+              <PackageCheck className="size-4" /> Delivery
             </button>
             <button
               type="button"
@@ -394,7 +433,7 @@ function RiderOrder({
                 Back
               </button>
               <button type="submit" disabled={working} className={big + " bg-emerald-600 py-2.5"}>
-                <Check className="size-4" /> {working ? "Saving…" : "Confirm delivered"}
+                <Check className="size-4" /> {working ? "Saving…" : "Mark as Delivered"}
               </button>
             </div>
           </form>
@@ -512,6 +551,8 @@ function RiderOrder({
           </>
         )}
 
+        {order.state !== "delivered" && order.state !== "back" && <RiderTalk order={order} />}
+
         {error && (
           <p role="alert" className="text-sm font-semibold text-rose-700">
             {error}
@@ -521,6 +562,183 @@ function RiderOrder({
     </li>
   );
 }
+
+const helpReasons = ["Customer not answering", "Phone switched off", "Wrong or no address", "Customer asked to call later"];
+
+// The notes between the rider and the office on an order, and the two
+// buttons under them: "Note" (just a note) and "Escalate" (the office is
+// asked to reach the customer, and hands the order back with what it found).
+function RiderTalk({ order }: { order: RiderOrderCard }) {
+  const [asking, setAsking] = useState<"note" | "escalate" | null>(null);
+  const [typed, setTyped] = useState("");
+  const [sending, send] = useTransition();
+  const [problem, setProblem] = useState<string | null>(null);
+  const submit = () => {
+    const escalate = asking === "escalate";
+    setProblem(null);
+    send(async () => {
+      const result = await riderNote(order.id, typed, escalate).catch(() => ({
+        error: "Not sent. Check the connection and try again.",
+      }));
+      if (result?.error) setProblem(result.error);
+      else {
+        setTyped("");
+        setAsking(null);
+      }
+    });
+  };
+  return (
+    <div className="space-y-2" data-rider-talk>
+      {order.escalated && (
+        <p className="rounded-lg bg-orange-50 px-2.5 py-1.5 text-xs font-semibold text-orange-900" data-rider-escalated-note>
+          Escalated: the office is trying to reach the customer, and will hand it back to you.
+        </p>
+      )}
+      {order.notes.length > 0 && (
+        <ul className="space-y-1" data-rider-notes>
+          {order.notes.map((note, index) => (
+            <li
+              key={index}
+              data-rider-note-line={note.mine ? "mine" : "office"}
+              className={
+                "rounded-lg px-2.5 py-1.5 text-xs " +
+                (note.mine ? "bg-stone-100 text-stone-800" : "bg-emerald-50 text-emerald-950 ring-1 ring-emerald-200")
+              }
+            >
+              <b className="font-bold">{note.mine ? "You" : `Office · ${note.who}`}</b>
+              <span className="text-stone-500"> · {note.when}</span>
+              <span className="block whitespace-pre-line">{note.body}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {asking === null ? (
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            data-rider-note
+            onClick={() => setAsking("note")}
+            className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-bold text-stone-700 active:bg-stone-100"
+          >
+            <StickyNote className="size-3.5" /> Note
+          </button>
+          <button
+            type="button"
+            data-rider-escalate
+            disabled={order.escalated}
+            onClick={() => setAsking("escalate")}
+            className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-orange-300 bg-orange-50 px-3 py-2 text-xs font-bold text-orange-800 active:bg-orange-100 disabled:cursor-default disabled:opacity-60"
+          >
+            <LifeBuoy className="size-3.5" /> {order.escalated ? "Escalated" : "Escalate"}
+          </button>
+        </div>
+      ) : (
+        <form
+          data-rider-talk-form={asking}
+          className={
+            "rounded-xl border p-3 " + (asking === "escalate" ? "border-orange-200 bg-orange-50" : "border-stone-200 bg-stone-50")
+          }
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!sending) submit();
+          }}
+        >
+          <p className="mb-1.5 text-xs font-bold text-stone-800">
+            {asking === "escalate"
+              ? "Ask the office for help: they will contact the customer and hand it back to you."
+              : "A note on this order (the office sees it)."}
+          </p>
+          {asking === "escalate" && (
+            <div className="mb-2 flex flex-wrap gap-1.5">
+              {helpReasons.map((one) => (
+                <button
+                  key={one}
+                  type="button"
+                  data-rider-help={one}
+                  onClick={() => setTyped(one)}
+                  className={
+                    "cursor-pointer rounded-full border px-2.5 py-1 text-xs font-semibold " +
+                    (typed === one ? "border-orange-600 bg-orange-600 text-white" : "border-orange-200 bg-white text-orange-900")
+                  }
+                >
+                  {one}
+                </button>
+              ))}
+            </div>
+          )}
+          <textarea
+            value={typed}
+            onChange={(event) => setTyped(event.target.value)}
+            maxLength={1000}
+            rows={2}
+            aria-label={asking === "escalate" ? "What the office should know" : "Your note"}
+            placeholder={asking === "escalate" ? "Or type what happened" : "For example: tried twice, no answer"}
+            className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-brand"
+          />
+          {problem && (
+            <p role="alert" className="mt-1 text-xs font-semibold text-rose-700">
+              {problem}
+            </p>
+          )}
+          <div className="mt-2 grid grid-cols-[auto_1fr] gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setAsking(null);
+                setProblem(null);
+              }}
+              className="cursor-pointer rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm font-bold text-stone-700"
+            >
+              Back
+            </button>
+            <button
+              type="submit"
+              data-rider-talk-send
+              disabled={sending || typed.trim() === ""}
+              className={
+                "flex cursor-pointer items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-sm font-extrabold text-white disabled:opacity-60 " +
+                (asking === "escalate" ? "bg-orange-600" : "bg-[#0e2e2b]")
+              }
+            >
+              {sending ? "Sending…" : asking === "escalate" ? "Escalate to the office" : "Add note"}
+            </button>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+}
+
+// "In map order": the rider's lists follow the round on the map, nearest
+// stop first; off again, they are back in the rider's own order. Kept on the
+// phone, so it stays as the rider left it.
+const ROUTE = "rider-route-order";
+const routeStore = {
+  subscribe(changed: () => void) {
+    window.addEventListener("storage", changed);
+    window.addEventListener(ROUTE, changed);
+    return () => {
+      window.removeEventListener("storage", changed);
+      window.removeEventListener(ROUTE, changed);
+    };
+  },
+  now() {
+    try {
+      return window.localStorage.getItem(ROUTE) === "1";
+    } catch {
+      return false;
+    }
+  },
+  set(on: boolean) {
+    try {
+      if (on) window.localStorage.setItem(ROUTE, "1");
+      else window.localStorage.removeItem(ROUTE);
+    } catch {
+      // Nothing to keep it in: it lasts until the page is left.
+    }
+    window.dispatchEvent(new Event(ROUTE));
+  },
+};
 
 type List = { key: RiderOrderCard["state"]; title: string; empty: string; tone: string };
 
@@ -601,9 +819,13 @@ export function RiderHome({
       }
     });
   };
+  const routeOn = useSyncExternalStore(routeStore.subscribe, routeStore.now, () => false);
+  // In map order: the orders of each list as the map's round goes.
+  const ranks = routeOn ? routeRanks(now.cards, lastPlace()) : null;
+  const rank = (card: RiderOrderCard) => ranks?.get(card.id) ?? Infinity;
   // The starred orders (the office's highest priority) are first in their
   // list, wherever the rider put them.
-  const shown = [...now.cards].sort((a, b) => Number(b.star) - Number(a.star));
+  const shown = [...now.cards].sort((a, b) => Number(b.star) - Number(a.star) || (ranks ? rank(a) - rank(b) : 0));
   // The lists of what is still to do, for the strip of orders at the side.
   const todo = lists
     .filter((list) => list.key !== "delivered")
@@ -627,7 +849,7 @@ export function RiderHome({
   };
   return (
     <>
-      <RiderRail groups={todo} onSort={sorted} />
+      <RiderRail groups={todo} onSort={sorted} route={routeOn} onRoute={() => routeStore.set(!routeOn)} />
       <CashBox
         currency={currency}
         holds={Math.round((holds + now.extra) * 100) / 100}
@@ -668,6 +890,18 @@ export function RiderHome({
       )}
       <RiderLocation />
       <RiderMap cards={shown} />
+      {routeOn && (
+        <p className="mt-2 flex items-center gap-2 rounded-xl bg-[#fdf4ce] px-3 py-2 text-xs font-semibold text-[#0e2e2b]" data-route-on>
+          Your orders are in map order: nearest stop first.
+          <button
+            type="button"
+            onClick={() => routeStore.set(false)}
+            className="ml-auto shrink-0 cursor-pointer font-extrabold underline"
+          >
+            Back to my order
+          </button>
+        </p>
+      )}
       {lists.map((list) => {
         const mine = shown.filter((one) => one.state === list.key);
         if (mine.length === 0 && !list.empty) return null;

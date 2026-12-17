@@ -4,7 +4,7 @@ import { Fresh } from "@/components/fresh";
 import { Live } from "@/components/live";
 import { SignOut } from "@/components/sign-out";
 import { db } from "@/db";
-import { customers, orderItems, orders, products, riderHandovers, users, variants } from "@/db/schema";
+import { customers, orderItems, orderNotes, orders, products, riderHandovers, users, variants } from "@/db/schema";
 import { requireRider } from "@/lib/auth";
 import { formatDateTime, formatMoney, orderName, variantLabel } from "@/lib/format";
 import { builtAt, heldPage } from "@/lib/page-life";
@@ -12,7 +12,8 @@ import { riderPulse } from "@/lib/pulse";
 import { goingCommission, onGoingTrip, riderCash } from "@/lib/riders";
 import { roleLabel } from "@/lib/roles";
 import { getPrefs, getSettings } from "@/lib/settings";
-import { areaSpot } from "@/lib/uae-areas";
+import { orderSpot } from "@/lib/uae-areas";
+import { pinHref } from "@/lib/pin";
 import { type Handover, RiderHome, type RiderOrderCard } from "./rider-screen";
 
 export const metadata = { title: "My deliveries" };
@@ -47,12 +48,16 @@ export default async function RiderPage() {
         phone2: orders.phone2,
         instruction: orders.instruction,
         deliveryTime: orders.deliveryTime,
+        pinLocation: orders.pinLocation,
+        pinLat: orders.pinLat,
+        pinLon: orders.pinLon,
         portalAt: orders.portalAt,
         dispatchedAt: orders.dispatchedAt,
         deliveredAt: orders.deliveredAt,
         riderCash: orders.riderCash,
         riderFailedAt: orders.riderFailedAt,
         riderNote: orders.riderNote,
+        escalatedAt: orders.riderEscalatedAt,
         messagedAt: orders.riderMessagedAt,
         messaged2At: orders.riderMessaged2At,
         scheduledFor: orders.riderScheduledFor,
@@ -135,6 +140,22 @@ export default async function RiderPage() {
         .orderBy(asc(products.name), asc(variants.createdAt))
     : [];
 
+  // The notes between the rider and the office on these orders.
+  const open = rows.filter((row) => row.status !== "delivered" && row.status !== "cancelled").map((row) => row.id);
+  const notes = open.length
+    ? await db
+        .select({
+          orderId: orderNotes.orderId,
+          body: orderNotes.body,
+          userId: orderNotes.userId,
+          userName: orderNotes.userName,
+          createdAt: orderNotes.createdAt,
+        })
+        .from(orderNotes)
+        .where(and(inArray(orderNotes.orderId, open), eq(orderNotes.forRider, true)))
+        .orderBy(asc(orderNotes.createdAt))
+    : [];
+
   // The business's own day, and the days an order can be put on.
   const todayIs = new Intl.DateTimeFormat("en-CA", {
     timeZone: timezone,
@@ -191,7 +212,8 @@ export default async function RiderPage() {
       city: row.city,
       area: row.area,
       street: row.street ?? (row.city || row.area ? null : row.address),
-      spot: areaSpot(row.city, row.area, row.street ?? row.address),
+      spot: orderSpot(row),
+      pin: pinHref(row.pinLocation, row.pinLat !== null && row.pinLon !== null ? { lat: row.pinLat, lon: row.pinLon } : null),
       instruction: row.instruction,
       deliveryTime: row.deliveryTime,
       exchange: row.exchangeOfId !== null,
@@ -216,6 +238,16 @@ export default async function RiderPage() {
                 ? "out"
                 : "waiting",
       problem: row.riderFailedAt && row.status === "shipped" ? row.riderNote || "no reason given" : null,
+      escalated: row.escalatedAt !== null && row.status !== "delivered" && row.status !== "cancelled",
+      notes: notes
+        .filter((note) => note.orderId === row.id)
+        .slice(-8)
+        .map((note) => ({
+          body: note.body,
+          who: note.userId === rider.id ? "You" : note.userName,
+          mine: note.userId === rider.id,
+          when: formatDateTime(note.createdAt, timezone),
+        })),
       cashText: row.riderCash === null ? null : formatMoney(row.riderCash, currency),
       when:
         row.status === "delivered" && row.deliveredAt

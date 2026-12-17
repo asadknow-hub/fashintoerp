@@ -3,7 +3,7 @@
 import { and, eq, ne, sql } from "drizzle-orm";
 import type { ActionState } from "@/components/action-form";
 import { db, type Tx } from "@/db";
-import { deliveryCompanies, orders, riderHandovers, users } from "@/db/schema";
+import { deliveryCompanies, orderNotes, orders, riderHandovers, users } from "@/db/schema";
 import { audit } from "@/lib/audit";
 import { requireRider } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
@@ -415,6 +415,48 @@ export async function riderMessaged(orderId: string, second: boolean): Promise<A
     .where(and(eq(orders.id, orderId), eq(orders.riderId, rider.id)));
   pagesChanged();
   return null;
+}
+
+// A note from the rider on one of their orders ("Customer not answering,
+// tried 3 times"), seen by the office on the order and on the Riders page.
+// With `escalate`, the rider asks the office for help with it: the order is
+// marked Escalated until someone of the office hands it back.
+export async function riderNote(orderId: string, bodyTyped: string, escalate: boolean): Promise<ActionState> {
+  const rider = await requireRider();
+  if (!isUuid(String(orderId))) return { error: "Order not found." };
+  const body = String(bodyTyped ?? "")
+    .replace(/[\u0000-\u0008\u000b-\u001f]/g, " ")
+    .replace(/[ \t]+/g, " ")
+    .trim()
+    .slice(0, 1000);
+  if (!body) return { error: escalate ? "Say what the office should do, for example: Customer not answering." : "Write the note first." };
+  let name = "";
+  try {
+    await db.transaction(async (tx) => {
+      const order = await mine(tx, orderId, rider.id);
+      if (!["confirmed", "packed", "shipped"].includes(order.status)) {
+        throw new Refused("This order is closed: a note can't be added to it here.");
+      }
+      name = orderName(order.ref, order.number);
+      await tx.insert(orderNotes).values({ orderId, body, userId: rider.id, userName: rider.name, forRider: true });
+      if (escalate) await tx.update(orders).set({ riderEscalatedAt: sql`now()` }).where(eq(orders.id, orderId));
+    });
+  } catch (err) {
+    if (err instanceof Refused) {
+      pagesChanged();
+      return { error: err.message };
+    }
+    throw err;
+  }
+  await audit(rider, {
+    area: "orders",
+    action: escalate ? "order.rider_escalated" : "order.rider_note",
+    subject: `Order ${name}`,
+    summary: escalate ? `The rider ${rider.name} escalated it to the office: ${body}` : `The rider ${rider.name} added a note: ${body}`,
+    orderId,
+  });
+  pagesChanged();
+  return { ok: escalate ? "Sent to the office." : "Note added." };
 }
 
 // The rider moved their orders up and down: the list is kept in that order

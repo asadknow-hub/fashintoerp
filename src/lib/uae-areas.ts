@@ -409,3 +409,24 @@ export function addressClash(
   }
   return far;
 }
+
+// Where an order is on the map: the exact pin the customer sent, when the
+// order has one, named after its area; otherwise its area.
+export function orderSpot(order: {
+  city: string | null;
+  area: string | null;
+  street: string | null;
+  address: string | null;
+  pinLat: number | null;
+  pinLon: number | null;
+}): Spot | null {
+  const area = areaSpot(order.city, order.area, order.street ?? order.address);
+  if (order.pinLat === null || order.pinLon === null) return area;
+  return {
+    lat: order.pinLat,
+    lon: order.pinLon,
+    name: area?.name ?? (order.area || "Pinned place"),
+    city: area?.city ?? (order.city || ""),
+    rough: false,
+  };
+}

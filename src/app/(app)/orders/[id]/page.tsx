@@ -46,6 +46,7 @@ import { ticketsOfOrder } from "@/lib/tickets";
 import { addOrderNote } from "../actions";
 import { backButtonLook } from "@/components/back-button";
 import { EditDeliveryTime } from "../delivery-time-edit";
+import { PinLocation } from "../pin-edit";
 import { BackToOrders } from "../list-place";
 import type { OrderCard } from "../order-actions";
 import {
@@ -492,6 +493,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
       shippingFee: delivery.toFixed(2),
       instruction: order.instruction ?? "",
       deliveryTime: order.deliveryTime ?? "",
+      pin: order.pinLocation ?? "",
       giftNote: order.giftNote ?? "",
       giftSize: order.giftSize ?? "",
     },
@@ -933,6 +935,11 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                       <p className="mt-1 text-xs text-stone-500" data-note-by>
                         <b className="font-semibold text-stone-700">{note.userName}</b> ·{" "}
                         {formatDateTime(note.createdAt, timezone)}
+                        {note.forRider && (
+                          <span className="ml-1.5 rounded bg-orange-100 px-1.5 py-px text-[0.65rem] font-semibold text-orange-800">
+                            With the rider
+                          </span>
+                        )}
                       </p>
                     </li>
                   ))}
@@ -1055,6 +1062,18 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                     <span className="text-stone-400">—</span>
                   )}
                   <EditDeliveryTime orderId={order.id} name={name} deliveryTime={order.deliveryTime} />
+                </dd>
+              </div>
+              {/* The place the customer sent on WhatsApp: always there, so it can be pasted here. */}
+              <div className={detail} data-order-pin>
+                <dt className="text-stone-500">Pin location</dt>
+                <dd>
+                  <PinLocation
+                    orderId={order.id}
+                    name={name}
+                    pin={order.pinLocation}
+                    exact={order.pinLat !== null && order.pinLon !== null ? { lat: order.pinLat, lon: order.pinLon } : null}
+                  />
                 </dd>
               </div>
               {order.giftNote && (

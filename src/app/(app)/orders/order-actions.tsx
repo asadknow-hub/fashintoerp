@@ -24,6 +24,7 @@ import {
   setOrderStar,
 } from "./actions";
 import { EditDeliveryTime } from "./delivery-time-edit";
+import { PinLocation } from "./pin-edit";
 import { EditInstruction } from "./instruction-edit";
 import { deleteOwnAwb, printOwnAwb } from "./own-awb-actions";
 
@@ -142,6 +143,10 @@ export type OrderFacts = {
   instruction: string | null;
   // When the customer wants the parcel, as it was said.
   deliveryTime: string | null;
+  // The place the customer sent on WhatsApp, and its exact point when it
+  // says one.
+  pin: string | null;
+  pinAt: { lat: number; lon: number } | null;
   // What is in it, product by product: ["Linen Shirt", ["1 M Black", "2 S White"]].
   products: [string, string[]][];
   // The COD as a plain number ("159.00"), nothing when it was paid beforehand.
@@ -1319,6 +1324,12 @@ function Facts({ order, facts }: { order: OrderCard; facts: OrderFacts }) {
             {facts.deliveryTime ?? <span className="font-normal text-stone-400">—</span>}
             {facts.deliveryTime && <CopyButton text={facts.deliveryTime} label="delivery time" />}
             <EditDeliveryTime orderId={order.id} name={order.name} deliveryTime={facts.deliveryTime} />
+          </dd>
+        </div>
+        <div className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-2 py-1.5" data-facts-pin>
+          <dt className="text-xs leading-5 text-stone-500">Pin location</dt>
+          <dd className="min-w-0 font-semibold break-words">
+            <PinLocation orderId={order.id} name={order.name} pin={facts.pin} exact={facts.pinAt} />
           </dd>
         </div>
         {order.gift && (

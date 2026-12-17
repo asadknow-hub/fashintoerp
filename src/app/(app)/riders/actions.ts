@@ -3,7 +3,7 @@
 import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { ActionState } from "@/components/action-form";
 import { db, type Tx } from "@/db";
-import { auditLog, customers, deliveryCompanies, orderItems, orders, products, riderHandovers, users, variants } from "@/db/schema";
+import { auditLog, customers, deliveryCompanies, orderItems, orderNotes, orders, products, riderHandovers, users, variants } from "@/db/schema";
 import { audit } from "@/lib/audit";
 import { requireDesk } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
@@ -610,6 +610,49 @@ async function riderOrder(tx: Tx, orderId: string) {
   return { ...order, name: orderName(order.ref, order.number), rider: order.rider ?? "the rider" };
 }
 const GONE = { error: "This order is no longer with a rider. Look at the list again." };
+
+// The office answers a rider about an order (it was escalated: "Customer
+// not answering"): a note the rider sees on their screen. With `handBack`,
+// the order goes back to the rider: no longer Escalated.
+export async function officeRiderReply(orderId: string, bodyTyped: string, handBack: boolean): Promise<ActionState> {
+  const user = await requireDesk();
+  if (!isUuid(String(orderId))) return { error: "Order not found." };
+  const body = String(bodyTyped ?? "")
+    .replace(/[\u0000-\u0008\u000b-\u001f]/g, " ")
+    .replace(/[ \t]+/g, " ")
+    .trim()
+    .slice(0, 1000);
+  if (!body) {
+    return { error: handBack ? "Write what the rider should know, for example: Customer will be home after 6 pm." : "Write the note first." };
+  }
+  let done: { name: string; rider: string } | null = null;
+  try {
+    await db.transaction(async (tx) => {
+      const order = await riderOrder(tx, orderId);
+      await tx.insert(orderNotes).values({ orderId, body, userId: user.id, userName: user.name, forRider: true });
+      if (handBack) await tx.update(orders).set({ riderEscalatedAt: null }).where(eq(orders.id, orderId));
+      done = { name: order.name, rider: order.rider };
+    });
+  } catch (err) {
+    if (err instanceof NotThere) {
+      pagesChanged();
+      return GONE;
+    }
+    throw err;
+  }
+  const said = done as { name: string; rider: string } | null;
+  if (said) {
+    await audit(user, {
+      area: "orders",
+      action: handBack ? "order.rider_handed_back" : "order.rider_reply",
+      subject: `Order ${said.name}`,
+      summary: handBack ? `Handed it back to ${said.rider}: ${body}` : `Wrote to ${said.rider}: ${body}`,
+      orderId,
+    });
+  }
+  pagesChanged();
+  return { ok: handBack ? `Handed back to ${said?.rider ?? "the rider"}.` : "Sent to the rider." };
+}
 
 // The rider said the order could not be delivered, and that was not so (or
 // is settled): the report is taken off, and the order is out for delivery

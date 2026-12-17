@@ -453,7 +453,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await sForm.locator('button:has-text("Save")').click();
     await sForm.waitFor({ state: "detached" });
     const sSaved = sql(`select c.phone || '|' || o.instruction from orders o join customers c on c.id = o.customer_id where o.id = '${kept}'`);
-    check("staff: can correct every detail of an order, but not delete it", sFields === "ref,orderDate,cod,shippingFee,name,phone,phone2,country,city,area,street,instruction,deliveryTimeAsked,deliveryTime,giftAsked,giftNote" && sDelete === 0 && sSaved === "0551230012|Call before coming" && (await main(staff).locator('button[aria-label="Edit customer and shipping details"]').count()) === 1, sFields + " / " + sDelete + " / " + sSaved);
+    check("staff: can correct every detail of an order, but not delete it", sFields === "ref,orderDate,cod,shippingFee,name,phone,phone2,country,city,area,street,instruction,deliveryTimeAsked,deliveryTime,pinAsked,pin,giftAsked,giftNote" && sDelete === 0 && sSaved === "0551230012|Call before coming" && (await main(staff).locator('button[aria-label="Edit customer and shipping details"]').count()) === 1, sFields + " / " + sDelete + " / " + sSaved);
     const stockWas = Number(sql("select stock from variants where sku = 'LS-BLA-S'"));
     await main(staff).locator('[data-order-items] button:has-text("Edit items")').click();
     const sBox = staff.locator("[data-items-editor]:visible");
@@ -1891,12 +1891,38 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await card(a).locator("[data-rider-pick]").click();
     await settled(a, "out");
     check("riders: 'Picked up' marks the order dispatched", order(a, "status || '|' || (dispatched_at is not null)") === "shipped|true");
+    const deliveryLook = `${await flat(card(a).locator("[data-rider-deliver]"))}|${(await card(a).locator("[data-rider-deliver]").getAttribute("class")).includes("bg-emerald-50")}|${await flat(card(a).locator("[data-rider-number]"))}`;
     await card(a).locator("[data-rider-deliver]").click();
+    const markText = await flat(card(a).locator("[data-rider-delivered-form] button[type=submit]"));
+    check("riders: the card shows its order number big, and the button is Delivery (light green) then Mark as Delivered", deliveryLook === `Delivery|true|${ref(a)}` && markText === "Mark as Delivered", deliveryLook + " " + markText);
     const typed = await card(a).locator('input[aria-label="Cash you collected"]').inputValue();
     await card(a).locator("[data-rider-delivered-form] button[type=submit]").click();
     await settled(a, "delivered");
     check("riders: 'Delivered' records the cash collected and what the delivery costs", Number(typed) === due && order(a, "status || '|' || rider_cash || '|' || delivery_charge") === `delivered|${due.toFixed(2)}|10.00`, typed + " " + order(a, "status || '|' || rider_cash || '|' || delivery_charge"));
     check("riders: the cash is with the rider", (await flat(rider.locator("[data-rider-holds]"))) === aed(due), await flat(rider.locator("[data-rider-holds]")));
+    check("riders: a delivered order turns green", (await card(a).locator("[data-rider-done]").count()) === 1 && (await card(a).getAttribute("class")).includes("border-emerald-500"));
+
+    // A note, and Escalate: the office reaches the customer and hands it back.
+    await card(b).locator("[data-rider-note]").click();
+    await card(b).locator('[data-rider-talk-form="note"] textarea').fill("Gate code 4411");
+    await card(b).locator("[data-rider-talk-send]").click();
+    await card(b).locator('[data-rider-note-line="mine"]').waitFor();
+    await card(b).locator("[data-rider-escalate]").click();
+    await card(b).locator('[data-rider-help="Customer not answering"]').click();
+    await card(b).locator("[data-rider-talk-send]").click();
+    await card(b).locator("[data-rider-escalated]").waitFor();
+    check("riders: a rider adds notes, and escalates an order to the office", order(b, "(rider_escalated_at is not null)::text") === "true" && sql(`select string_agg(body, '|' order by created_at) from order_notes where for_rider and order_id = (select id from orders where tracking_number = '${ref(b)}')`) === "Gate code 4411|Customer not answering" && (await card(b).locator("[data-rider-escalate]").isDisabled()));
+    await staff.goto(BASE + "/riders");
+    const help = staff.locator(`main:visible [data-escalation="${ref(b)}"]`);
+    await help.waitFor();
+    const helpText = await flat(help);
+    check("riders: the office sees the escalated order with the rider's notes and the customer's number", helpText.includes("Customer not answering") && helpText.includes("Gate code 4411") && (await help.locator("[data-escalation-call]").count()) >= 1 && (await help.locator("[data-escalation-back]").isDisabled()), helpText);
+    await help.locator("button:has-text('Customer will be home later today')").click();
+    await help.locator("[data-escalation-back]").click();
+    await help.waitFor({ state: "detached" });
+    await rider.reload();
+    await card(b).locator('[data-rider-note-line="office"]').waitFor();
+    check("riders: handed back, the rider sees what the office found out, and it is no longer escalated", order(b, "(rider_escalated_at is null)::text") === "true" && (await flat(card(b).locator('[data-rider-note-line="office"]'))).includes("Customer will be home later today") && (await card(b).locator("[data-rider-escalated]").count()) === 0);
 
     // Not delivered: the office is told.
     await card(b).locator("[data-rider-pick]").click();
@@ -3053,6 +3079,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       // pop-up, and by a gift icon on its card.
       {
         let refused = "";
+        let pinSaid = "";
         const g = await newOrder(staff, "Gift Customer", "+971501110031", [["White", "M", 1]], null, async (page) => {
           const box = page.locator("[data-gift]:visible");
           const closed = await box.locator('input[name="giftNote"]').count();
@@ -3064,9 +3091,19 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
           await box.locator('select[name="giftSize"]').selectOption("M");
           // (When the customer wants it, typed on Create Order too.)
           await page.locator("[name=deliveryTime]:visible").fill("  After   6 PM ");
+          // (And the place the customer sent on WhatsApp: a wrong one is said at once.)
+          await page.locator("[name=pin]:visible").fill("near the big mall");
+          pinSaid = await flat(page.locator("[data-pin-check]:visible"));
+          await page.locator("[name=pin]:visible").fill("Location: https://maps.google.com/?q=25.0805%2C55.1403");
+          pinSaid += "|" + (await flat(page.locator("[data-pin-check]:visible")));
         });
         check("gift: Create Order has a tick 'Add a gift' that opens a box for the gift and a size from XS to XXL, and asks what the gift is", refused === '0|Write what the gift is, or untick "Add a gift".|No size,XS,S,M,L,XL,XXL', refused);
         const onPage = await flat(main(staff).locator("[data-order-gift]"));
+        check("pin: Create Order has a Pin location box; what is pasted from WhatsApp is checked at once and kept with its exact place",
+          pinSaid === "That is not a map location. Paste the location link from WhatsApp or Google Maps.|✓ Exact place found. Check it on the map" &&
+            order(g, "pin_location || '|' || pin_lat || '|' || pin_lon") === "https://maps.google.com/?q=25.0805%2C55.1403|25.0805|55.1403" &&
+            (await main(staff).locator("[data-order-pin] [data-pin-open]").getAttribute("href")) === "https://www.google.com/maps/search/?api=1&query=25.0805,55.1403",
+          pinSaid + " " + order(g, "pin_location || '|' || pin_lat || '|' || pin_lon"));
         check("gift: it is saved on the order and said on its page", order(g, "gift_note || '|' || gift_size") === "Silk scarf|M" && onPage === "Gift Silk scarf (size M)", order(g, "gift_note || '|' || gift_size") + " " + onPage);
         {
           // The customer's delivery time typed on Create Order: on the order, and printed on its AWB.
@@ -3632,9 +3669,9 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
 
     // The rider is in Ras Al Khaimah, and lets the map know where they are when asked.
     const road = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, geolocation: { latitude: 25.8, longitude: 55.975 }, permissions: ["geolocation"] });
-    // The pictures of the streets come from OpenStreetMap: not fetched in a test.
+    // The pictures of the streets come from Esri: not fetched in a test.
     let tiles = 0;
-    await road.route(/tile\.openstreetmap\.org/, (route) => {
+    await road.route(/arcgisonline\.com/, (route) => {
       tiles++;
       return route.fulfill({ contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64") });
     });
@@ -3648,6 +3685,13 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await rider.waitForURL(BASE + "/rider");
     const button = rider.locator("[data-rider-map]");
     await button.waitFor();
+    // "Map" at the top of the strip puts the orders in map order; again, back to the rider's own.
+    const railOrder = () => rider.locator("[data-rail-pill]").evaluateAll((all) => all.map((pill) => pill.dataset.railName));
+    const ownOrder = await railOrder();
+    await rider.locator("[data-rail-route]").click();
+    await rider.locator("[data-route-on]").waitFor();
+    const mapOrder = await railOrder();
+    const starred = await rider.locator("[data-rider-card]:has([data-rider-star])").evaluateAll((all) => all.map((card) => card.dataset.riderOrder));
     const says = await flat(button);
     await button.click();
     const sheet = rider.locator("[data-rider-map-sheet]");
@@ -3660,6 +3704,22 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     const readList = () => sheet.locator("[data-map-stop]").evaluateAll((rows) => rows.map((row) => ({ key: row.dataset.mapStop, name: row.dataset.mapName, number: Number(row.dataset.mapNumber), text: row.innerText.replace(/\s+/g, " ").trim() })));
     const pins = await readPins();
     const list = await readList();
+    {
+      // the strip follows the numbers of the map's stops (within each list; starred ones stay first)
+      const stopOf = await sheet.locator("[data-map-stop]").evaluateAll((rows) => Object.fromEntries(rows.flatMap((row) => [...row.querySelectorAll("[data-map-orders] b")].map((b) => [b.innerText.trim(), Number(row.dataset.mapNumber)]))));
+      const lists = await rider.locator("[data-rail-list]").evaluateAll((all) => all.map((list) => [...list.querySelectorAll("[data-rail-pill]")].map((pill) => pill.dataset.railName)));
+      const follows = lists.every((names) => {
+        const numbers = names.filter((name) => !starred.includes(name)).map((name) => stopOf[name] ?? Infinity);
+        return numbers.every((n, i) => i === 0 || numbers[i - 1] <= n);
+      });
+      check("rider map: Map on the strip puts the orders in the order of the map's stops", follows && [...mapOrder].sort().join() === [...ownOrder].sort().join() && mapOrder.length > 1, JSON.stringify({ ownOrder, mapOrder, stopOf }));
+      // (back to the rider's own order for what follows)
+      await rider.evaluate(() => {
+        window.localStorage.removeItem("rider-route-order");
+        window.dispatchEvent(new Event("rider-route-order"));
+      });
+      await rider.locator("[data-route-on]").waitFor({ state: "detached" });
+    }
     const offText = await flat(sheet.locator("[data-map-off]"));
     const onMap = pins.reduce((sum, pin) => sum + pin.count, 0);
     check("rider map: the button says how many deliveries at how many stops; every delivery is at a pin of the map, or listed as not on it",
@@ -3733,7 +3793,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     check("location: a rider turns on “Share my location”, and the phone's place is sent to the office", offAtFirst && place() === "25.800,55.975", place());
     // The Logistics Manager opens the Riders page and its Map view.
     const office = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-    await office.route(/tile\.openstreetmap\.org/, (route) => route.fulfill({ contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64") }));
+    await office.route(/arcgisonline\.com/, (route) => route.fulfill({ contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64") }));
     const lm = await office.newPage();
     lm.on("pageerror", (err) => errors.push(String(err)));
     lm.on("console", (m) => m.type() === "error" && errors.push(m.text() + (m.location()?.url ? " @ " + m.location().url : "")));
@@ -4096,6 +4156,100 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
 
     sql(`delete from audit_log where order_id = '${t1}'`);
     sql(`delete from orders where id = '${t1}'`);
+    sql(`delete from customers where id = '${who}'`);
+  }
+
+  /* ---------- An order's pin location: pasted on the order page, in Edit Order and on the board; the rider opens it ---------- */
+  {
+    const who = sql("insert into customers (name, phone) values ('Pin Customer', '0501119602') returning id").split("\n")[0];
+    const piece = sql("select id from variants order by sku limit 1");
+    const p1 = sql(`insert into orders (customer_id, payment, total, cod_amount, tracking_number, country, city, area, street) values ('${who}', 'cod', 99, 99, 'FO996002', 'United Arab Emirates', 'Dubai', 'Dubai Marina', 'Tower 1') returning id`).split("\n")[0];
+    sql(`insert into order_items (order_id, variant_id, quantity, unit_price) values ('${p1}', '${piece}', 1, 99)`);
+    const pin = () => order(p1, "coalesce(pin_location, '-') || '|' || coalesce(pin_lat::text, '-') || '|' || coalesce(pin_lon::text, '-')");
+    const history = () => sql(`select coalesce(string_agg(summary, ' / ' order by at), '') from audit_log where order_id = '${p1}' and summary like '%pin location%'`);
+    const ask = boss.locator("[data-ask]");
+    const paste = async (place, text) => {
+      await place.locator("[data-edit-pin]").click();
+      await ask.waitFor();
+      await ask.locator("[data-ask-input]").fill(text);
+      await ask.locator("[data-ask-yes]").click();
+    };
+
+    // The order page: empty at first; a link that is not a map is turned down.
+    await boss.goto(`${BASE}/orders/${p1}`);
+    const row = main(boss).locator("[data-order-pin]");
+    await row.waitFor();
+    const empty = await flat(row);
+    await paste(row, "https://example.com/?q=25.1,55.2");
+    const sure = boss.locator("[role=alertdialog]:visible");
+    await sure.waitFor();
+    const refused = await flat(sure);
+    await sure.locator("[data-ask-yes]").click();
+    await sure.waitFor({ state: "detached" });
+    // A Google Maps place link: the exact point is read out of it.
+    await paste(row, "https://www.google.com/maps/place/Marina+Walk/@25.0790,55.1380,17z/data=!3m1!4b1!4m6!3m5!8m2!3d25.0791!4d55.1389");
+    await row.locator("[data-pin-open]").waitFor();
+    const href = await row.locator("[data-pin-open]").getAttribute("href");
+    check("pin: the order page has a Pin location, pasted with its pencil; only map links are taken; the order's history says so",
+      empty === "Pin location —" && refused.includes("That is not a map location.") && pin().endsWith("|25.0791|55.1389") && href === "https://www.google.com/maps/search/?api=1&query=25.0791,55.1389" && history().startsWith("Edited: pin location empty → https://www.google.com/maps/place/"),
+      [empty, refused, pin(), href, history()].join(" | "));
+
+    // Edit Order has it too: two numbers alone are a place as well.
+    await main(boss).locator('button[aria-label="Edit this order"]').click();
+    const form = boss.locator("[data-edit-order]:visible");
+    await form.waitFor();
+    const inForm = await form.locator("[name=pin]").inputValue();
+    await form.locator("[name=pin]").fill("25.2048, 55.2708");
+    await form.locator('button:has-text("Save")').click();
+    await form.waitFor({ state: "detached" });
+    await row.locator('[data-pin-location="25.2048,55.2708"]').waitFor();
+    check("pin: Edit Order shows it and saves a new one",
+      inForm.startsWith("https://www.google.com/maps/place/") && pin() === "25.2048,55.2708|25.2048|55.2708" && /pin location https:\/\/www\.google\.com\/maps\/place\/.* → 25\.2048,55\.2708/.test(history()),
+      [inForm, pin(), history()].join(" | "));
+
+    // The board's pop-up: there too, and emptied with its pencil.
+    await boss.goto(`${BASE}/orders?view=board&q=FO996002`);
+    const card = boss.locator('[data-board]:visible [data-card]:has-text("FO996002")');
+    await card.waitFor();
+    await card.locator('button[aria-label="Open order FO996002"]').click();
+    const peek = dialog(boss);
+    const fact = peek.locator("[data-facts-pin]");
+    await fact.waitFor();
+    const inPopup = `${await flat(fact)}|${await fact.locator("[data-pin-open]").getAttribute("href")}`;
+    // A short link from Google Maps is kept as it is (Google may say its place, or not).
+    await paste(fact, "https://maps.app.goo.gl/TestPinLink123");
+    await fact.locator('[data-pin-location="https://maps.app.goo.gl/TestPinLink123"]').waitFor();
+    const shortOne = `${await fact.locator("[data-pin-open]").getAttribute("href")}|${order(p1, "pin_location")}`;
+    await peek.locator('button:has-text("Close")').click();
+    await peek.waitFor({ state: "hidden" });
+    check("pin: the board's pop-up shows it with Open pin, and a Google Maps short link is kept as it is",
+      inPopup === "Pin location Open pin|https://www.google.com/maps/search/?api=1&query=25.2048,55.2708" &&
+        (shortOne === "https://maps.app.goo.gl/TestPinLink123|https://maps.app.goo.gl/TestPinLink123" || /^https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=[\d.-]+,[\d.-]+\|https:\/\/maps\.app\.goo\.gl\/TestPinLink123$/.test(shortOne)),
+      [inPopup, shortOne].join(" | "));
+
+    // The rider: the card's Pin button opens the customer's own place, and
+    // the rider's map puts the order on it.
+    sql(`update orders set pin_location = '25.2048,55.2708', pin_lat = 25.2048, pin_lon = 55.2708, status = 'shipped', portal_at = now(), dispatched_at = now(), rider_id = (select id from users where email = 'bilal.rider@example.com'), rider_name = 'Bilal Rider' where id = '${p1}'`);
+    const road = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const rider = await road.newPage();
+    rider.on("pageerror", (err) => errors.push(String(err)));
+    await rider.goto(BASE + "/login");
+    await rider.fill("[name=email]", "bilal.rider@example.com");
+    await rider.fill("[name=password]", "rider-pass-123");
+    await rider.click("button[type=submit]");
+    await rider.waitForURL(BASE + "/rider");
+    const pinned = rider.locator('[data-rider-order="FO996002"]');
+    await pinned.waitFor();
+    const riderPin = `${await flat(pinned.locator("[data-rider-pin]"))}|${await pinned.locator("[data-rider-pin]").getAttribute("href")}`;
+    const others = await rider.locator('[data-rider-order]:not([data-rider-order="FO996002"]) [data-rider-pin]').count();
+    await road.close();
+    check("pin: the rider's card has a Pin button that opens the customer's own place; orders without a pin keep Map",
+      riderPin === "Pin|https://www.google.com/maps/search/?api=1&query=25.2048,55.2708" && others === 0,
+      `${riderPin} ${others}`);
+
+    sql(`delete from audit_log where order_id = '${p1}'`);
+    sql(`delete from order_items where order_id = '${p1}'`);
+    sql(`delete from orders where id = '${p1}'`);
     sql(`delete from customers where id = '${who}'`);
   }
 

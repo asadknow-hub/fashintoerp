@@ -5,7 +5,7 @@ import { customers, orders, riderPlaces, users } from "@/db/schema";
 import { formatDateTime, orderName } from "@/lib/format";
 import { ridersMapPulse } from "@/lib/pulse";
 import { RIDER_COLOURS as COLOURS, riderOrder } from "@/lib/riders";
-import { areaSpot } from "@/lib/uae-areas";
+import { orderSpot } from "@/lib/uae-areas";
 import { type MapRider, RidersMap } from "./riders-map";
 
 // (One colour for each rider, the same on their pin, their stops and their
@@ -48,6 +48,8 @@ export async function RidersMapView({ timezone }: { timezone: string }) {
         area: orders.area,
         street: orders.street,
         address: orders.shippingAddress,
+        pinLat: orders.pinLat,
+        pinLon: orders.pinLon,
         failedAt: orders.riderFailedAt,
         customer: customers.name,
       })
@@ -83,7 +85,7 @@ export async function RidersMapView({ timezone }: { timezone: string }) {
     const stops = new Map<string, MapRider["stops"][number]>();
     let off = 0;
     for (const row of mine) {
-      const spot = areaSpot(row.city, row.area, row.street ?? row.address);
+      const spot = orderSpot(row);
       if (!spot) {
         off += 1;
         continue;

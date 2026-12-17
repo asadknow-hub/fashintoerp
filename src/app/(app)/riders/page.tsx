@@ -5,7 +5,7 @@ import { Live } from "@/components/live";
 import { IntentLink as Link } from "@/components/intent-link";
 import { Badge, Block, Empty, PageHeader } from "@/components/ui";
 import { db } from "@/db";
-import { customers, orders, riderHandovers } from "@/db/schema";
+import { customers, orderNotes, orders, riderHandovers } from "@/db/schema";
 import { requireDesk } from "@/lib/auth";
 import { formatDateTime, formatMoney, orderName } from "@/lib/format";
 import { builtAt, heldPage } from "@/lib/page-life";
@@ -13,6 +13,7 @@ import { ridersPulse } from "@/lib/pulse";
 import { cameBackUnsettled, riderCashSql } from "@/lib/riders";
 import { manages } from "@/lib/roles";
 import { getPrefs } from "@/lib/settings";
+import { type Escalation, Escalations } from "./escalations";
 import { RidersMapView } from "./map-view";
 import { RiderOrders } from "./rider-orders";
 import { HandoverButtons, ReceiveCash } from "./riders-controls";
@@ -198,6 +199,84 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
       .orderBy(asc(orders.cancelledAt), asc(orders.number))
       .limit(2000),
   ]);
+  // The orders riders escalated, with the notes between them and the office.
+  const escalatedRows = await db
+    .select({
+      id: orders.id,
+      number: orders.number,
+      ref: orders.trackingNumber,
+      rider: orders.riderName,
+      city: orders.city,
+      area: orders.area,
+      street: orders.street,
+      payment: orders.payment,
+      codAmount: orders.codAmount,
+      exchangeOfId: orders.exchangeOfId,
+      phone2: orders.phone2,
+      at: orders.riderEscalatedAt,
+      pin: orders.pinLocation,
+      pinLat: orders.pinLat,
+      pinLon: orders.pinLon,
+      customer: customers.name,
+      phone: customers.phone,
+    })
+    .from(orders)
+    .innerJoin(customers, eq(customers.id, orders.customerId))
+    .where(
+      and(
+        isNotNull(orders.riderId),
+        isNotNull(orders.riderEscalatedAt),
+        inArray(orders.status, ["confirmed", "packed", "shipped"]),
+      ),
+    )
+    .orderBy(asc(orders.riderEscalatedAt))
+    .limit(100);
+  const escalatedNotes = escalatedRows.length
+    ? await db
+        .select({
+          orderId: orderNotes.orderId,
+          body: orderNotes.body,
+          userName: orderNotes.userName,
+          userId: orderNotes.userId,
+          createdAt: orderNotes.createdAt,
+          role: sql<string | null>`(select u.role from users u where u.id = ${orderNotes.userId})`,
+        })
+        .from(orderNotes)
+        .where(
+          and(
+            inArray(
+              orderNotes.orderId,
+              escalatedRows.map((row) => row.id),
+            ),
+            eq(orderNotes.forRider, true),
+          ),
+        )
+        .orderBy(asc(orderNotes.createdAt))
+    : [];
+  const escalations: Escalation[] = escalatedRows.map((row) => {
+    const due = row.payment === "cod" || row.exchangeOfId ? Number(row.codAmount) : 0;
+    return {
+      id: row.id,
+      name: orderName(row.ref, row.number),
+      rider: row.rider ?? "the rider",
+      customer: row.customer,
+      phones: [row.phone, row.phone2].filter((one): one is string => !!one),
+      place: [row.street, row.area, row.city].filter(Boolean).join(", "),
+      pin: row.pin,
+      pinAt: row.pinLat !== null && row.pinLon !== null ? { lat: row.pinLat, lon: row.pinLon } : null,
+      due: due > 0 ? `Collect ${formatMoney(due, currency)}` : "Paid: nothing to collect",
+      since: row.at ? formatDateTime(row.at, timezone) : "",
+      notes: escalatedNotes
+        .filter((note) => note.orderId === row.id)
+        .map((note) => ({
+          who: note.userName,
+          body: note.body,
+          when: formatDateTime(note.createdAt, timezone),
+          rider: note.role === "rider",
+        })),
+    };
+  });
+
   // The cancelled orders still to settle, by rider; the ones paid, by handover.
   const toSettle = new Map<string, typeof cameBack>();
   const paidBack = new Map<string, typeof cameBack>();
@@ -272,6 +351,7 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
       {/* What riders do on their phones shows here by itself within seconds. */}
       <Live of="riders" stamp={stamp} every={30000} />
       {head}
+      <Escalations list={escalations} />
 
       {riders.length === 0 ? (
         <Empty title="No riders yet">

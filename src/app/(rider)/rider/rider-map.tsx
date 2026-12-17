@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Modal } from "@/components/modal";
 import { type Point, visitOrder } from "@/lib/route";
 import type { RiderOrderCard } from "./rider-screen";
+import { MAP_ATTRIBUTION, MAP_TILES, MAP_TILES_MAX_ZOOM } from "@/lib/map-tiles";
 
 // The rider's deliveries on a street map: a numbered pin for each place to
 // go to, in the order that makes the way round short, the same places as a
@@ -90,6 +91,38 @@ const remember = (on: boolean) => {
   }
 };
 
+// Where the rider last was when the map found them (kept for half an hour),
+// so the list in route order starts from there too.
+const PLACE = "rider-map-place";
+export function lastPlace(): Point | null {
+  try {
+    const kept = JSON.parse(window.localStorage.getItem(PLACE) ?? "null") as (Point & { at: number }) | null;
+    return kept && Date.now() - kept.at < 30 * 60_000 ? { lat: kept.lat, lon: kept.lon } : null;
+  } catch {
+    return null;
+  }
+}
+const keepPlace = (point: Point | null) => {
+  try {
+    if (point) window.localStorage.setItem(PLACE, JSON.stringify({ ...point, at: Date.now() }));
+    else window.localStorage.removeItem(PLACE);
+  } catch {
+    // Nothing to keep it in.
+  }
+};
+
+// Each order's place in the round, as the map numbers the stops: the
+// orders of one stop together, in the order to go to them. Orders with no
+// place on the map are not in it.
+export function routeRanks(cards: RiderOrderCard[], start: Point | null): Map<string, number> {
+  const { stops } = stopsOf(cards);
+  const ranks = new Map<string, number>();
+  visitOrder(stops, start).forEach((index, place) => {
+    for (const card of stops[index].cards) ranks.set(card.id, place);
+  });
+  return ranks;
+}
+
 export function RiderMap({ cards }: { cards: RiderOrderCard[] }) {
   const [open, setOpen] = useState(false);
   const { stops, off, later } = useMemo(() => stopsOf(cards), [cards]);
@@ -148,6 +181,7 @@ function MapSheet({ stops, off, later }: { stops: Stop[]; off: RiderOrderCard[];
     setRefused(false);
     const found = (place: GeolocationPosition) => {
       setMe({ lat: place.coords.latitude, lon: place.coords.longitude });
+      keepPlace({ lat: place.coords.latitude, lon: place.coords.longitude });
       setAsking(false);
       remember(true);
     };
@@ -205,6 +239,7 @@ function MapSheet({ stops, off, later }: { stops: Stop[]; off: RiderOrderCard[];
             onClick={() => {
               if (me) {
                 setMe(null);
+                keepPlace(null);
                 remember(false);
               } else locate();
             }}
@@ -370,10 +405,7 @@ function StreetsMap({
       if (gone || !holder.current) return;
       const L = (leaflet as { default?: typeof import("leaflet") }).default ?? leaflet;
       map = L.map(holder.current, { zoomControl: true });
-      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        maxZoom: 18,
-        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors',
-      }).addTo(map);
+      L.tileLayer(MAP_TILES, { maxZoom: MAP_TILES_MAX_ZOOM, attribution: MAP_ATTRIBUTION }).addTo(map);
       map.attributionControl.setPrefix(false);
       made.current = { L, map, layer: L.layerGroup().addTo(map) };
       setReady(true);

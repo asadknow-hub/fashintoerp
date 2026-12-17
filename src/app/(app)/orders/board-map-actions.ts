@@ -7,7 +7,7 @@ import { itemsInside } from "@/lib/awb";
 import { requireDesk } from "@/lib/auth";
 import { formatMoney, isUuid, orderName } from "@/lib/format";
 import { ridersToChoose } from "@/lib/riders";
-import { addressClash, areaSpot } from "@/lib/uae-areas";
+import { addressClash, orderSpot } from "@/lib/uae-areas";
 import { setOrderProgress } from "./actions";
 
 // "Map" on the Order Board: the orders nobody has yet (the lists New and
@@ -72,6 +72,8 @@ export async function boardMapState(): Promise<BoardMapState> {
         address: orders.shippingAddress,
         holdAt: orders.packHoldAt,
         deliveryTime: orders.deliveryTime,
+        pinLat: orders.pinLat,
+        pinLon: orders.pinLon,
         customer: customers.name,
       })
       .from(orders)
@@ -92,7 +94,7 @@ export async function boardMapState(): Promise<BoardMapState> {
   );
   const spots = new Map<string, MapSpot>();
   const list = found.map((order): MapOrder => {
-    const spot = areaSpot(order.city, order.area, order.street ?? order.address);
+    const spot = orderSpot(order);
     const key = spot ? `${spot.lat.toFixed(5)},${spot.lon.toFixed(5)}` : null;
     if (spot && key && !spots.has(key)) spots.set(key, { key, ...spot });
     const cod = order.payment === "cod" || order.exchangeOfId ? Number(order.codAmount) : 0;

@@ -9,6 +9,7 @@ import { confirmBox } from "@/components/ask";
 import { Modal } from "@/components/modal";
 import { awbPicked, setAwbSelect } from "./awb-select";
 import { assignFromMap, type BoardMapState, boardMapState, type MapOrder, type MapSpot } from "./board-map-actions";
+import { MAP_ATTRIBUTION, MAP_TILES, MAP_TILES_MAX_ZOOM } from "@/lib/map-tiles";
 
 const few = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -491,10 +492,7 @@ function Streets({
       if (gone || !holder.current) return;
       const L = (leaflet as { default?: typeof import("leaflet") }).default ?? leaflet;
       map = L.map(holder.current, { zoomControl: true });
-      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        maxZoom: 18,
-        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors',
-      }).addTo(map);
+      L.tileLayer(MAP_TILES, { maxZoom: MAP_TILES_MAX_ZOOM, attribution: MAP_ATTRIBUTION }).addTo(map);
       map.attributionControl.setPrefix(false);
       // Nothing to show yet: the whole of the UAE.
       map.setView([24.9, 55.0], 7, { animate: false });

@@ -359,6 +359,9 @@ export default async function OrdersPage({
         ref: orders.trackingNumber,
         instruction: orders.instruction,
         deliveryTime: orders.deliveryTime,
+        pinLocation: orders.pinLocation,
+        pinLat: orders.pinLat,
+        pinLon: orders.pinLon,
         // The latest note on the order.
         notes: sql<string | null>`(
           select n.body from order_notes n
@@ -703,6 +706,8 @@ export default async function OrdersPage({
         address: row.shippingAddress,
         instruction: row.instruction,
         deliveryTime: row.deliveryTime,
+        pin: row.pinLocation,
+        pinAt: row.pinLat !== null && row.pinLon !== null ? { lat: row.pinLat, lon: row.pinLon } : null,
         products: [...(contents.get(row.id)?.products ?? [])],
         codPlain:
           row.payment === "cod" || row.exchangeOfId ? Number(row.codAmount).toFixed(2) : null,

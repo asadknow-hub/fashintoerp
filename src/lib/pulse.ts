@@ -25,7 +25,8 @@ export const riderPulse = (riderId: string) =>
             || coalesce(o.rider_failed_at::text, '') || coalesce(o.instruction, '') || coalesce(o.delivery_time, '')
             || coalesce(o.rider_scheduled_for::text, '') || (o.rider_messaged_at is not null)::text
             || (o.rider_messaged2_at is not null)::text || coalesce(o.rider_sort::text, '')
-            || (o.starred_at is not null)::text
+            || (o.starred_at is not null)::text || coalesce(o.rider_escalated_at::text, '') || coalesce(o.pin_location, '')
+            || (select count(*)::text from order_notes n where n.order_id = o.id and n.for_rider)
             || coalesce(o.city, '') || coalesce(o.area, '') || coalesce(o.street, '') || coalesce(o.phone2, '')
             || coalesce((select c.name || coalesce(c.phone, '') from customers c where c.id = o.customer_id), '')
             || coalesce((select string_agg(i.variant_id::text || ':' || i.quantity::text, ';' order by i.id) from order_items i where i.order_id = o.id), ''),
@@ -48,7 +49,8 @@ export const ridersPulse = () =>
       coalesce((
         select string_agg(
           o.id::text || o.status || o.rider_id::text || coalesce(o.rider_failed_at::text, '')
-            || coalesce(o.rider_scheduled_for::text, ''),
+            || coalesce(o.rider_scheduled_for::text, '') || coalesce(o.rider_escalated_at::text, '') || coalesce(o.pin_location, '')
+            || (select count(*)::text from order_notes n where n.order_id = o.id and n.for_rider),
           ',' order by o.id)
         from orders o
         where o.rider_id is not null and o.status in ('confirmed', 'packed', 'shipped')

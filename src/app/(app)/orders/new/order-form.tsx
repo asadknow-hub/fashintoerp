@@ -13,6 +13,7 @@ import {
   Globe,
   Hash,
   MapPin,
+  MapPinned,
   Minus,
   Package,
   Plus,
@@ -56,6 +57,7 @@ import { areaChoices, areaSearch } from "@/lib/area-names";
 import { COUNTRIES, DEFAULT_COUNTRY, UAE_AREAS, UAE_CITIES } from "@/lib/locations";
 import { type HeldPiece, piecesOf, piecesPicked } from "@/lib/held";
 import { pieceCost } from "@/lib/offer";
+import { pinHref, readPin } from "@/lib/pin";
 import { PiecePicker } from "../order-actions";
 import {
   createOrder,
@@ -133,6 +135,47 @@ const noCustomer = (name = "", phone = ""): Customer => ({
   area: "",
   street: "",
 });
+
+// The place the customer sent on WhatsApp ("Location"), pasted as it came.
+// It says at once whether the exact spot was found in it.
+function PinField({ value, onChange }: { value: string; onChange: (pin: string) => void }) {
+  const read = readPin(value);
+  const href = "error" in read ? null : pinHref(read.pin, read.point);
+  return (
+    <label className="mt-4 block max-sm:mt-2.5" data-order-pin-field>
+      <Label>Pin location</Label>
+      <IconBox icon={MapPinned}>
+        <input
+          name="pin"
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          maxLength={1000}
+          autoComplete="off"
+          placeholder="Paste the location the customer sent on WhatsApp (optional)"
+          className={inside}
+        />
+      </IconBox>
+      {value.trim() !== "" && (
+        <span className="mt-1 flex flex-wrap items-center gap-2 text-xs" data-pin-check>
+          {"error" in read ? (
+            <span className="font-semibold text-red-700">{read.error}</span>
+          ) : (
+            <>
+              <span className="font-semibold text-emerald-700">
+                {read.point ? "✓ Exact place found." : "✓ Map link saved. The rider opens it to see the place."}
+              </span>
+              {href && (
+                <a href={href} target="_blank" rel="noreferrer" className="font-bold text-brand underline">
+                  Check it on the map
+                </a>
+              )}
+            </>
+          )}
+        </span>
+      )}
+    </label>
+  );
+}
 
 const left = (n: number) => (n > 0 ? `${n} left` : "out of stock");
 const OTHER = "__other__";
@@ -675,6 +718,8 @@ type Draft = {
   instruction: string;
   // When the customer wants the parcel ("After 6 PM").
   deliveryTime?: string;
+  // The place the customer sent on WhatsApp, as pasted.
+  pin?: string;
   // "Add a gift": ticked, what it is, and its size.
   gift?: boolean;
   giftNote?: string;
@@ -878,6 +923,7 @@ function Editor({
   const [instruction, setInstruction] = useState(draft?.instruction ?? "");
   // When the customer wants the parcel, as they said it.
   const [deliveryTime, setDeliveryTime] = useState(draft?.deliveryTime ?? "");
+  const [pin, setPin] = useState(draft?.pin ?? "");
   // "Add a gift": something that goes into the parcel for free.
   const [gift, setGift] = useState(draft?.gift === true);
   const [giftNote, setGiftNote] = useState(draft?.giftNote ?? "");
@@ -904,6 +950,7 @@ function Editor({
       (notes && !notesAuto) ||
       instruction ||
       deliveryTime ||
+      pin ||
       gift
     );
 
@@ -921,6 +968,7 @@ function Editor({
             cod,
             instruction,
             deliveryTime,
+            pin,
             gift,
             giftNote,
             giftSize,
@@ -942,6 +990,7 @@ function Editor({
     cod,
     instruction,
     deliveryTime,
+    pin,
     gift,
     giftNote,
     giftSize,
@@ -1025,6 +1074,7 @@ function Editor({
     setCod(defaults.cod);
     setInstruction("");
     setDeliveryTime("");
+    setPin("");
     setGift(false);
     setGiftNote("");
     setGiftSize("");
@@ -1927,6 +1977,7 @@ function Editor({
               </IconBox>
             </label>
           </div>
+          <PinField value={pin} onChange={setPin} />
         </div>
       </section>
 
