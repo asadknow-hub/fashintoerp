@@ -126,7 +126,8 @@ export default async function CustomerPage({ params }: PageProps<"/customers/[id
     {
       key: "orders",
       label: "Orders",
-      value: String(stats.orders),
+      // The orders they kept (cancelled and returned ones have tiles of their own).
+      value: String(stats.sales),
       note: stats.open > 0 ? `${stats.open} on the way` : undefined,
       icon: <ShoppingCart />,
     },

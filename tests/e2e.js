@@ -1220,7 +1220,7 @@ const waMessage = (id, text) => ({
     // a customer opens on their own page: who they are, how they buy, every order
     const sqlC = (query) => execSync(`PGPASSWORD=erp psql -h localhost -U erp fashinto -Atc "${query}"`).toString().trim();
     const theirs = sqlC("select count(*) from orders o join customers c on c.id = o.customer_id where c.name = 'Sara Khan'");
-    const taken = sqlC("select count(*) from orders o join customers c on c.id = o.customer_id where c.name = 'Sara Khan' and o.exchange_of_id is null");
+    const taken = sqlC("select count(*) from orders o join customers c on c.id = o.customer_id where c.name = 'Sara Khan' and o.exchange_of_id is null and (o.status not in ('cancelled', 'returned') or o.return_amount is not null) and not exists (with recursive chain as (select x.id, x.status, x.return_amount from orders x where x.exchange_of_id = o.id and x.status <> 'cancelled' union all select y.id, y.status, y.return_amount from orders y join chain ch on y.exchange_of_id = ch.id where y.status <> 'cancelled') select 1 from chain where status = 'returned' and return_amount is null)");
     check("customers: the figures on top count the customers", (await flatText(page.locator("main:visible [data-customer-figures] [data-tile=customers]"))).startsWith("Customers 1 "), await flatText(page.locator("main:visible [data-customer-figures]")));
     await page.locator('main:visible [data-customer-row="Sara Khan"] td:nth-child(3)').click({ force: true });
     await page.waitForURL(/\/customers\/[0-9a-f-]{36}$/);
@@ -2474,17 +2474,18 @@ const waMessage = (id, text) => ({
     const spent = (await firstCells(6)).map(amount);
     // (an exchange for the customer with the most orders: it is not one more order)
     execSync(`PGPASSWORD=erp psql -h localhost -U erp fashinto -Atc "insert into orders (customer_id, total, exchange_of_id, instruction) select customer_id, 100, id, 'TEST exchange' from orders where exchange_of_id is null and customer_id = (select customer_id from orders group by customer_id order by count(*) desc limit 1) limit 2"`);
+    execSync(`PGPASSWORD=erp psql -h localhost -U erp fashinto -Atc "insert into orders (customer_id, total, status, instruction) select customer_id, 100, 'cancelled', 'TEST exchange' from orders group by customer_id order by count(*) desc limit 1"`);
     await page.locator('main:visible [data-sort="orders"]').click();
     await page.waitForURL("**/customers?sort=orders&dir=desc");
     const counts = (await firstCells(5)).map(Number);
     {
-      // Orders counts the orders placed: an exchange is part of its order
+      // Orders counts the orders kept: an exchange is part of its order; cancelled and returned ones are not kept
       const names = await page.locator("main:visible [data-customer-row]").evaluateAll((rows) => rows.slice(0, 50).map((row) => row.getAttribute("data-customer-row")));
-      const real = execSync(`PGPASSWORD=erp psql -h localhost -U erp fashinto -Atc "select c.name || '=' || count(o.id) filter (where o.exchange_of_id is null) from customers c left join orders o on o.customer_id = c.id group by c.id"`).toString().trim().split("\n");
+      const real = execSync(`PGPASSWORD=erp psql -h localhost -U erp fashinto -Atc "select c.name || '=' || count(o.id) filter (where o.exchange_of_id is null and (o.status not in ('cancelled', 'returned') or o.return_amount is not null) and not exists (with recursive chain as (select x.id, x.status, x.return_amount from orders x where x.exchange_of_id = o.id and x.status <> 'cancelled' union all select y.id, y.status, y.return_amount from orders y join chain ch on y.exchange_of_id = ch.id where y.status <> 'cancelled') select 1 from chain where status = 'returned' and return_amount is null)) from customers c left join orders o on o.customer_id = c.id group by c.id"`).toString().trim().split("\n");
       const placed = Object.fromEntries(real.map((one) => [one.slice(0, one.lastIndexOf("=")), Number(one.slice(one.lastIndexOf("=") + 1))]));
       const withExchange = Number(execSync(`PGPASSWORD=erp psql -h localhost -U erp fashinto -Atc "select count(distinct customer_id) from orders where exchange_of_id is not null"`).toString().trim());
       execSync(`PGPASSWORD=erp psql -h localhost -U erp fashinto -Atc "delete from orders where instruction = 'TEST exchange'"`);
-      check("customers: Orders counts the orders placed, not their exchanges", withExchange > 0 && names.length === counts.length && names.every((name, i) => placed[name] === counts[i]), JSON.stringify(names.slice(0, 5)) + " " + counts.slice(0, 5));
+      check("customers: Orders counts the orders kept: not exchanges, cancelled or returned ones", withExchange > 0 && names.length === counts.length && names.every((name, i) => placed[name] === counts[i]), JSON.stringify(names.slice(0, 5)) + " " + counts.slice(0, 5));
     }
     const sortedText = (list, way) => list.every((one, i) => i === 0 || way * list[i - 1].toLowerCase().localeCompare(one.toLowerCase()) <= 0);
     const sortedNum = (list) => list.every((one, i) => i === 0 || list[i - 1] >= one);
