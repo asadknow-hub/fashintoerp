@@ -477,6 +477,13 @@
       "when": 1797457685451,
       "tag": "0067_spend_kinds",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1797464334146,
+      "tag": "0068_recurring_costs",
+      "breakpoints": true
     }
   ]
 }

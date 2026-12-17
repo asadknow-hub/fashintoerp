@@ -1,5 +1,5 @@
-import { count, desc, eq, ilike, or, sql } from "drizzle-orm";
-import { ChartColumn, Coins, Repeat, Users } from "lucide-react";
+import { count, eq, ilike, or, type SQL, sql } from "drizzle-orm";
+import { ArrowDown, ArrowUp, ArrowUpDown, ChartColumn, Coins, Repeat, Users } from "lucide-react";
 import { IntentLink as Link } from "@/components/intent-link";
 import { Empty, PageHeader, pageNumber, Pager } from "@/components/ui";
 import { db } from "@/db";
@@ -13,6 +13,20 @@ import { builtAt, heldPage } from "@/lib/page-life";
 
 const PAGE_SIZE = 50;
 
+// Every column sorts the list. `first` is the way round a column starts
+// when it is clicked: names A to Z, dates and amounts newest or largest first.
+const spentSum = sql`coalesce(sum(${soldAmount}) filter (where ${countsAsSale}), 0)`;
+const sorts = {
+  name: { by: sql`lower(${customers.name})`, first: "asc" },
+  phone: { by: sql`${customers.phone}`, first: "asc" },
+  city: { by: sql`lower(concat_ws(', ', ${customers.city}, ${customers.area}))`, first: "asc" },
+  since: { by: sql`${customers.createdAt}`, first: "desc" },
+  last: { by: sql`max(${orders.createdAt})`, first: "desc" },
+  orders: { by: sql`count(${orders.id})`, first: "desc" },
+  spent: { by: spentSum, first: "desc" },
+} satisfies Record<string, { by: SQL; first: "asc" | "desc" }>;
+type SortKey = keyof typeof sorts;
+
 export default async function CustomersPage({
   searchParams,
 }: PageProps<"/customers">) {
@@ -24,6 +38,9 @@ export default async function CustomersPage({
   const { currency, timezone } = await getPrefs();
 
   const page = pageNumber(params.page);
+  const sort: SortKey =
+    typeof params.sort === "string" && Object.hasOwn(sorts, params.sort) ? (params.sort as SortKey) : "since";
+  const dir: "asc" | "desc" = params.dir === "asc" || params.dir === "desc" ? params.dir : sorts[sort].first;
   const where = q
     ? or(
         ilike(customers.name, likeTerm(q)),
@@ -46,14 +63,18 @@ export default async function CustomersPage({
         orderCount: sql<number>`count(${orders.id})::int`,
         // What they paid for goods: not cancelled or returned orders, and not
         // the delivery charge of an exchange.
-        spent: sql<string>`coalesce(sum(${soldAmount}) filter (where ${countsAsSale}), 0)`,
+        spent: sql<string>`${spentSum}`,
         lastOrder: sql<Date | null>`max(${orders.createdAt})`,
       })
       .from(customers)
       .leftJoin(orders, eq(orders.customerId, customers.id))
       .where(where)
       .groupBy(customers.id)
-      .orderBy(desc(customers.createdAt), customers.id)
+      .orderBy(
+        sql`${sorts[sort].by} ${sql.raw(dir)} nulls last`,
+        sql`${customers.createdAt} desc`,
+        customers.id,
+      )
       .limit(PAGE_SIZE)
       .offset((page - 1) * PAGE_SIZE),
     // The whole customer base, for the figures on top.
@@ -91,12 +112,39 @@ export default async function CustomersPage({
       icon: <ChartColumn />,
     },
   ];
-  const pageHref = (target: number) => {
+  const listHref = (change: { page?: number; sort?: SortKey; dir?: "asc" | "desc" }) => {
+    const next = { page: 1, sort, dir, ...change };
     const query = new URLSearchParams();
     if (q) query.set("q", q);
-    if (target > 1) query.set("page", String(target));
+    if (next.sort !== "since" || next.dir !== "desc") {
+      query.set("sort", next.sort);
+      query.set("dir", next.dir);
+    }
+    if (next.page > 1) query.set("page", String(next.page));
     const text = query.toString();
     return text ? `/customers?${text}` : "/customers";
+  };
+  const pageHref = (target: number) => listHref({ page: target });
+  // A column heading that sorts the list by that column; again to turn it round.
+  const heading = (key: SortKey, label: string, right = false) => {
+    const on = sort === key;
+    const Arrow = !on ? ArrowUpDown : dir === "asc" ? ArrowUp : ArrowDown;
+    return (
+      <th
+        className={"th" + (right ? " text-right" : "")}
+        aria-sort={on ? (dir === "asc" ? "ascending" : "descending") : undefined}
+      >
+        <Link
+          href={listHref({ sort: key, dir: on ? (dir === "asc" ? "desc" : "asc") : sorts[key].first })}
+          data-sort={key}
+          title={`Sort by ${label.toLowerCase()}`}
+          className={"group inline-flex items-center gap-1 hover:text-brand " + (on ? "text-brand" : "")}
+        >
+          {label}
+          <Arrow className={"size-3 " + (on ? "" : "text-stone-400 opacity-60 group-hover:opacity-100")} />
+        </Link>
+      </th>
+    );
   };
 
   return (
@@ -130,6 +178,12 @@ export default async function CustomersPage({
           placeholder="Search name or phone"
           className="input w-64"
         />
+        {(sort !== "since" || dir !== "desc") && (
+          <>
+            <input type="hidden" name="sort" value={sort} />
+            <input type="hidden" name="dir" value={dir} />
+          </>
+        )}
         <button className="btn-secondary">Search</button>
       </form>
 
@@ -140,13 +194,13 @@ export default async function CustomersPage({
           <table className="m-cards w-full">
             <thead className="border-b border-stone-200">
               <tr>
-                <th className="th">Name</th>
-                <th className="th">Phone</th>
-                <th className="th">City</th>
-                <th className="th">Customer since</th>
-                <th className="th">Last order</th>
-                <th className="th text-right">Orders</th>
-                <th className="th text-right">Spent</th>
+                {heading("name", "Name")}
+                {heading("phone", "Phone")}
+                {heading("city", "City")}
+                {heading("since", "Customer since")}
+                {heading("last", "Last order")}
+                {heading("orders", "Orders", true)}
+                {heading("spent", "Spent", true)}
               </tr>
             </thead>
             <tbody className="divide-y divide-stone-100">

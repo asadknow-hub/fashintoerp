@@ -798,6 +798,34 @@ export const shipperRefClaims = pgTable(
 // money in hand on Accounts, all at once or in parts; each part is a line
 // in the accounts book (transactions, with its bill). Stock purchases are
 // bills too, the same way, without a row here.
+// A cost that comes back every month (a subscription, an agency's fee,
+// rent): each month it becomes a bill to pay, on its day of the month, from
+// the month it starts. Stopped, it makes no more bills. `madeUntil` is the
+// last month a bill was made for ("2026-12"), so a bill deleted by hand is
+// not made again.
+export const recurringCosts = pgTable(
+  "recurring_costs",
+  {
+    id: id(),
+    name: text("name").notNull(),
+    amount: money("amount").notNull(),
+    category: text("category").notNull().default("misc"),
+    dayOfMonth: integer("day_of_month").notNull().default(1),
+    // The first month it is due (its first day).
+    starts: date("starts", { mode: "string" }).notNull(),
+    madeUntil: text("made_until"),
+    stoppedAt: timestamp("stopped_at", { withTimezone: true }),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdByName: text("created_by_name").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    check("recurring_costs_amount_positive", sql`${t.amount} > 0`),
+    check("recurring_costs_day_known", sql`${t.dayOfMonth} BETWEEN 1 AND 28`),
+    check("recurring_costs_category_known", sql`${t.category} IN ('marketing', 'subscriptions', 'personal', 'misc')`),
+  ],
+).enableRLS();
+
 export const bills = pgTable(
   "bills",
   {
@@ -809,12 +837,16 @@ export const bills = pgTable(
     // What kind of spending it is (src/lib/spend-kinds.ts): its payments
     // count there on Accounts.
     category: text("category").notNull().default("misc"),
+    // A month's bill of a recurring cost, and which month ("2026-12").
+    recurringId: uuid("recurring_id").references(() => recurringCosts.id, { onDelete: "set null" }),
+    period: text("period"),
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
     createdByName: text("created_by_name").notNull(),
     createdAt: createdAt(),
   },
   (t) => [
     index("bills_day_idx").on(t.day),
+    uniqueIndex("bills_recurring_month").on(t.recurringId, t.period),
     check("bills_total_positive", sql`${t.total} > 0`),
     check("bills_category_known", sql`${t.category} IN ('marketing', 'stock', 'subscriptions', 'personal', 'misc')`),
   ],

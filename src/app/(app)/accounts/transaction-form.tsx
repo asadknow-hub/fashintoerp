@@ -1,7 +1,7 @@
 "use client";
 
 import { confirmBox } from "@/components/ask";
-import { HandCoins, Pencil, Trash2 } from "lucide-react";
+import { HandCoins, Pencil, Plus, Trash2 } from "lucide-react";
 import { useActionState, useState, useTransition } from "react";
 import { Modal } from "@/components/modal";
 import { formatMoney, plainNumber } from "@/lib/format";
@@ -49,9 +49,13 @@ export function TransactionButton({
   purposes,
   bills: openBills,
   own,
+  addFor,
 }: {
   line?: Line;
   preset?: string;
+  // The "+" of a column of Accounts: a payment of that kind of spending
+  // ("stock": one of the stock bills).
+  addFor?: string;
   // The Owners and the System Admin: who can have paid.
   owners: { id: string; name: string }[];
   // Who is signed in: a new line starts as theirs.
@@ -91,12 +95,13 @@ export function TransactionButton({
       ? [...owners, { id: line.byUserId, name: line.byName }]
       : owners;
   const start = () => {
-    const first = line?.pay ?? preset ?? "";
+    const first = line?.pay ?? preset ?? (addFor && addFor !== "stock" ? "other" : "");
     setWhat(first);
     const bill = bills.find((one) => one.key === first);
     setTyped(line ? Number(line.amount).toFixed(2) : bill ? leftOf(bill).toFixed(2) : "");
     setBy(line?.byUserId ?? (owners.some((one) => one.id === me) ? me : (owners[0]?.id ?? "")));
-    setSpend(line && PAY_KINDS.some((one) => one === line.category) ? line.category : "misc");
+    const kindNow = line?.category ?? addFor;
+    setSpend(kindNow && PAY_KINDS.some((one) => one === kindNow) ? kindNow : "misc");
     setGone(null);
     // (An old refusal is not shown when the pop-up is opened again.)
     setAtOpen(result);
@@ -132,6 +137,17 @@ export function TransactionButton({
           className="inline-flex size-7 cursor-pointer items-center justify-center rounded text-stone-400 hover:bg-brand-100 hover:text-brand"
         >
           <Pencil className="size-3.5" />
+        </button>
+      ) : addFor ? (
+        <button
+          type="button"
+          onClick={start}
+          data-kind-add={addFor}
+          aria-label={`Add a ${spendKind(addFor).label} payment`}
+          title={`Add a ${spendKind(addFor).label} payment`}
+          className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-white/80 text-stone-600 shadow-sm ring-1 ring-black/5 hover:bg-white hover:text-brand"
+        >
+          <Plus className="size-4" />
         </button>
       ) : preset ? (
         <button

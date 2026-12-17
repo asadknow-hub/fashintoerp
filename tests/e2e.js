@@ -1835,6 +1835,12 @@ const waMessage = (id, text) => ({
   check("accounts: the old Purchases address lands on what was paid for stock", (await text1(page.locator('[data-account-kinds]:visible a[class*="bg-brand"]'))) === "Stock");
   await page.click('[data-sidebar] nav a:text-is("Transactions")');
   await page.waitForURL(BASE + "/accounts");
+  check("accounts: no list of lines until it is asked for", (await page.locator("#book:visible").count()) === 0 && (await page.locator("[data-spend-frame]:visible [data-kind]").count()) === 6);
+  await page.locator('[data-total-link="Money out"]:visible').click();
+  await page.waitForURL(BASE + "/accounts?cat=out#book");
+  await page.locator("#book:visible [data-book-close]").click();
+  await page.waitForURL(BASE + "/accounts");
+  await page.goto(BASE + "/accounts?cat=all");
   // pay something that is not a bill, and money received
   const payBox = page.locator("[data-transaction-form]:visible");
   const addLine = async (what, amount, purpose) => {
@@ -1878,13 +1884,72 @@ const waMessage = (id, text) => ({
   await payBox.waitFor({ state: "detached" });
   await bookTable.locator('tr:has-text("Packaging"):has-text("AED 300.00")').waitFor();
   check("accounts: a line can be corrected", (await bookTotals()).includes("Money out − AED 300.00"));
+  {
+    const misc = page.locator('[data-spend-frame]:visible [data-kind="misc"]');
+    const line = await text1(misc.locator('[data-kind-line="Packaging"]'));
+    check("accounts: what was paid is a line in its column, with the total", /^Packaging [A-Z][a-z]{2} \d{1,2}, \d{4} AED 300\.00$/.test(line) && (await text1(misc.locator("[data-kind-total]"))) === "− AED 300.00" && (await text1(misc.locator("[data-kind-lines]"))) === "1 payment", line);
+    // "+" on a column: a payment of that kind
+    await page.locator('[data-spend-frame]:visible [data-kind-add="subscriptions"]').click();
+    await payBox.waitFor();
+    check("accounts: + on a column opens Pay for that kind", (await payBox.locator("[data-pay-what]").inputValue()) === "other" && (await payBox.locator('[data-kind-pill="subscriptions"] input').isChecked()));
+    await payBox.locator('button:has-text("Close")').click();
+    await payBox.waitFor({ state: "detached" });
+    check("accounts: + on Salaries goes to the Staff page", (await page.locator('[data-kind="salaries"]:visible [data-kind-add="salaries"]').getAttribute("href")) === "/staff");
+    // a monthly cost: its bill for this month is made at once
+    const subs = page.locator('[data-spend-frame]:visible [data-kind="subscriptions"]');
+    await subs.locator('[data-recurring-add="subscriptions"]').click();
+    const monthlyBox = page.locator("[data-recurring-form]:visible");
+    await monthlyBox.waitFor();
+    await monthlyBox.locator("[name=name]").fill("Shopify");
+    await monthlyBox.locator("[name=amount]").fill("150");
+    await monthlyBox.locator("[name=dayOfMonth]").selectOption("5");
+    await monthlyBox.locator("[data-recurring-save]").click();
+    await monthlyBox.waitFor({ state: "detached" });
+    const shopify = subs.locator('[data-recurring="Shopify"]');
+    await shopify.waitFor();
+    const zone = sqlA("select coalesce((select timezone from settings limit 1), 'UTC')");
+    const monthName = new Date().toLocaleDateString("en-US", { timeZone: zone, month: "short", year: "numeric" });
+    const shopifyBill = billsBox.locator(`[data-bill="Shopify · ${monthName}"]`);
+    await shopifyBill.waitFor();
+    check("accounts: a monthly cost shows in its column and its bill for this month is to pay", (await text1(shopify)) === "Shopify Every month on the 5th AED 150.00" && (await text1(shopifyBill.locator("[data-bill-left]"))) === "AED 150.00" && sqlA("select category || ' ' || total || ' ' || period from bills where recurring_id is not null") === "subscriptions 150.00 " + new Date().toLocaleDateString("en-CA", { timeZone: zone }).slice(0, 7), await text1(shopify));
+    await page.reload();
+    await shopify.waitFor();
+    check("accounts: the month's bill is made once", sqlA("select count(*) from bills where recurring_id is not null") === "1");
+    // last month's is made too when the cost started earlier (made for each month since)
+    sqlA("update recurring_costs set starts = (date_trunc('month', now()) - interval '2 months')::date, made_until = null");
+    await page.reload();
+    await shopify.waitFor();
+    check("accounts: a monthly cost makes a bill for each month since it started", sqlA("select count(*) from bills where recurring_id is not null") === "3" && (await billsBox.locator('[data-bill^="Shopify · "]').count()) === 3);
+    // a month's bill deleted is not made again
+    sqlA(`delete from bills where recurring_id is not null and period <> '${new Date().toLocaleDateString("en-CA", { timeZone: zone }).slice(0, 7)}'`);
+    await page.reload();
+    await shopify.waitFor();
+    check("accounts: a month's bill that was deleted is not made again", sqlA("select count(*) from bills where recurring_id is not null") === "1");
+    // stopped: no more bills
+    await shopify.click();
+    await monthlyBox.waitFor();
+    check("accounts: a monthly cost opens as it was saved", (await monthlyBox.locator("[name=name]").inputValue()) === "Shopify" && (await monthlyBox.locator("[name=dayOfMonth]").inputValue()) === "5");
+    await monthlyBox.locator("[data-recurring-stop]").click();
+    await monthlyBox.waitFor({ state: "detached" });
+    await subs.locator('[data-recurring="Shopify"]:has-text("Stopped")').waitFor();
+    check("accounts: a monthly cost can be stopped", sqlA("select count(*) from recurring_costs where stopped_at is not null") === "1");
+    // deleted, with its bill that has no payment
+    await shopify.click();
+    await monthlyBox.waitFor();
+    onceAsk(page, (d) => d.accept());
+    await monthlyBox.locator('button:has-text("Delete")').click();
+    await answerAsk(page);
+    await shopify.waitFor({ state: "detached" });
+    await shopifyBill.waitFor({ state: "detached" });
+    check("accounts: a monthly cost can be deleted, with its unpaid bills", sqlA("select (select count(*) from recurring_costs) + (select count(*) from bills where recurring_id is not null)") === "0" && sqlA("select count(*) from audit_log where action like 'recurring.%'") === "3");
+  }
   check("accounts: what was paid comes out of the hand of who paid it", (await text1(handBox.locator('[data-hand="Test Owner"] [data-held]'))) === "− AED 200.00", await text1(handBox));
   await page.locator('[data-account-kinds]:visible a:has-text("Money in")').click();
   await page.waitForURL(BASE + "/accounts?cat=in#book");
   check("accounts: Money in shows only what came in", (await bookTable.locator("tbody tr").count()) === 1 && (await text1(bookTable)).includes("Sold old shelves"));
-  check("accounts: what was added is in the activity log", sqlA("select count(*) from audit_log where area = 'money' and action not like 'salary.%' and action not like 'marketing.%'") === "3");
+  check("accounts: what was added is in the activity log", sqlA("select count(*) from audit_log where area = 'money' and action not like 'salary.%' and action not like 'marketing.%' and action not like 'recurring.%'") === "3");
   // a bill typed in, paid in two parts
-  await page.goto(BASE + "/accounts");
+  await page.goto(BASE + "/accounts?cat=all");
   await billsBox.locator("[data-new-bill]").click();
   const billForm = page.locator("[data-bill-form]:visible");
   await billForm.locator("[name=name]").fill("Rent December");
@@ -2063,6 +2128,8 @@ const waMessage = (id, text) => ({
   // delete one again
   await page.click('[data-sidebar] nav a:text-is("Transactions")');
   await page.waitForURL(BASE + "/accounts");
+  await page.locator('[data-total-link="Money in"]:visible').click();
+  await page.waitForURL(BASE + "/accounts?cat=in#book");
   await bookTable.locator('tr:has-text("Sold old shelves") button[aria-label="Edit: Sold old shelves"]').click();
   onceAsk(page, (d) => d.accept());
   await page.locator('[data-transaction-form]:visible button:has-text("Delete")').click();
@@ -2392,6 +2459,28 @@ const waMessage = (id, text) => ({
   check("orders: page 2 holds the rest", (await page.locator("tbody tr").count()) === 12);
   await page.goto(BASE + "/customers");
   await page.waitForSelector("text=Showing 1–50 of 61");
+  {
+    // every column sorts the list, and again to turn it round
+    const firstCells = (n) => page.locator("main:visible table tbody tr").evaluateAll((rows, n) => rows.map((row) => row.cells[n].innerText.trim()), n);
+    const amount = (text) => Number(text.replace(/[^0-9.]/g, ""));
+    await page.locator('main:visible [data-sort="name"]').click();
+    await page.waitForURL("**/customers?sort=name&dir=asc");
+    const az = await firstCells(0);
+    await page.locator('main:visible [data-sort="name"]').click();
+    await page.waitForURL("**/customers?sort=name&dir=desc");
+    const za = await firstCells(0);
+    await page.locator('main:visible [data-sort="spent"]').click();
+    await page.waitForURL("**/customers?sort=spent&dir=desc");
+    const spent = (await firstCells(6)).map(amount);
+    await page.locator('main:visible [data-sort="orders"]').click();
+    await page.waitForURL("**/customers?sort=orders&dir=desc");
+    const counts = (await firstCells(5)).map(Number);
+    const sortedText = (list, way) => list.every((one, i) => i === 0 || way * list[i - 1].toLowerCase().localeCompare(one.toLowerCase()) <= 0);
+    const sortedNum = (list) => list.every((one, i) => i === 0 || list[i - 1] >= one);
+    const heads = await page.locator("main:visible table thead [data-sort]").count();
+    check("customers: every column sorts the list, and clicking again turns it round", heads === 7 && az.length === 50 && sortedText(az, 1) && sortedText(za, -1) && az[0] !== za[0] && sortedNum(spent) && sortedNum(counts), `${heads} | ${az.slice(0, 3)} | ${za.slice(0, 3)} | ${spent.slice(0, 3)} | ${counts.slice(0, 3)}`);
+    await page.goto(BASE + "/customers");
+  }
   await page.goto(BASE + "/products");
   await page.waitForSelector("text=Showing 1–48 of 61");
   const stripAll = (await page.locator("[data-totals]:visible").innerText()).replace(/\s+/g, " ");

@@ -8,6 +8,7 @@ import { db } from "@/db";
 import {
   auditLog,
   bills,
+  recurringCosts,
   autoReplies,
   conversations,
   customers,
@@ -95,6 +96,7 @@ export function readEverything() {
       stock_purchases: await tx.select().from(stockPurchases),
       stock_purchase_lines: await tx.select().from(stockPurchaseLines),
       delivery_companies: await tx.select().from(deliveryCompanies),
+      recurring_costs: await tx.select().from(recurringCosts),
       bills: await tx.select().from(bills),
       transactions: await tx.select().from(transactions),
       salary_payments: await tx.select().from(salaryPayments),

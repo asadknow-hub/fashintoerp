@@ -4,12 +4,13 @@ import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { pagesChanged } from "@/lib/changed";
 import type { ActionState } from "@/components/action-form";
 import { db } from "@/db";
-import { bills, products, stockPurchases, transactions, users } from "@/db/schema";
+import { bills, products, recurringCosts, stockPurchases, transactions, users } from "@/db/schema";
 import { audit } from "@/lib/audit";
 import { requireOwner } from "@/lib/auth";
 import { amount, formatMoney, isUuid, text } from "@/lib/format";
 import { moneyPeople } from "@/lib/in-hand";
-import { isPayKind, type SpendKind } from "@/lib/spend-kinds";
+import { makeRecurringBills } from "@/lib/recurring";
+import { isPayKind, type SpendKind, spendKind } from "@/lib/spend-kinds";
 import { getPrefs } from "@/lib/settings";
 
 // Accounts: paying (a bill, a stock purchase, all of it or a part, or
@@ -298,6 +299,133 @@ export async function deleteBill(billId: string): Promise<ActionState> {
       action: "bill.deleted",
       subject: bill.name,
       summary: `Deleted a bill: ${bill.name} (${formatMoney(bill.total)})`,
+    });
+  }
+  pagesChanged();
+  return { ok: "Deleted." };
+}
+
+// A cost that comes back every month: its name, amount, kind and day of
+// the month. It is a bill to pay each month from this month on. A change
+// counts from the next bill it makes; the bills made already stay as they are.
+export async function saveRecurring(
+  recurringId: string | null,
+  _state: ActionState,
+  form: FormData,
+): Promise<ActionState> {
+  const user = await requireOwner();
+  if (recurringId !== null && !isUuid(String(recurringId))) return { error: "That recurring cost no longer exists." };
+  const name = text(form, "name").replace(/\s+/g, " ").slice(0, 120);
+  if (!name) return { error: "Give it a name, for example: Shopify." };
+  const typed = text(form, "amount");
+  const each = amount(form, "amount");
+  if (typed === "" || each === null || Number(each) <= 0) return { error: "Enter what it costs each month, more than 0." };
+  const category = text(form, "kind");
+  if (!isPayKind(category)) return { error: "Choose what kind of cost it is." };
+  const dayOfMonth = Number(text(form, "dayOfMonth"));
+  if (!Number.isInteger(dayOfMonth) || dayOfMonth < 1 || dayOfMonth > 28) {
+    return { error: "Choose the day of the month it is due (1 to 28)." };
+  }
+  const { timezone } = await getPrefs();
+  const starts = todayIn(timezone).slice(0, 8) + "01";
+
+  let before: { name: string; amount: string } | null = null;
+  try {
+    if (!recurringId) {
+      await db.insert(recurringCosts).values({
+        name,
+        amount: each,
+        category,
+        dayOfMonth,
+        starts,
+        createdBy: user.id,
+        createdByName: user.name,
+      });
+    } else {
+      const [was] = await db
+        .select({ name: recurringCosts.name, amount: recurringCosts.amount })
+        .from(recurringCosts)
+        .where(eq(recurringCosts.id, recurringId));
+      if (!was) throw new Refused("That recurring cost no longer exists.");
+      await db.update(recurringCosts).set({ name, amount: each, category, dayOfMonth }).where(eq(recurringCosts.id, recurringId));
+      before = was;
+    }
+  } catch (err) {
+    if (err instanceof Refused) return { error: err.message };
+    throw err;
+  }
+  await makeRecurringBills(timezone);
+  const was = before as { name: string; amount: string } | null;
+  await audit(user, {
+    area: "money",
+    action: recurringId ? "recurring.changed" : "recurring.added",
+    subject: name,
+    summary: was
+      ? `Changed a monthly cost: ${was.name} (${formatMoney(was.amount)}) → ${name} (${formatMoney(each)} a month, due on day ${dayOfMonth})`
+      : `Added a monthly cost: ${name}, ${formatMoney(each)} a month, due on day ${dayOfMonth}, ${spendKind(category).label}`,
+  });
+  pagesChanged();
+  return { ok: "Saved." };
+}
+
+// Stop a recurring cost (it makes no more bills; the ones made stay), or
+// start it again from this month.
+export async function stopRecurring(recurringId: string, stop: boolean): Promise<ActionState> {
+  const user = await requireOwner();
+  if (!isUuid(String(recurringId))) return { error: "That recurring cost no longer exists." };
+  const { timezone } = await getPrefs();
+  const thisMonth = todayIn(timezone).slice(0, 7);
+  const lastMonth = (() => {
+    const [y, m] = thisMonth.split("-").map(Number);
+    return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`;
+  })();
+  const [cost] = await db
+    .update(recurringCosts)
+    .set(
+      stop
+        ? { stoppedAt: new Date() }
+        : // Started again: from this month, not the months it was stopped.
+          { stoppedAt: null, madeUntil: sql`greatest(coalesce(${recurringCosts.madeUntil}, ''), ${lastMonth})` },
+    )
+    .where(eq(recurringCosts.id, recurringId))
+    .returning({ name: recurringCosts.name });
+  if (!cost) return { error: "That recurring cost no longer exists." };
+  if (!stop) await makeRecurringBills(timezone);
+  await audit(user, {
+    area: "money",
+    action: stop ? "recurring.stopped" : "recurring.started",
+    subject: cost.name,
+    summary: stop ? `Stopped the monthly cost ${cost.name}` : `Started the monthly cost ${cost.name} again`,
+  });
+  pagesChanged();
+  return { ok: stop ? "Stopped." : "Started again." };
+}
+
+// A recurring cost made by mistake: it goes, with its bills that have
+// nothing paid on them. Bills with a payment stay, as ordinary bills.
+export async function deleteRecurring(recurringId: string): Promise<ActionState> {
+  const user = await requireOwner();
+  if (!isUuid(String(recurringId))) return { error: "That recurring cost no longer exists." };
+  const gone = await db.transaction(async (tx) => {
+    const [cost] = await tx
+      .select({ name: recurringCosts.name, amount: recurringCosts.amount })
+      .from(recurringCosts)
+      .where(eq(recurringCosts.id, recurringId))
+      .for("update");
+    if (!cost) return null;
+    await tx.execute(sql`
+      delete from bills b
+      where b.recurring_id = ${recurringId}
+        and not exists (select 1 from transactions t where t.bill_id = b.id)`);
+    await tx.delete(recurringCosts).where(eq(recurringCosts.id, recurringId));
+    return cost;
+  });
+  if (gone) {
+    await audit(user, {
+      area: "money",
+      action: "recurring.deleted",
+      subject: gone.name,
+      summary: `Deleted the monthly cost ${gone.name} (${formatMoney(gone.amount)} a month), and its bills with nothing paid`,
     });
   }
   pagesChanged();
