@@ -232,6 +232,60 @@ export async function removePayout(payoutId: string): Promise<ActionState> {
   return { ok: "Payout removed." };
 }
 
+// Change what a payout is For (a payout made before "For" existed is "To
+// hold"). A payout that paid stock bills itself keeps what it is: those
+// bills are part of it.
+export async function changePayoutPurpose(
+  payoutId: string,
+  purpose: string,
+): Promise<ActionState> {
+  const user = await requireOwner();
+  if (!isUuid(String(payoutId)))
+    return { error: "That payout no longer exists." };
+  if (!isPayoutPurpose(purpose))
+    return { error: "Choose what the payout is for." };
+  const result = await db.transaction(async (tx) => {
+    await tx.execute(oneAtATime);
+    const [was] = await tx
+      .select({ number: payoutDraws.number, purpose: payoutDraws.purpose })
+      .from(payoutDraws)
+      .where(eq(payoutDraws.id, payoutId));
+    if (!was) return { error: "That payout no longer exists." } as const;
+    const [{ paidBills }] = await tx
+      .select({ paidBills: sql<number>`count(*)::int` })
+      .from(transactions)
+      .where(eq(transactions.payoutId, payoutId));
+    if (paidBills > 0) {
+      return {
+        error:
+          "This payout paid stock bills, so it stays For Stock. To change it, remove it and make it again.",
+      } as const;
+    }
+    if (was.purpose === purpose)
+      return { same: true, number: was.number } as const;
+    await tx
+      .update(payoutDraws)
+      .set({ purpose })
+      .where(eq(payoutDraws.id, payoutId));
+    return { number: was.number, before: was.purpose } as const;
+  });
+  if ("error" in result) return { error: result.error };
+  if ("same" in result) return { ok: "Saved." };
+  const label = (key: string) =>
+    PAYOUT_PURPOSES.find((one) => one.key === key)?.label.replace(
+      / \(.*\)$/,
+      "",
+    ) ?? key;
+  await audit(user, {
+    area: "money",
+    action: "payout.purpose",
+    subject: `Payout ${result.number}`,
+    summary: `Payout ${result.number}: ${label(result.before)} → ${label(purpose)}`,
+  });
+  pagesChanged();
+  return { ok: "Saved." };
+}
+
 // The total spent on marketing until now. It is shared between the two
 // sides by the money each one received.
 export async function saveMarketing(typed: string): Promise<ActionState> {

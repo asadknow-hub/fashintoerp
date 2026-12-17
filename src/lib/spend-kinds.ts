@@ -22,6 +22,7 @@ export const spendKind = (key: string | null | undefined) =>
 // on the Staff pages, from money held.
 export const PAYOUT_PURPOSES = [
   { key: "hold", label: "To hold (pay bills from it later)" },
+  { key: "salaries", label: "For Salaries" },
   { key: "stock", label: "For Stock" },
   { key: "marketing", label: "For Marketing" },
   { key: "subscriptions", label: "For Subscriptions" },

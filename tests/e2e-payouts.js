@@ -454,7 +454,7 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
     await form.locator("[data-payout-save]").click();
     const adsRow = past.locator("[data-payout-row]").filter({ hasText: "Ads for the sale" });
     await adsRow.waitFor();
-    const adsTag = await flat(adsRow.locator("[data-payout-purpose]"));
+    const adsTag = await flat(adsRow.locator("[data-payout-purpose] option:checked"));
     await openBooks();
     const adsNow = await kindTotal("marketing");
     check("for: a payout says what it is for; For Marketing counts at once as Marketing spent on Accounts, and goes into no one's hand",
@@ -462,6 +462,24 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
       [noFor, hint, spentBy, adsTag, adsWas, adsNow, handWas, await handOf()].join(" | "));
     const adsLine = books.locator('[data-spend-frame]:visible [data-kind="marketing"] [data-kind-line*="Ads for the sale"]');
     check("for: the payout is a line in the Marketing column", (await adsLine.count()) === 1 && (await flat(adsLine)).includes("AED 10.00"), await flat(books.locator('[data-kind="marketing"]:visible')));
+    // What a payout is For can be changed afterwards (old payouts are all "To hold").
+    const changeFor = async (next) => {
+      await adsRow.locator("select[data-payout-purpose]").selectOption(next);
+      await boss.locator("[data-ask-yes]").click();
+      await adsRow.locator(`select[data-payout-purpose="${next}"]`).waitFor();
+    };
+    await changeFor("hold");
+    await openBooks();
+    const heldNow = await handOf();
+    const adsHeld = await kindTotal("marketing");
+    await changeFor("salaries");
+    await openBooks();
+    const salaryLine = await books.locator('[data-spend-frame]:visible [data-kind="salaries"] [data-kind-line*="Ads for the sale"]').count();
+    await changeFor("marketing");
+    await openBooks();
+    check("for: what a payout is For can be changed: To hold puts it in the hand, For Salaries counts it there, and back",
+      near(adsHeld, adsWas) && num(heldNow) > num(handWas) + 9.99 && near(num(heldNow), num(handWas) + 10) && salaryLine === 1 && near(await kindTotal("marketing"), adsWas + 10) && (await handOf()) === handWas && sql("select count(*) from audit_log where action = 'payout.purpose'") === "3" && sql("select summary from audit_log where action = 'payout.purpose' order by at desc limit 1").endsWith("For Salaries → For Marketing"),
+      [adsHeld, adsWas, heldNow, handWas, salaryLine, await kindTotal("marketing"), sql("select string_agg(summary, ' | ') from audit_log where action = 'payout.purpose'")].join(" | "));
     // For Stock, paying a stock bill
     await bank.locator('[data-create-payout="company"]').click();
     await form.waitFor();
@@ -480,6 +498,7 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
     check("for: For Stock pays the stock bills ticked: the amount is what is left on them, the bill is paid, and it counts as Stock spent, in no one's hand",
       billWas === 1 && filled === "30.00|true" && paidTag.includes("PAYTEST stock") && paidLines === "1|30.00|stock" && billAfter === 0 && near(stockNow, stockWas + 30) && (await handOf()) === handWas,
       [billWas, filled, paidTag, paidLines, billAfter, stockWas, stockNow].join(" | "));
+    check("for: a payout that paid stock bills can't be changed to something else", (await stockRow.locator("select[data-payout-purpose]").count()) === 0 && (await flat(stockRow.locator("[data-payout-purpose]"))) === "For Stock");
     // Removing it puts the bill back to pay.
     await stockRow.locator("[data-payout-remove]").click();
     await boss.locator("[data-ask-yes]").click();

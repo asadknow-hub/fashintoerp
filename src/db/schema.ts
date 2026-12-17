@@ -1358,7 +1358,7 @@ export const payoutDraws = pgTable(
     uniqueIndex("payout_draws_number_idx").on(t.number),
     check(
       "payout_draws_purpose_known",
-      sql`${t.purpose} IN ('hold', 'marketing', 'stock', 'subscriptions', 'personal', 'misc')`,
+      sql`${t.purpose} IN ('hold', 'salaries', 'marketing', 'stock', 'subscriptions', 'personal', 'misc')`,
     ),
     index("payout_draws_side_idx").on(t.side),
     check("payout_draws_side_known", sql`${t.side} IN ('company', 'riders')`),

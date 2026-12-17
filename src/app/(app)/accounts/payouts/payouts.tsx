@@ -3,6 +3,7 @@
 import {
   Archive,
   Bike,
+  ChevronDown,
   Coins,
   HandCoins,
   Inbox,
@@ -39,7 +40,7 @@ import {
   type TripLine,
   worked,
 } from "@/lib/payout-math";
-import { createPayout, payoutBreakdown, removePayout, saveMarketing } from "./actions";
+import { changePayoutPurpose, createPayout, payoutBreakdown, removePayout, saveMarketing } from "./actions";
 
 // The Payouts page: the company's bank. The delivery companies on one side
 // and our own riders on the other, each with the money it received, its
@@ -69,6 +70,86 @@ export type MadePayout = {
 
 const few = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 const SIDE_ICON = { company: Truck, riders: Bike };
+
+const purposeText = (key: string) =>
+  key === "hold" ? "To hold" : `For ${spendKind(key).label}`;
+
+// What a payout is For, as a small pill that can be changed (a payout made
+// before "For" existed is "To hold"). One that paid stock bills stays For Stock.
+function PurposeTag({
+  payout,
+  currency,
+}: {
+  payout: MadePayout;
+  currency: string;
+}) {
+  const [saving, work] = useTransition();
+  const [error, setError] = useState<string | null>(null);
+  const look =
+    "mr-1.5 inline-block rounded-full bg-brand-50 px-2 py-px align-middle text-[0.65rem] font-semibold text-brand";
+  if (payout.paid.length > 0) {
+    return (
+      <span
+        className={look}
+        data-payout-purpose={payout.purpose}
+        title="It paid stock bills, so it stays For Stock."
+      >
+        {purposeText(payout.purpose)}
+      </span>
+    );
+  }
+  const change = async (next: string) => {
+    setError(null);
+    if (next === payout.purpose) return;
+    const sure = await confirmBox(
+      `Count Payout ${payout.number} as ${purposeText(next)}?\n\n` +
+        (next === "hold"
+          ? `${formatMoney(payout.amount, currency)} goes into the hand of who took it, to pay bills from on Accounts.`
+          : `${formatMoney(payout.amount, currency)} counts as spent on ${spendKind(next).label} on Accounts, on the day it was made, and is in no one's hand.`),
+      { title: `Payout ${payout.number}`, yes: "Change it" },
+    );
+    if (!sure) return;
+    work(async () => {
+      const outcome = await changePayoutPurpose(payout.id, next).catch(() => ({
+        error: "It could not be changed. Check the connection and try again.",
+      }));
+      if (outcome?.error) setError(outcome.error);
+    });
+  };
+  return (
+    <>
+      <label
+        className="relative mr-1.5 inline-block align-middle"
+        title="Change what this payout is for"
+      >
+        <span className="sr-only">What Payout {payout.number} is for</span>
+        <select
+          value={payout.purpose}
+          disabled={saving}
+          onChange={(event) => change(event.target.value)}
+          data-payout-purpose={payout.purpose}
+          className="cursor-pointer appearance-none rounded-full border border-brand-200 bg-brand-50 py-px pr-5 pl-2 text-[0.65rem] font-semibold text-brand hover:bg-brand-100 disabled:opacity-60"
+        >
+          {PAYOUT_PURPOSES.map((one) => (
+            <option key={one.key} value={one.key}>
+              {purposeText(one.key)}
+            </option>
+          ))}
+        </select>
+        <ChevronDown className="pointer-events-none absolute top-1/2 right-1.5 size-3 -translate-y-1/2 text-brand" />
+      </label>
+      {error && (
+        <span
+          role="alert"
+          className="block text-xs font-semibold text-rose-700"
+          data-payout-purpose-error
+        >
+          {error}
+        </span>
+      )}
+    </>
+  );
+}
 
 /* ---------- The breakdown of a side ---------- */
 
@@ -638,7 +719,9 @@ function PayoutForm({
             <span className="mt-1 block text-xs text-stone-600" data-payout-what-hint>
               {purpose === "hold"
                 ? "The money is in the hand of who takes it; bills are paid from it on Accounts."
-                : `Counted at once as spent on ${spendKind(purpose).label} on Accounts.`}
+                : purpose === "salaries"
+                  ? "Counted at once as spent on Salaries on Accounts. Don't also pay it on the Staff page, or it counts twice."
+                  : `Counted at once as spent on ${spendKind(purpose).label} on Accounts.`}
             </span>
           )}
         </label>
@@ -1219,12 +1302,7 @@ export function Payouts({
                       {SIDE_NAME[payout.side]}
                     </td>
                     <td data-label="Reason" className="max-w-md px-3 py-2 break-words">
-                      <span
-                        className="mr-1.5 inline-block rounded-full bg-brand-50 px-2 py-px align-middle text-[0.65rem] font-semibold text-brand"
-                        data-payout-purpose={payout.purpose}
-                      >
-                        {payout.purpose === "hold" ? "To hold" : `For ${spendKind(payout.purpose).label}`}
-                      </span>
+                      <PurposeTag payout={payout} currency={currency} />
                       <span data-cell="note">{payout.note}</span>
                       {payout.paid.length > 0 && (
                         <span className="block text-xs text-stone-500" data-payout-paid>

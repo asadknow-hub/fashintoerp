@@ -1,0 +1,2 @@
+ALTER TABLE "payout_draws" DROP CONSTRAINT "payout_draws_purpose_known";--> statement-breakpoint
+ALTER TABLE "payout_draws" ADD CONSTRAINT "payout_draws_purpose_known" CHECK ("payout_draws"."purpose" IN ('hold', 'salaries', 'marketing', 'stock', 'subscriptions', 'personal', 'misc'));

@@ -484,6 +484,13 @@
       "when": 1797464334146,
       "tag": "0068_recurring_costs",
       "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1797467402216,
+      "tag": "0069_payout_for_salaries",
+      "breakpoints": true
     }
   ]
 }
