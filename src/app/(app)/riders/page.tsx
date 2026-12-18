@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
-import { Banknote, Bike, List, ListChecks, MapPinned, PackageCheck } from "lucide-react";
+import { Banknote, Bike, CircleCheck, CircleDashed, List, ListChecks, MapPinned, PackageCheck, Undo2 } from "lucide-react";
 import { Fresh } from "@/components/fresh";
 import { Live } from "@/components/live";
 import { IntentLink as Link } from "@/components/intent-link";
@@ -11,12 +11,14 @@ import { formatDateTime, formatMoney, orderName } from "@/lib/format";
 import { builtAt, heldPage } from "@/lib/page-life";
 import { ridersPulse } from "@/lib/pulse";
 import { cameBackUnsettled, riderCashSql } from "@/lib/riders";
+import { customerRefund } from "@/lib/order-amount";
+import { parcelsBack } from "@/lib/parcels-back";
 import { manages } from "@/lib/roles";
 import { getPrefs } from "@/lib/settings";
 import { type Escalation, Escalations } from "./escalations";
 import { RidersMapView } from "./map-view";
 import { RiderOrders } from "./rider-orders";
-import { HandoverButtons, ReceiveCash } from "./riders-controls";
+import { HandoverButtons, PayRider, ReceiveCash } from "./riders-controls";
 
 const dayWords = (day: string) =>
   new Date(day + "T00:00:00Z").toLocaleDateString("en-US", {
@@ -103,6 +105,7 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
       handed: string;
       waiting: string;
       kept: string;
+      paid: string;
     }>(sql`
       select u.id, u.name, u.active,
         (select count(*) from orders o where o.rider_id = u.id and o.status in ('confirmed', 'packed'))::int as to_pick,
@@ -111,7 +114,8 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
         u.rider_fee as fee,
         coalesce((select sum(case when o.payment = 'cod' or o.exchange_of_id is not null then o.cod_amount else 0 end)
           from orders o where o.rider_id = u.id and o.status in ('confirmed', 'packed', 'shipped')), 0) as worth,
-        cash.collected, cash.handed, cash.waiting, cash.kept
+        cash.collected, cash.handed, cash.waiting, cash.kept,
+        coalesce((select -sum(h.amount) from rider_handovers h where h.rider_id = u.id and h.amount < 0), 0) as paid
       from users u
       join (${riderCashSql}) cash on cash.id = u.id
       where u.role = 'rider'
@@ -199,6 +203,48 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
       .orderBy(asc(orders.cancelledAt), asc(orders.number))
       .limit(2000),
   ]);
+  // Orders that came back from riders and still need something done: the
+  // pieces to receive back on the order, the rider's pay for the trip to the
+  // door (asked at the next "Receive cash"), the money to send back to the
+  // customer of a return.
+  const toFinish = await db.execute<{
+    id: string;
+    number: number;
+    ref: string | null;
+    rider: string | null;
+    customer: string;
+    status: "cancelled" | "returned";
+    opened: boolean;
+    at: Date | string | null;
+    awaited: number;
+    got: number;
+    lost: number;
+    unsettled: boolean;
+    paid: string | null;
+    refund: string;
+    refunded: boolean;
+  }>(sql`
+    with back as (${parcelsBack})
+    select orders.id, orders.number, orders.tracking_number as ref, orders.rider_name as rider, c.name as customer,
+      orders.status, (coalesce(orders.cancel_fee, 0) > 0 or orders.courier_kind = 'opened') as opened,
+      coalesce(orders.returned_at, orders.cancelled_at) as at,
+      coalesce(b.awaited, 0) as awaited, coalesce(b.got, 0) as got, coalesce(b.lost, 0) as lost,
+      ${cameBackUnsettled} as unsettled, orders.rider_cancel_pay as paid,
+      ${customerRefund} as refund, orders.refund_sent_at is not null as refunded
+    from orders
+    join customers c on c.id = orders.customer_id
+    left join back b on b.home = orders.id
+    where orders.rider_id is not null and orders.dispatched_at is not null
+      and orders.status in ('cancelled', 'returned')
+      and coalesce(orders.returned_at, orders.cancelled_at, orders.created_at) > now() - interval '60 days'
+      and (
+        coalesce(b.awaited, 0) > 0
+        or ${cameBackUnsettled}
+        or (orders.status = 'returned' and orders.refund_sent_at is null and ${customerRefund} >= 0.005)
+      )
+    order by coalesce(orders.returned_at, orders.cancelled_at) nulls last, orders.number
+    limit 200`);
+
   // The orders riders escalated, with the notes between them and the office.
   const escalatedRows = await db
     .select({
@@ -495,10 +541,18 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
                     <span className="flex items-center gap-1.5">
                       <Banknote className="size-4" /> {holds < -0.004 ? "Owed to the rider" : "Cash with the rider"}
                     </span>
-                    <span className="tabular-nums" data-rider-holds>
-                      {formatMoney(Math.abs(holds) < 0.005 ? 0 : Math.abs(holds), currency)}
+                    <span className="flex items-center gap-2">
+                      <span className="tabular-nums" data-rider-holds>
+                        {formatMoney(Math.abs(holds) < 0.005 ? 0 : Math.abs(holds), currency)}
+                      </span>
                     </span>
                   </div>
+                  {holds < -0.004 && (
+                    <div className="relative mt-1.5 flex items-center justify-between gap-2 rounded-lg bg-rose-50 px-3 py-1.5 text-xs text-rose-900" data-rider-owed>
+                      <span>Their pay was more than the cash they collected. Pay them the rest when you give it.</span>
+                      <PayRider riderId={row.id} rider={row.name} owed={Math.abs(holds)} currency={currency} />
+                    </div>
+                  )}
                   <p className="mt-1.5 text-xs text-stone-700" data-rider-trip>
                     {trip.length === 0 ? (
                       "This trip: nothing delivered yet."
@@ -518,12 +572,38 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
                   </p>
                   <p className="mt-1 text-[11px] text-stone-500">
                     Collected {formatMoney(row.collected, currency)} in all · handed over{" "}
-                    {formatMoney(row.handed, currency)}
+                    {formatMoney(Number(row.handed) + Number(row.paid), currency)}
                     {Number(row.kept) > 0 && ` · kept ${formatMoney(row.kept, currency)} as commission`}
+                    {Number(row.paid) > 0 && ` · paid ${formatMoney(row.paid, currency)} by the office`}
                     {Number(row.waiting) > 0 && (
                       <b className="text-amber-800"> · {formatMoney(row.waiting, currency)} to confirm</b>
                     )}
                   </p>
+                  {toConfirm
+                    .filter((one) => one.riderId === row.id)
+                    .map((one) => (
+                      <div
+                        key={one.id}
+                        className="relative mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+                        data-rider-to-confirm={row.name}
+                      >
+                        <p>
+                          <b>{row.name}</b> says {formatMoney(one.amount, currency)} was given to <b>{one.toName}</b> on{" "}
+                          {dayWords(one.day)}. Did it arrive?
+                        </p>
+                        {manager || one.toUserId === user.id ? (
+                          <div className="mt-1.5">
+                            <HandoverButtons
+                              id={one.id}
+                              what={`${formatMoney(one.amount, currency)} from ${one.riderName}`}
+                              confirmed={false}
+                            />
+                          </div>
+                        ) : (
+                          <p className="mt-1 text-amber-800">Only {one.toName}, an Owner or the System Admin can confirm it.</p>
+                        )}
+                      </div>
+                    ))}
                   <p className="mt-2 text-xs font-semibold text-brand" aria-hidden>
                     Open his report: trips, deliveries, returns →
                   </p>
@@ -573,6 +653,101 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
               later: row.failedAt ? null : row.later,
             }))}
           />
+        </Block>
+      )}
+
+      {toFinish.length > 0 && (
+        <Block
+          title="Came back from riders: to finish"
+          subtitle="Cancelled or returned orders of riders with a step still open. Each one leaves this list once its pieces are received back on the order, the rider's trip is settled at Receive cash, and any refund is sent."
+          icon={<Undo2 />}
+          flush
+          className="mb-4"
+        >
+          <div className="overflow-x-auto">
+            <table className="m-cards w-full text-sm" data-to-finish>
+              <thead className="border-b border-stone-200">
+                <tr>
+                  <th className="th">Order</th>
+                  <th className="th">Rider</th>
+                  <th className="th">What happened</th>
+                  <th className="th">Pieces back</th>
+                  <th className="th">Rider&apos;s trip</th>
+                  <th className="th">Refund</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-stone-100">
+                {toFinish.map((row) => {
+                  const name = orderName(row.ref, row.number);
+                  const step = (done: boolean | null, text: string, key: string) =>
+                    done === null ? (
+                      <span className="text-xs text-stone-400">—</span>
+                    ) : (
+                      <span
+                        className={"flex items-start gap-1 text-xs " + (done ? "text-emerald-700" : "font-semibold text-amber-800")}
+                        data-finish-step={key}
+                        data-finish-done={done}
+                      >
+                        {done ? <CircleCheck className="mt-px size-3.5 shrink-0" /> : <CircleDashed className="mt-px size-3.5 shrink-0" />}
+                        {text}
+                      </span>
+                    );
+                  const pieces = row.awaited + row.got + row.lost;
+                  const refund = Number(row.refund);
+                  return (
+                    <tr key={row.id} data-finish={name} className="hover:bg-stone-50">
+                      <td data-main className="td">
+                        <Link href={`/orders/${row.id}`} className="font-bold text-brand hover:underline">
+                          {name}
+                        </Link>
+                        <span className="block text-xs text-stone-500">{row.customer}</span>
+                      </td>
+                      <td data-label="Rider" className="td">{row.rider ?? "—"}</td>
+                      <td data-label="What happened" className="td text-xs">
+                        {row.status === "returned" ? "Returned" : row.opened ? "Opened, then cancelled" : "Cancelled after pickup"}
+                        {row.at && <span className="block text-stone-500">{formatDateTime(new Date(row.at), timezone)}</span>}
+                      </td>
+                      <td data-label="Pieces back" className="td">
+                        {pieces === 0
+                          ? step(null, "", "pieces")
+                          : row.awaited > 0
+                            ? (
+                              <>
+                                {step(false, `${row.awaited} of ${pieces} ${pieces === 1 ? "piece" : "pieces"} not received yet`, "pieces")}
+                                <Link href={`/orders/${row.id}`} className="text-xs font-semibold text-brand hover:underline">
+                                  Receive them on the order →
+                                </Link>
+                              </>
+                            )
+                            : step(true, row.lost > 0 ? `Back (${row.lost} not coming back)` : "All back", "pieces")}
+                      </td>
+                      <td data-label="Rider's trip" className="td">
+                        {row.status === "returned"
+                          ? step(null, "", "trip")
+                          : row.unsettled
+                            ? step(false, "Pay or not: asked at the next Receive cash", "trip")
+                            : step(true, row.paid ? `Paid ${formatMoney(row.paid, currency)}` : "Settled, not paid", "trip")}
+                      </td>
+                      <td data-label="Refund" className="td">
+                        {row.status !== "returned" || refund < 0.005
+                          ? step(null, "", "refund")
+                          : row.refunded
+                            ? step(true, "Sent", "refund")
+                            : (
+                              <>
+                                {step(false, `${formatMoney(refund, currency)} to send back`, "refund")}
+                                <Link href={`/orders/${row.id}`} className="text-xs font-semibold text-brand hover:underline">
+                                  Mark it sent on the order →
+                                </Link>
+                              </>
+                            )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </Block>
       )}
 
@@ -639,7 +814,14 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
                         <td data-label="Day" className="td whitespace-nowrap">{dayWords(one.day)}</td>
                         <td data-main className="td font-semibold">{one.riderName}</td>
                         <td data-label="Amount" className="td text-right font-bold whitespace-nowrap tabular-nums">
-                          {formatMoney(one.amount, currency)}
+                          {Number(one.amount) < 0 ? (
+                            <span className="text-rose-700" data-handover-paid-rider>
+                              − {formatMoney(Math.abs(Number(one.amount)), currency)}
+                              <span className="block text-xs font-normal">paid to the rider</span>
+                            </span>
+                          ) : (
+                            formatMoney(one.amount, currency)
+                          )}
                           {one.commission !== null && Number(one.commission) > 0 && (
                             <span className="block text-xs font-normal text-amber-800" data-handover-commission>
                               he kept {formatMoney(one.commission, currency)}
@@ -657,7 +839,11 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
                               ): {formatMoney(paid.reduce((sum, row) => sum + Number(row.pay ?? 0), 0), currency)}
                             </span>
                           )}
-                          {trip.length === 0 ? (
+                          {Number(one.amount) < 0 ? (
+                            <span className="text-xs text-stone-500">
+                              The office paid {one.riderName} what it owed them (paid by {one.toName}).
+                            </span>
+                          ) : trip.length === 0 ? (
                             <span className="text-xs text-stone-500">
                               {paid.length > 0 ? "No deliveries on this trip." : "No new deliveries: cash from before."}
                             </span>
@@ -675,9 +861,11 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
                         <td data-label="Status" className="td">
                           {confirmed ? (
                             <span className="block">
-                              <Badge tone="green">Received</Badge>
+                              <Badge tone="green">{Number(one.amount) < 0 ? "Paid" : "Received"}</Badge>
                               <span className="mt-0.5 block text-xs text-stone-500">
-                                {one.createdByName === one.riderName
+                                {Number(one.amount) < 0
+                                  ? `by ${one.createdByName}`
+                                  : one.createdByName === one.riderName
                                   ? `confirmed by ${one.confirmedByName ?? "—"}`
                                   : `recorded by ${one.createdByName}`}
                               </span>
@@ -690,7 +878,7 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
                           {(confirmed ? manager : mine) && (
                             <HandoverButtons
                               id={one.id}
-                              what={`${formatMoney(one.amount, currency)} from ${one.riderName}`}
+                              what={Number(one.amount) < 0 ? `${formatMoney(-Number(one.amount), currency)} paid to ${one.riderName}` : `${formatMoney(one.amount, currency)} from ${one.riderName}`}
                               confirmed={confirmed}
                             />
                           )}

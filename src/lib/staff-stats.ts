@@ -59,8 +59,8 @@ export async function staffStats(
         (select coalesce(sum(g.amount), 0) from rider_handovers g where g.rider_id = ${id} and g.confirmed_at is not null) as handed,
         (select coalesce(sum(g.amount), 0) from rider_handovers g where g.rider_id = ${id} and g.confirmed_at is not null
           and g.day >= ${monthDay}::date) as handed_month,
-        (select count(*) from rider_handovers g where g.rider_id = ${id} and g.confirmed_at is not null)::int as trips,
-        (select count(*) from rider_handovers g where g.rider_id = ${id} and g.confirmed_at is not null
+        (select count(*) from rider_handovers g where g.rider_id = ${id} and g.confirmed_at is not null and g.amount >= 0)::int as trips,
+        (select count(*) from rider_handovers g where g.rider_id = ${id} and g.confirmed_at is not null and g.amount >= 0
           and g.day >= ${monthDay}::date)::int as trips_month,
         (select coalesce(sum(g.commission), 0) from rider_handovers g where g.rider_id = ${id} and g.confirmed_at is not null) as earned,
         (select coalesce(sum(g.commission), 0) from rider_handovers g where g.rider_id = ${id} and g.confirmed_at is not null

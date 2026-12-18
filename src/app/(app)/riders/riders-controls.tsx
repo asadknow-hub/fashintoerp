@@ -5,7 +5,7 @@ import { useActionState, useState, useTransition } from "react";
 import { confirmBox } from "@/components/ask";
 import { Modal } from "@/components/modal";
 import { formatMoney } from "@/lib/format";
-import { type Bill, confirmHandover, receiveCash, rejectHandover } from "./actions";
+import { type Bill, confirmHandover, payRider, receiveCash, rejectHandover } from "./actions";
 
 // "Received" and "Not received" beside a handover a rider wrote down (or,
 // for one already confirmed, "Take out" for an Owner or the System Admin).
@@ -538,6 +538,83 @@ export function ReceiveCash({
               Done
             </button>
           </footer>
+        </Modal>
+      )}
+    </>
+  );
+}
+
+// "Pay the rider" in the red "Owed to the rider" box of a card: the office
+// gives the rider what it owes them. The amount starts at all of it.
+export function PayRider({
+  riderId,
+  rider,
+  owed,
+  currency,
+}: {
+  riderId: string;
+  rider: string;
+  owed: number;
+  currency: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [result, save, saving] = useActionState(payRider.bind(null, riderId), null);
+  const [atOpen, setAtOpen] = useState<typeof result>(null);
+  const [seen, setSeen] = useState(result);
+  if (result !== seen) {
+    setSeen(result);
+    if (result?.ok) setOpen(false);
+  }
+  const said = result !== atOpen ? result : null;
+  return (
+    <>
+      <button
+        type="button"
+        data-pay-rider
+        onClick={() => {
+          setAtOpen(result);
+          setOpen(true);
+        }}
+        className="btn btn-sm"
+      >
+        <HandCoins className="size-3.5" /> Pay the rider
+      </button>
+      {open && (
+        <Modal
+          title={`Pay ${rider}`}
+          subtitle={`The business owes ${rider} ${formatMoney(owed, currency)}: their pay was more than the cash they collected.`}
+          onClose={() => setOpen(false)}
+        >
+          <form action={save} className="space-y-3 text-sm" data-pay-rider-form>
+            <label className="block">
+              <span className="mb-1 block text-xs font-semibold text-stone-600">Amount paid</span>
+              <input
+                name="amount"
+                inputMode="decimal"
+                defaultValue={owed.toFixed(2)}
+                className="input w-full tabular-nums"
+                data-pay-rider-amount
+                required
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs font-semibold text-stone-600">Note (optional)</span>
+              <input name="note" maxLength={200} placeholder="Cash from the office" className="input w-full" />
+            </label>
+            {said?.error && (
+              <p role="alert" className="rounded-lg bg-rose-50 px-3 py-2 text-rose-800">
+                {said.error}
+              </p>
+            )}
+            <div className="flex justify-end gap-2">
+              <button type="button" className="btn-secondary" onClick={() => setOpen(false)}>
+                Cancel
+              </button>
+              <button className="btn-primary" disabled={saving} data-pay-rider-save>
+                {saving ? "Saving…" : "Paid"}
+              </button>
+            </div>
+          </form>
         </Modal>
       )}
     </>

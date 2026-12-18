@@ -802,7 +802,9 @@ function PayoutForm({
                       <span className="min-w-0 flex-1">
                         <b>{one.riderName}</b> · {dayLabel(one.day)}
                         <span className="block text-xs text-stone-500">
-                          {few(one.orders, "order")} · given to {one.to}
+                          {one.amount < 0
+                            ? `Paid to the rider by ${one.to}`
+                            : `${few(one.orders, "order")} · given to ${one.to}`}
                         </span>
                       </span>
                       <b className="shrink-0 tabular-nums">{money(one.amount)}</b>

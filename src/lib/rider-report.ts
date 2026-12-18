@@ -79,7 +79,7 @@ export const deliveryRate = (delivered: number, cameBack: number) =>
 
 export async function riderReport(riderId: string) {
   const previous = sql`(select max(p.created_at) from rider_handovers p
-    where p.rider_id = ${riderHandovers.riderId} and p.created_at < ${riderHandovers.createdAt})`;
+    where p.rider_id = ${riderHandovers.riderId} and p.created_at < ${riderHandovers.createdAt} and p.amount >= 0)`;
   const [[rider], handovers, [totals]] = await Promise.all([
     db
       .select({ id: users.id, name: users.name, active: users.active, fee: users.riderFee })
@@ -93,7 +93,8 @@ export async function riderReport(riderId: string) {
         toName: riderHandovers.toName,
         confirmedAt: riderHandovers.confirmedAt,
         // Something happened in its time: it ended a trip.
-        busy: sql<boolean>`(
+        // (Money the office paid the rider ends no trip.)
+        busy: sql<boolean>`${riderHandovers.amount} >= 0 and (
           exists (select 1 from orders o where o.rider_handover_id = ${riderHandovers.id})
           or exists (
             select 1 from rider_runs r

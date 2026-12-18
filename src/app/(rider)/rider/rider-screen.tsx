@@ -109,7 +109,7 @@ type Moved = { order: string[] };
 export type Day = { value: string; label: string; words: string };
 type Act = (change: Change | null, id: string, action: () => Promise<{ error?: string } | null>) => void;
 
-export type Handover = { id: string; amount: string; to: string; day: string; confirmed: boolean };
+export type Handover = { id: string; amount: string; to: string; day: string; confirmed: boolean; paid: boolean };
 
 // A number as WhatsApp wants it: with the country code, digits only. (A
 // local number starting with 0 is taken to be of the Emirates.)
@@ -1112,7 +1112,15 @@ function CashBox({
           {handovers.map((one) => (
             <li key={one.id} className="flex items-center gap-2 px-4 py-2">
               <span className="min-w-0 flex-1 truncate">
-                <b className="tabular-nums">{one.amount}</b> to {one.to} · {dayWords(one.day)}
+                {one.paid ? (
+                  <>
+                    <b className="tabular-nums">{one.amount}</b> paid to you by {one.to} · {dayWords(one.day)}
+                  </>
+                ) : (
+                  <>
+                    <b className="tabular-nums">{one.amount}</b> to {one.to} · {dayWords(one.day)}
+                  </>
+                )}
               </span>
               {one.confirmed ? (
                 <span className="flex shrink-0 items-center gap-1 font-semibold text-emerald-300">

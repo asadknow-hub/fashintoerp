@@ -81,7 +81,9 @@ export async function rejectHandover(handoverId: string): Promise<ActionState> {
       area: "money",
       action: one.confirmedAt ? "rider.handover_removed" : "rider.handover_rejected",
       subject: one.riderName,
-      summary: one.confirmedAt
+      summary: Number(one.amount) < 0
+        ? `Took out the payment of ${formatMoney(-Number(one.amount))} to the rider ${one.riderName}: it counts as owed to them again`
+        : one.confirmedAt
         ? `Took out the confirmed handover of ${formatMoney(one.amount)} from the rider ${one.riderName} to ${one.toName}: the cash counts as with the rider again`
         : `Said the ${formatMoney(one.amount)} the rider ${one.riderName} wrote as given to ${one.toName} was not received: the cash counts as with the rider again`,
     });
@@ -406,6 +408,59 @@ export async function receiveCash(riderId: string, _state: ReceiveState, form: F
   });
   pagesChanged();
   return { bill };
+}
+
+// "Pay the rider": the office owes a rider money (their pay was more than
+// the cash they collected, on orders paid beforehand, or a trip to the door
+// that was paid), and gives it to them. It is written down as cash going
+// the other way: a handover of less than nothing, with no commission,
+// counted at once. It doesn't end the rider's trip.
+export async function payRider(riderId: string, _state: ActionState, form: FormData): Promise<ActionState> {
+  const user = await requireDesk();
+  if (!isUuid(String(riderId))) return { error: "That rider no longer exists." };
+  const raw = plainNumber(text(form, "amount"));
+  const sum = raw ? cents(Number(raw)) : NaN;
+  if (!Number.isFinite(sum) || sum <= 0) return { error: "Enter the amount you paid the rider, more than 0." };
+  const note = text(form, "note").replace(/[\u0000-\u001f]/g, " ").slice(0, 200) || null;
+  const { timezone } = await getPrefs();
+  const done = await db.transaction(async (tx) => {
+    const [rider] = await tx
+      .select({ id: users.id, name: users.name })
+      .from(users)
+      .where(and(eq(users.id, riderId), eq(users.role, "rider")))
+      .for("update");
+    if (!rider) return { error: "That rider no longer exists." } as const;
+    const { holds } = await riderCash(tx, rider.id);
+    const owed = cents(-holds);
+    if (owed < 0.01) return { error: `Nothing is owed to ${rider.name} now.` } as const;
+    if (sum > owed + 0.004) return { error: `Only ${formatMoney(owed)} is owed to ${rider.name}.` } as const;
+    await tx.insert(riderHandovers).values({
+      riderId: rider.id,
+      riderName: rider.name,
+      amount: (-sum).toFixed(2),
+      commission: "0",
+      toUserId: user.id,
+      toName: user.name,
+      day: todayIn(timezone),
+      note: note ?? "Paid to the rider",
+      createdByName: user.name,
+      confirmedAt: sql`now()`,
+      confirmedByName: user.name,
+    });
+    return { rider: rider.name, left: cents(owed - sum) } as const;
+  });
+  if ("error" in done) return { error: done.error };
+  await audit(user, {
+    area: "money",
+    action: "rider.paid",
+    subject: done.rider,
+    summary:
+      `Paid the rider ${done.rider} ${formatMoney(sum)} that was owed to them` +
+      (done.left >= 0.01 ? `; ${formatMoney(done.left)} is still owed` : "") +
+      (note ? `: ${note}` : ""),
+  });
+  pagesChanged();
+  return { ok: `Paid ${formatMoney(sum)} to ${done.rider}.` };
 }
 
 /* ---------- An order that is with a rider: what the rider did, and the office's corrections ---------- */

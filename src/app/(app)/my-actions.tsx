@@ -3,6 +3,7 @@
 import { Banknote, Check, ClipboardList, Hand, ListTodo, LoaderCircle, Siren, TriangleAlert } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
+import { createPortal } from "react-dom";
 import { IntentLink as Link } from "@/components/intent-link";
 import type { MyAction } from "@/lib/my-actions";
 import { acceptTicket } from "./tickets/actions";
@@ -166,13 +167,17 @@ export function MyActionsMenu({ actions }: { actions: MyAction[] }) {
         </div>
       )}
       {reporting && (
-        <ReportBox
-          ticketId={reporting.id}
-          name={reporting.ticket}
-          about={reporting.about}
-          onClose={() => setReporting(null)}
-          onSaved={() => router.refresh()}
-        />
+        // Out of the header: a pop-up inside it would be held in its strip.
+        createPortal(
+          <ReportBox
+            ticketId={reporting.id}
+            name={reporting.ticket}
+            about={reporting.about}
+            onClose={() => setReporting(null)}
+            onSaved={() => router.refresh()}
+          />,
+          document.body,
+        )
       )}
     </div>
   );

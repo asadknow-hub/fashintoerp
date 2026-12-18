@@ -274,8 +274,10 @@ export default async function RiderPage() {
     .reduce((sum, row) => sum + Number(row.riderCash ?? 0), 0);
   const given: Handover[] = handovers.map((one) => ({
     id: one.id,
-    amount: formatMoney(one.amount, currency),
+    amount: formatMoney(Math.abs(Number(one.amount)), currency),
     to: one.toName,
+    // Money the office paid them (what it owed them).
+    paid: Number(one.amount) < 0,
     day: one.day,
     confirmed: one.confirmedAt !== null,
   }));

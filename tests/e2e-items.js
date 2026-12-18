@@ -2346,6 +2346,43 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     check("settle: when his commission is more than the cash, nothing comes to the company and the rest stays owed to him",
       owedBill.startsWith(`${aed(5)}|− ${aed(10)}|${aed(0)}|0.00|`) && owedBill.includes(`${aed(5)} stays owed to him`) && owedFinal.includes(`${aed(5)} of his commission is still owed to Trip Rider`) && (await flat(tripCard)).includes("Owed to the rider") && paidBack() === "-:true",
       owedBill + " | " + owedFinal);
+    // What is owed to him is paid from the card: never more than is owed; a part leaves the rest owed.
+    {
+      const owedStrip = tripCard.locator("[data-rider-owed]");
+      await owedStrip.locator("[data-pay-rider]").click();
+      const payForm = boss.locator("[data-pay-rider-form]");
+      await payForm.waitFor();
+      const offered = await payForm.locator("[data-pay-rider-amount]").inputValue();
+      await payForm.locator("[data-pay-rider-amount]").fill("9");
+      await payForm.locator("[data-pay-rider-save]").click();
+      await payForm.locator("[role=alert]").waitFor();
+      const tooMuch = await flat(payForm.locator("[role=alert]"));
+      await payForm.locator("[data-pay-rider-amount]").fill("3");
+      await payForm.locator("[data-pay-rider-save]").click();
+      await payForm.waitFor({ state: "detached" });
+      await tripCard.locator(`[data-rider-holds]:has-text("${aed(2)}")`).waitFor();
+      const paidRow = await flat(boss.locator('main:visible [data-handover="Trip Rider"]:visible').filter({ has: boss.locator("[data-handover-paid-rider]") }));
+      const paidAs = sql(`select amount || ':' || commission || ':' || (confirmed_at is not null) from rider_handovers where rider_id = '${tripRider}' and amount < 0`);
+      const cardSays = await flat(tripCard);
+      await owedStrip.locator("[data-pay-rider]").click();
+      await payForm.waitFor();
+      await payForm.locator("[data-pay-rider-save]").click();
+      await payForm.waitFor({ state: "detached" });
+      await owedStrip.waitFor({ state: "detached" });
+      const allPaid = sql(`select string_agg(amount::text, ',' order by amount) from rider_handovers where rider_id = '${tripRider}' and amount < 0`);
+      check("riders: what is owed to a rider is paid from the card, never more than is owed; it shows in the cash handed over",
+        offered === "5.00" && tooMuch.includes(`Only ${aed(5)} is owed to Trip Rider`) && paidAs === "-3.00:0.00:true" && paidRow.includes(`− ${aed(3)} paid to the rider`) && cardSays.includes(`paid ${aed(3)} by the office`) && allPaid === "-3.00,-2.00" && sql(`select count(*) from audit_log where action = 'rider.paid' and subject = 'Trip Rider'`) === "2",
+        offered + " | " + tooMuch + " | " + paidAs + " | " + paidRow + " | " + cardSays + " | " + allPaid);
+      // The cancelled order he brought back is on the list to finish: his trip is settled, its pieces are not received yet.
+      const finishRow = boss.locator(`main:visible [data-finish="${ref(t2)}"]`);
+      const steps = await finishRow.locator("[data-finish-step]").evaluateAll((all) => all.map((one) => one.dataset.finishStep + ":" + one.dataset.finishDone).join(","));
+      check("riders: a cancelled order brought back is on 'to finish' until its pieces are received on the order",
+        steps === "pieces:false,trip:true", steps + " | " + (await flat(finishRow)));
+      // (as it was before, for what follows)
+      sql(`delete from rider_handovers where rider_id = '${tripRider}' and amount < 0`);
+      await boss.reload();
+      await tripCard.locator(`[data-rider-holds]:has-text("${aed(5)}")`).waitFor();
+    }
     // The office says what really became of each order, in the same list.
     {
       const said = (id) => order(id, "status || '|' || coalesce(rider_cash::text, '-') || '|' || coalesce(delivery_charge::text, '-') || '|' || coalesce(rider_cancel_pay::text, '-') || '|' || (rider_handover_id is not null) || '|' || (rider_cancel_handover_id is not null) || '|' || (delivered_at is not null)");

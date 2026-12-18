@@ -620,8 +620,12 @@ export const riderHandovers = pgTable(
     index("rider_handovers_rider_idx").on(t.riderId, t.createdAt),
     index("rider_handovers_draw_idx").on(t.drawId).where(sql`${t.drawId} IS NOT NULL`),
     // Nothing comes to the office when the rider's pay is all the cash
-    // they collected.
-    check("rider_handovers_amount_not_negative", sql`${t.amount} >= 0`),
+    // they collected. Less than nothing: the office paid the rider what it
+    // owed them ("Pay the rider"), written down at once, with no commission.
+    check(
+      "rider_handovers_amount_fits",
+      sql`${t.amount} >= 0 OR (${t.commission} = 0 AND ${t.confirmedAt} IS NOT NULL)`,
+    ),
     check("rider_handovers_commission_not_negative", sql`${t.commission} IS NULL OR ${t.commission} >= 0`),
   ],
 ).enableRLS();

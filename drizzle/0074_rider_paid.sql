@@ -1,0 +1,2 @@
+ALTER TABLE "rider_handovers" DROP CONSTRAINT "rider_handovers_amount_not_negative";--> statement-breakpoint
+ALTER TABLE "rider_handovers" ADD CONSTRAINT "rider_handovers_amount_fits" CHECK ("rider_handovers"."amount" >= 0 OR ("rider_handovers"."commission" = 0 AND "rider_handovers"."confirmed_at" IS NOT NULL));

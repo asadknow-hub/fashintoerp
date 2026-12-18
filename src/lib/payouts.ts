@@ -135,7 +135,7 @@ const countedOrders = sql`
   trips as (
     select g.id, g.rider_id, g.rider_name, g.to_name, g.day, g.confirmed_at, g.amount, g.draw_id,
       coalesce(g.commission, 0) as kept,
-      least(coalesce(d.due, 0), g.amount) as due,
+      least(coalesce(d.due, 0), greatest(g.amount, 0)) as due,
       coalesce(d.orders, 0)::int as orders,
       (select count(*) from orders x where x.rider_cancel_handover_id = g.id and x.rider_cancel_pay > 0)::int as cancelled
     from rider_handovers g

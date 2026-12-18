@@ -357,6 +357,8 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
   await actions.locator(`[data-my-action-report="${T5}"]`).click();
   const report = staff.locator("[data-report-box]");
   await report.waitFor();
+  // (shown over the whole screen, not held inside the header's strip)
+  const onScreen = await report.evaluate((box) => !box.closest("header") && box.getBoundingClientRect().top >= 0 && box.getBoundingClientRect().height > 200);
   const emptyOff = await report.locator("[data-report-save]").isDisabled();
   const picks = (await report.locator("[data-report-pick]").allInnerTexts()).map((x) => x.trim()).join("|");
   await report.locator('[data-report-pick="Still no answer"]').click();
@@ -416,7 +418,7 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
   check("tickets: 'Seeking resolution in N days' (3 unless chosen); the person it is given to accepts it from 'My Actions'; their daily report is due there and on the row, written in a pop-up with quick buttons; private notes are theirs alone; when its time is over it is done or given more time with a reason",
     defaultDays === "3" && resolveOffer === "10|3|Seeking resolution in 3 days" && sevenDays === `7|Ticket ${T5} made (Request, for ${staffName}, seeking resolution in 7 days): Count the black tees on the shelf` && dueChip === "Due in 7 d"
       && toAccept === `Accept ${T5} Count the black tees on the shelf Accept` && acceptedThere === "t"
-      && dueMark === 1 && emptyOff === true && picks === "Still no answer|No address|Stock issue|Customer will reply later|Waiting for the courier"
+      && dueMark === 1 && onScreen && emptyOff === true && picks === "Still no answer|No address|Stock issue|Customer will reply later|Waiting for the courier"
       && reported === `Still no answer / Called at noon, will try again later|${staffName}|Daily report on ticket ${T5}: Still no answer · Called at noon, will try again later` && reportGone === 0
       && reportShown === `Still no answer Called at noon, will try again later ${staffName}` && secretSaid === "My private notes Cannot be seen by anyone else. Ask Bilal, he packed the last batch" && boxStays === 1 && hidden === "0|false|0"
       && lateSaid === `${T5}: its time is over Mark it as done, or ask for more time. Count the black tees on the shelf` && lateBox === "Its time is over. Mark it as done, or ask for more time and say why."

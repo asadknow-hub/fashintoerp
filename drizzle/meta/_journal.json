@@ -519,6 +519,13 @@
       "when": 1797509495169,
       "tag": "0073_ticket_reports",
       "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1797606604623,
+      "tag": "0074_rider_paid",
+      "breakpoints": true
     }
   ]
 }
