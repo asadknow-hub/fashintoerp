@@ -12,6 +12,9 @@ rm -f /var/run/pgbouncer/pgbouncer.pid
 su postgres -c "pgbouncer -d /etc/pgbouncer/pgbouncer.ini" 2>/dev/null; sleep 2
 set -a; . ./.env.local; set +a
 export DATABASE_URL="postgres://erp:erp@127.0.0.1:6432/fashinto"
+# A stand-in Shopify store on this computer (tests/e2e-shopify.js runs it).
+export SHOPIFY_SHOP_DOMAIN=fashinto-test.myshopify.com SHOPIFY_CLIENT_ID=test-client \
+  SHOPIFY_CLIENT_SECRET=test-secret SHOPIFY_API_BASE_URL=http://127.0.0.1:3999 SHOPIFY_STORE_WRITES=on
 npm run db:migrate 2>&1 | tail -1
 # Automatic safety copies of earlier runs go.
 if [ -n "$MEDIA_LOCAL_DIR" ]; then rm -rf "$MEDIA_LOCAL_DIR/backups"; fi
@@ -26,3 +29,4 @@ timeout 200 node tests/e2e-payouts.js 2>&1 | grep -v "^PASS" | cut -c1-1200 | ta
 timeout 200 node tests/e2e-tickets.js 2>&1 | grep -v "^PASS" | cut -c1-1200 | tail -15
 timeout 240 node tests/e2e-ridenow.js 2>&1 | grep -v "^PASS" | cut -c1-1200 | tail -15
 timeout 300 node tests/restore-check.js 2>&1 | grep -v "^PASS" | cut -c1-1200 | tail -15
+timeout 400 node tests/e2e-shopify.js 2>&1 | grep -v "^PASS" | cut -c1-1200 | tail -15

@@ -10,6 +10,9 @@ import {
   bills,
   recurringCosts,
   autoReplies,
+  shopifyOrderLinks,
+  shopifyState,
+  shopifyVariantLinks,
   conversations,
   customers,
   messages,
@@ -131,6 +134,11 @@ export function readEverything() {
       messages: await tx.select().from(messages),
       quick_replies: await tx.select().from(quickReplies),
       auto_replies: await tx.select().from(autoReplies),
+      // The online store: its settings and what is linked to what. (Its
+      // inbox of webhooks and its queue of updates are short-lived: left out.)
+      shopify_state: await tx.select().from(shopifyState),
+      shopify_variant_links: await tx.select().from(shopifyVariantLinks),
+      shopify_order_links: await tx.select().from(shopifyOrderLinks),
     }),
     { isolationLevel: "repeatable read", accessMode: "read only" },
   );

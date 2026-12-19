@@ -5,6 +5,7 @@ import { after } from "next/server";
 import { getDesk } from "@/lib/auth";
 import { manages } from "@/lib/roles";
 import { copyIfDue } from "@/lib/backup";
+import { shopifyIfDue } from "@/lib/shopify/sync";
 
 // Someone whose screen checked in within this long is "online". A screen
 // that is looked at checks in every three minutes, one in the background
@@ -22,6 +23,8 @@ export async function POST() {
   // Once a day, the first screen that checks in also has the system save
   // its safety copy, after this answer has gone out.
   after(copyIfDue);
+  // And the online store's sync, when it is set up (see lib/shopify/sync).
+  after(() => shopifyIfDue());
   if (!manages(user.role)) return Response.json({ people: [] }, noStore);
 
   const people = await db

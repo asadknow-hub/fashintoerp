@@ -21,7 +21,7 @@ const ROOT = path.join(__dirname, "..");
 const OUT = path.join(__dirname, "shots");
 // What a copy leaves out on purpose: who is signed in, wrong tries,
 // the error list, where riders are right now, numbers held for a moment.
-const NOT_COPIED = ["sessions", "login_attempts", "error_log", "rider_places", "shipper_ref_claims"];
+const NOT_COPIED = ["sessions", "login_attempts", "error_log", "rider_places", "shipper_ref_claims", "shopify_events", "shopify_jobs"];
 
 const results = [];
 const check = (name, ok, detail = "") => {

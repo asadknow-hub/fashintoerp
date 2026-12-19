@@ -51,6 +51,9 @@ export default async function SettingsPage() {
           <Link href="/staff" className="btn-secondary">
             Staff and their logins
           </Link>
+          <Link href="/settings/shopify" className="btn-secondary">
+            Shopify (online store)
+          </Link>
         </div>
       )}
       <div className="grid gap-3 lg:grid-cols-2">

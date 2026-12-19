@@ -1,0 +1,160 @@
+# Shopify (fashinto.ae): set-up and safe testing
+
+Phase one connects the ERP to the online store in two directions:
+
+- **Shopify → ERP**: each *new* store order becomes an ERP order (status New),
+  and later changes to it are followed (see "Who owns what").
+- **ERP → Shopify**: the stock of every mapped size and color, and the fact
+  that an order went out (marked fulfilled, with the company and FO number as
+  tracking; the customer is **not** emailed by Shopify).
+
+Left out on purpose: bringing in old orders, refunds, cancellations (a
+cancellation in Shopify only leaves a notice), and products or prices.
+
+Everything is on the **Settings → Shopify** page (Owners only). Each part is
+switched on by itself, and nothing is ever written to the store until an
+Owner has approved the mappings and the dry-run results.
+
+## 1. In Shopify: make the app (once)
+
+Done by the store owner, in a browser. **Never paste a key or secret into a
+chat, an email or a ticket**: they go only into Vercel (step 2).
+
+1. Open Shopify's **Dev Dashboard** (dev.shopify.com, signed in with the
+   store owner's account; the Shopify admin's *Settings → Apps* also links
+   to it). The app must belong to the same organization as the store.
+2. **Create app** → *Start from Dev Dashboard*, name it e.g. "Fashinto ERP".
+3. **Versions → Create version**. Under *Access → Scopes*, add:
+
+   | Scope | Why |
+   | --- | --- |
+   | `read_orders` | read new orders and their changes (Shopify shows the last 60 days) |
+   | `read_products` | read products and variants, to map them |
+   | `read_locations` | choose the location that is the ERP's stock |
+   | `read_inventory`, `write_inventory` | read, then set, the stock at that location |
+   | `read_merchant_managed_fulfillment_orders`, `write_merchant_managed_fulfillment_orders` | mark orders as sent, with tracking |
+
+   Leave the *App URL* as it is (the app has no screen in Shopify) and
+   **Release** the version.
+4. **Protected customer data**: in the app's *Settings → Access requests →
+   Protected customer data access*, ask for access to customer data and to
+   the fields **Name, Email, Phone and Address** (needed to make the ERP
+   order). For an app of your own store it is given at once.
+5. **Install** the app on fashinto.ae's store (the *Install app* button on
+   the app's page in the Dev Dashboard).
+6. In the app's **Settings**, the *Client ID* and *Client secret* are shown.
+   Copy them straight into Vercel (next step), nowhere else.
+7. The store's own address: Shopify admin → *Settings → Domains*, the one
+   that ends in **.myshopify.com** (not fashinto.ae).
+
+(An older custom app made inside the store admin also works: then set
+`SHOPIFY_ADMIN_TOKEN` to its `shpat_…` token and `SHOPIFY_CLIENT_SECRET` to
+its *API secret key*.)
+
+## 2. In Vercel: the settings (server only)
+
+Vercel → the project → *Settings → Environment Variables*, for **Production**:
+
+| Name | Value |
+| --- | --- |
+| `SHOPIFY_SHOP_DOMAIN` | e.g. `fashinto.myshopify.com` |
+| `SHOPIFY_CLIENT_ID` | the app's Client ID |
+| `SHOPIFY_CLIENT_SECRET` | the app's Client secret (also checks every webhook) |
+| `SHOPIFY_STORE_WRITES` | leave **unset** for now; `on` only at step 3.8 |
+| `CRON_SECRET` | optional: any long random text, for an outside timer (below) |
+
+Then publish again (Deployments → Redeploy) so the app reads them. They are
+only ever read on the server: never sent to a browser, shown on a page, kept
+in the database, or written to a log. The Shopify page only says whether
+each one is there.
+
+## 3. Testing safely, in this order
+
+Each step reads the store only, unless it says otherwise.
+
+1. **Test the connection.** Shows the store, the permissions the app has
+   (any missing one is red), its locations, and whether customer details can
+   be read. Fix anything red in the Dev Dashboard, then test again.
+2. **Location.** Choose the one whose stock is the ERP's stock and that
+   orders are sent from.
+3. **Products → Load from Shopify.** Every store variant is matched to an ERP
+   size and color by its SKU, as a *suggestion*. A SKU shared by two
+   variants, a variant without a SKU, or one with no ERP match is flagged,
+   never guessed. Approve the suggestions, map the others by typing the ERP
+   SKU, or ignore them (gift cards, say). Nothing is used until approved.
+4. **Preview.** Reads the store's recent orders and shows what each would
+   become: customer, area, items as ERP sizes and colors, COD or paid, and
+   why one would be held (an unmapped item, an address that can't be read,
+   one that looks like an order already typed by hand). **Nothing is
+   imported.** Repeat until the orders you expect are "ready".
+5. **Register webhooks** (this only tells Shopify where to send order
+   news; it changes no order, product or stock).
+6. **Order import → Switch on.** From that moment on, new store orders become
+   ERP orders, with their pieces taken off the ERP's stock as with any order.
+   Older orders are never brought in. Place a test order in the store (or
+   wait for a real one) and check it under Orders.
+7. **Stock and fulfillments → Dry run.** The system works out exactly what it
+   *would* send (shown under *Latest results*) and sends nothing. Use
+   "Work out all stock now" and ship an imported order as usual, then compare
+   the results with the store.
+8. When the dry-run results are right: set `SHOPIFY_STORE_WRITES` to `on` in
+   Vercel and redeploy, press **Approve mappings and results**, then switch
+   stock and/or fulfillments to **Live**. (Stock can only go live once the
+   order import is on: the ERP's stock only counts store sales once their
+   orders are imported.)
+
+Any change to a mapping or the location takes the approval back and puts
+live sending back to a dry run, until an Owner approves again. To stop
+everything at once, remove `SHOPIFY_STORE_WRITES` (or switch the modes off).
+
+## Who owns what
+
+| Field | Owner | How it flows |
+| --- | --- | --- |
+| That the order exists; customer, phone, address; items, prices, discounts; payment (COD = what is still to pay) | Shopify | copied in at import. Later address, phone or payment changes are copied only while the ERP order is still New and not handed to a courier or rider; otherwise, and for changed items or a cancellation, a notice is left on the Shopify page |
+| Shopify's own statuses (paid, fulfilled, cancelled) | Shopify | kept on the link, shown only |
+| The work on an order (confirmed, packed, shipped…), the company or rider | ERP | sent as a fulfillment with tracking once it went out |
+| Stock of each size and color | ERP | sent to the chosen location ("available"); never read back |
+
+Nothing flows back the way it came, so an update can't bounce between the two.
+
+## How it stays safe
+
+- **Webhooks** are checked against the app's secret over the body exactly as
+  received (HMAC-SHA256), and must come from this store. Each is kept once by
+  its `X-Shopify-Webhook-Id` (Shopify's retries are dropped) and answered at
+  once; the order itself is then read from Shopify as it is now, so late or
+  out-of-order deliveries do no harm. Only the order's id and version are
+  kept, no customer details.
+- **Duplicates**: one store order is only ever made once (a database lock on
+  its Shopify id, and a unique link).
+- **Retries**: "too many requests" from Shopify is waited out as long as
+  Shopify says; faults on the way are tried again with growing pauses. What
+  still fails is listed on the page with the reason and a **Retry** button.
+- **Stock** is set only from the number the store had a moment before
+  (Shopify refuses if it changed meanwhile, and it is read and tried again),
+  with an idempotency key so a repeated request is applied once.
+- **Missed updates**: every few minutes while the system is open, it asks
+  Shopify for orders changed since the last look, tries held orders again,
+  and puts in line any stock or fulfillment that was not sent.
+- **Without anyone using the system** (nights): an outside timer can call
+  `GET /api/shopify/sync` with the header `Authorization: Bearer <CRON_SECRET>`
+  (for example a Vercel Cron Job, which sends it by itself).
+
+## Where the code is
+
+- `src/lib/shopify/`: `config` (settings), `client` (API, token, retries),
+  `verify` (webhook signature), `mapping`, `orders` (preview, import,
+  updates), `push` (stock and fulfillments), `sync` (webhook inbox, look for
+  missed changes).
+- `src/app/api/shopify/webhooks`, `src/app/api/shopify/sync`.
+- `src/app/(app)/settings/shopify/`: the page and its buttons.
+- Tables `shopify_state`, `shopify_variant_links`, `shopify_order_links`,
+  `shopify_events` (webhook inbox), `shopify_jobs` (updates for the store);
+  database triggers put a job in line when stock changes or an order goes out.
+- `tests/e2e-shopify.js` runs all of it against a stand-in store.
+
+Shopify's documentation used: the GraphQL Admin API (version 2026-10),
+authentication with the client credentials grant, webhooks (HTTPS delivery
+and HMAC verification), protected customer data, `inventorySetQuantities`,
+`fulfillmentCreate` and `fulfillmentTrackingInfoUpdate`, and API rate limits.

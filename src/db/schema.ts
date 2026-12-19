@@ -7,6 +7,7 @@ import {
   doublePrecision,
   index,
   integer,
+  jsonb,
   numeric,
   pgEnum,
   pgTable,
@@ -1571,6 +1572,191 @@ export const autoReplies = pgTable("auto_replies", {
   active: boolean("active").notNull().default(true),
   createdAt: createdAt(),
 }).enableRLS();
+
+/* ---------- Shopify: the online store (fashinto.ae) ---------- */
+
+// Who owns what (see docs/shopify.md):
+//   Shopify owns an order's existence, its customer, address, items, prices
+//     and payment, and its own statuses (paid, fulfilled, cancelled there).
+//   The ERP owns the work on an order (confirmed, packed, shipped...), the
+//     stock of every size and color, and how a parcel goes out (company or
+//     rider, and its FO number, which is the tracking number sent back).
+// Nothing flows back the way it came, so no change can bounce between the two.
+
+// The one row of settings for the connection. The keys themselves are never
+// here: they live in the server's environment variables only.
+//   locationId: the Shopify location that is the ERP's shelf
+//   ordersOn: new Shopify orders are made into ERP orders (off: preview only)
+//   ordersFrom: when that was switched on; older orders are never brought in
+//   inventoryMode / fulfillmentMode: "off", "dry_run" (worked out and kept
+//     here, nothing sent) or "live" (sent to the store)
+//   approvedAt: an Owner looked at the mappings and the test results and
+//     approved them; any change to the mappings takes it back
+//   check, preview: the last connection test and order-import preview
+//   reconciledAt / reconcileFrom: the last look for missed changes, and the
+//     newest Shopify change seen by it
+//   syncTriedAt: when the background work last started (one at a time)
+export const shopifyState = pgTable(
+  "shopify_state",
+  {
+    id: integer("id").primaryKey().default(1),
+    locationId: text("location_id"),
+    locationName: text("location_name"),
+    ordersOn: boolean("orders_on").notNull().default(false),
+    ordersFrom: timestamp("orders_from", { withTimezone: true }),
+    inventoryMode: text("inventory_mode").notNull().default("off"),
+    fulfillmentMode: text("fulfillment_mode").notNull().default("off"),
+    approvedAt: timestamp("approved_at", { withTimezone: true }),
+    approvedByName: text("approved_by_name"),
+    check: jsonb("check"),
+    checkedAt: timestamp("checked_at", { withTimezone: true }),
+    preview: jsonb("preview"),
+    previewAt: timestamp("preview_at", { withTimezone: true }),
+    variantsLoadedAt: timestamp("variants_loaded_at", { withTimezone: true }),
+    webhooksAt: timestamp("webhooks_at", { withTimezone: true }),
+    reconciledAt: timestamp("reconciled_at", { withTimezone: true }),
+    reconcileFrom: timestamp("reconcile_from", { withTimezone: true }),
+    reconcileNote: text("reconcile_note"),
+    syncTriedAt: timestamp("sync_tried_at", { withTimezone: true }),
+  },
+  (t) => [
+    check("shopify_state_one_row", sql`${t.id} = 1`),
+    check("shopify_state_inventory_mode", sql`${t.inventoryMode} IN ('off', 'dry_run', 'live')`),
+    check("shopify_state_fulfillment_mode", sql`${t.fulfillmentMode} IN ('off', 'dry_run', 'live')`),
+  ],
+).enableRLS();
+
+// One Shopify variant (size and color of a product in the store) and the ERP
+// size and color it is. Matched by SKU as a suggestion only: nothing is used
+// until an Owner approves it. Several possible matches, or none, are flagged
+// instead of guessed.
+//   state: "suggested" (one SKU matches), "approved", "ambiguous", "unmatched"
+//     or "ignored" (not sold through the ERP)
+//   note: why it is ambiguous or unmatched
+//   lastQty / lastQtyAt: the stock last sent to the store for it
+export const shopifyVariantLinks = pgTable(
+  "shopify_variant_links",
+  {
+    id: id(),
+    shopifyVariantId: text("shopify_variant_id").notNull().unique(),
+    shopifyProductId: text("shopify_product_id"),
+    inventoryItemId: text("inventory_item_id"),
+    title: text("title").notNull(),
+    sku: text("sku"),
+    variantId: uuid("variant_id").references(() => variants.id, { onDelete: "set null" }),
+    state: text("state").notNull().default("unmatched"),
+    note: text("note"),
+    approvedAt: timestamp("approved_at", { withTimezone: true }),
+    approvedByName: text("approved_by_name"),
+    lastQty: integer("last_qty"),
+    lastQtyAt: timestamp("last_qty_at", { withTimezone: true }),
+    seenAt: timestamp("seen_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    check("shopify_variant_links_state", sql`${t.state} IN ('suggested', 'approved', 'ambiguous', 'unmatched', 'ignored')`),
+    check("shopify_variant_links_approved_has_variant", sql`${t.state} <> 'approved' OR ${t.variantId} IS NOT NULL`),
+    // One ERP size and color is one variant in the store.
+    uniqueIndex("shopify_variant_links_variant_idx")
+      .on(t.variantId)
+      .where(sql`${t.state} = 'approved'`),
+  ],
+).enableRLS();
+
+// A Shopify order and the ERP order made from it.
+//   state: "imported" (an ERP order exists) or "held" (it could not be made
+//     safely: heldReason says why; it is tried again when that is fixed)
+//   shopifyUpdatedAt: the newest version seen; an older one arriving late
+//     is ignored
+//   financialStatus, fulfillmentStatus, cancelledAt: as Shopify says (its own)
+//   notice: a change in Shopify the ERP did not apply by itself (the order
+//     was already being worked on, its items changed, it was cancelled
+//     there): for someone to look at
+//   fulfillmentId, sentTracking: what the ERP sent back when it went out
+export const shopifyOrderLinks = pgTable(
+  "shopify_order_links",
+  {
+    id: id(),
+    shopifyOrderId: text("shopify_order_id").notNull().unique(),
+    name: text("name").notNull(),
+    orderId: uuid("order_id")
+      .unique()
+      .references(() => orders.id, { onDelete: "set null" }),
+    state: text("state").notNull(),
+    heldReason: text("held_reason"),
+    shopifyCreatedAt: timestamp("shopify_created_at", { withTimezone: true }),
+    shopifyUpdatedAt: timestamp("shopify_updated_at", { withTimezone: true }),
+    financialStatus: text("financial_status"),
+    fulfillmentStatus: text("fulfillment_status"),
+    cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+    notice: text("notice"),
+    noticeAt: timestamp("notice_at", { withTimezone: true }),
+    fulfillmentId: text("fulfillment_id"),
+    sentTracking: text("sent_tracking"),
+    createdAt: createdAt(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [check("shopify_order_links_state", sql`${t.state} IN ('imported', 'held')`)],
+).enableRLS();
+
+// Every webhook Shopify delivered, kept before anything is done with it. A
+// second delivery of the same one (Shopify retries) has the same webhook id
+// and is dropped by the unique index. Failed ones are tried again.
+//   status: "pending", "done", "skipped" (nothing to do) or "failed"
+export const shopifyEvents = pgTable(
+  "shopify_events",
+  {
+    id: id(),
+    webhookId: text("webhook_id").notNull().unique(),
+    eventId: text("event_id"),
+    topic: text("topic").notNull(),
+    resourceId: text("resource_id"),
+    triggeredAt: timestamp("triggered_at", { withTimezone: true }),
+    payload: jsonb("payload").notNull(),
+    status: text("status").notNull().default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    error: text("error"),
+    nextAt: timestamp("next_at", { withTimezone: true }).notNull().defaultNow(),
+    receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
+    doneAt: timestamp("done_at", { withTimezone: true }),
+  },
+  (t) => [
+    check("shopify_events_status", sql`${t.status} IN ('pending', 'done', 'skipped', 'failed')`),
+    index("shopify_events_open_idx").on(t.nextAt).where(sql`${t.status} IN ('pending', 'failed')`),
+  ],
+).enableRLS();
+
+// What the ERP has to tell the store: a size and color's stock ("inventory",
+// subjectId = the variant) or that an order went out ("fulfillment",
+// subjectId = the order). Put here by the database itself whenever stock or
+// an order changes (see the migration), at most one open job per subject:
+// it always sends the values as they are when it runs.
+//   status: "waiting", "done", "dry_run" (worked out, not sent: `sent` is
+//     what would have gone), "failed" (tried 5 times; Retry on the Shopify
+//     page)
+export const shopifyJobs = pgTable(
+  "shopify_jobs",
+  {
+    id: id(),
+    kind: text("kind").notNull(),
+    subjectId: uuid("subject_id").notNull(),
+    status: text("status").notNull().default("waiting"),
+    attempts: integer("attempts").notNull().default(0),
+    error: text("error"),
+    sent: jsonb("sent"),
+    nextAt: timestamp("next_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: createdAt(),
+    doneAt: timestamp("done_at", { withTimezone: true }),
+  },
+  (t) => [
+    check("shopify_jobs_kind", sql`${t.kind} IN ('inventory', 'fulfillment')`),
+    check("shopify_jobs_status", sql`${t.status} IN ('waiting', 'done', 'dry_run', 'failed')`),
+    uniqueIndex("shopify_jobs_open_idx")
+      .on(t.kind, t.subjectId)
+      .where(sql`${t.status} IN ('waiting', 'failed')`),
+    index("shopify_jobs_next_idx").on(t.nextAt).where(sql`${t.status} = 'waiting'`),
+    index("shopify_jobs_subject_idx").on(t.subjectId, t.createdAt),
+  ],
+).enableRLS();
 
 /* ---------- Relations ---------- */
 

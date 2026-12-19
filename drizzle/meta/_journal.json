@@ -526,6 +526,13 @@
       "when": 1797606604623,
       "tag": "0074_rider_paid",
       "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1797646848857,
+      "tag": "0075_shopify",
+      "breakpoints": true
     }
   ]
 }
