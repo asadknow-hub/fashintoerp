@@ -34,6 +34,7 @@ import {
   orders,
   productMedia,
   products,
+  shopifyOrderLinks,
   variants,
 } from "@/db/schema";
 import { getDesk, requireUser } from "@/lib/auth";
@@ -158,7 +159,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
   if (!row) notFound();
   const { order, customer, company } = row;
 
-  const [{ currency, timezone }, tickets, items, companies, [replaces], replacedBy, logs, notes, sellable] =
+  const [{ currency, timezone }, tickets, items, companies, [replaces], replacedBy, logs, notes, sellable, [shopified]] =
     await Promise.all([
       getPrefs(),
       // Its tickets (a piece that is not there, a complaint), the newest first.
@@ -214,6 +215,12 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
           )`,
         )
         .orderBy(asc(products.name), asc(variants.createdAt)),
+      // The Shopify order this one came from: the number the customer was given.
+      db
+        .select({ name: shopifyOrderLinks.name })
+        .from(shopifyOrderLinks)
+        .where(eq(shopifyOrderLinks.orderId, id))
+        .limit(1),
     ]);
   const catalog: EditorProduct[] = [];
   for (const row of sellable) {
@@ -542,6 +549,15 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
               {missing > 0 && (
                 <span className="ml-2" data-waiting-stock>
                   <Badge tone="amber">Waiting for stock</Badge>
+                </span>
+              )}
+              {shopified && (
+                <span
+                  className="ml-2"
+                  data-shopify-name
+                  title="The number the customer was given in the Shopify store"
+                >
+                  <Badge>Shopify {shopified.name}</Badge>
                 </span>
               )}
             </span>

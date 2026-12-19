@@ -20,6 +20,7 @@ import {
   ownAwbPrints,
   productMedia,
   products,
+  shopifyOrderLinks,
   users,
   variants,
 } from "@/db/schema";
@@ -243,6 +244,13 @@ export default async function OrdersPage({
           ilike(customers.name, likeTerm(q)),
           ilike(customers.phone, likeTerm(q)),
           ilike(orders.trackingNumber, likeTerm(q)),
+          // The number the Shopify store gave it ("#1002").
+          exists(
+            db
+              .select({ one: sql`1` })
+              .from(shopifyOrderLinks)
+              .where(and(eq(shopifyOrderLinks.orderId, orders.id), ilike(shopifyOrderLinks.name, likeTerm(q)))),
+          ),
           // A number typed with spaces, a leading 0 or the country code.
           ...phoneTerms(q).flatMap((term) => [
             ilike(customers.phone, term),
@@ -358,6 +366,10 @@ export default async function OrdersPage({
         starredAt: orders.starredAt,
         starredByName: orders.starredByName,
         ref: orders.trackingNumber,
+        // The number the Shopify store gave it, for an order that came from there.
+        shopifyName: sql<string | null>`(
+          select l.name from shopify_order_links l where l.order_id = ${orders.id} limit 1
+        )`,
         instruction: orders.instruction,
         deliveryTime: orders.deliveryTime,
         pinLocation: orders.pinLocation,
@@ -1124,6 +1136,15 @@ export default async function OrdersPage({
                         {orderName(row.ref, row.number)}
                       </Link>
                       {row.ref && <CopyButton text={row.ref} label="order number" />}
+                      {row.shopifyName && (
+                        <span
+                          data-shopify-name
+                          title="The number the customer was given in the Shopify store"
+                          className="block text-[11px] font-medium text-stone-500"
+                        >
+                          Shopify {row.shopifyName}
+                        </span>
+                      )}
                       <span className="mt-0.5 flex items-center">
                         <OrderBadge status={row.status} exchanged={row.exchangedWith !== null} />
                         {row.exchangeOf && <ExchangeInfo of={row.exchangeOf} />}

@@ -8,7 +8,7 @@ import {
   PageHeader,
 } from "@/components/ui";
 import { db } from "@/db";
-import { customers, orders, productMedia, products, variants } from "@/db/schema";
+import { customers, orders, productMedia, products, shopifyOrderLinks, variants } from "@/db/schema";
 import { requireUser } from "@/lib/auth";
 import { formatDate, formatMoney, likeTerm, orderName, phoneTerms } from "@/lib/format";
 import { getPrefs } from "@/lib/settings";
@@ -71,6 +71,10 @@ export default async function SearchPage({ searchParams }: PageProps<"/search">)
             exchanged: sql<boolean>`exists (
           select 1 from orders x where x.exchange_of_id = ${orders.id} and x.status <> 'cancelled'
         )`,
+            // The number the Shopify store gave it, for an order that came from there.
+            shopifyName: sql<string | null>`(
+              select l.name from shopify_order_links l where l.order_id = ${orders.id} limit 1
+            )`,
             status: orders.status,
             payment: orders.payment,
             codAmount: orders.codAmount,
@@ -86,6 +90,13 @@ export default async function SearchPage({ searchParams }: PageProps<"/search">)
               ilike(customers.phone, like),
               ...phones.map((term) => ilike(customers.phone, term)),
               ilike(orders.trackingNumber, like),
+              // The number the Shopify store gave it ("#1002").
+              exists(
+                db
+                  .select({ one: sql`1` })
+                  .from(shopifyOrderLinks)
+                  .where(and(eq(shopifyOrderLinks.orderId, orders.id), ilike(shopifyOrderLinks.name, like))),
+              ),
               number !== null && number < 2 ** 31 ? eq(orders.number, number) : undefined,
             ),
           )
@@ -166,6 +177,7 @@ export default async function SearchPage({ searchParams }: PageProps<"/search">)
                   >
                     <span className="font-bold tabular-nums">{orderName(order.ref, order.number)}</span>
                     <span className="min-w-0 flex-1 truncate text-stone-600">
+                      {order.shopifyName ? `Shopify ${order.shopifyName} · ` : ""}
                       {order.customer}
                       {order.phone ? ` · ${order.phone}` : ""} · {formatDate(order.createdAt, timezone)}
                     </span>
