@@ -87,6 +87,11 @@ Each step reads the store only, unless it says otherwise.
    why one would be held (an unmapped item, an address that can't be read,
    one that looks like an order already typed by hand). **Nothing is
    imported.** Repeat until the orders you expect are "ready".
+   The area: Shopify's "City" box is the ERP's area. When a customer types
+   the emirate there instead ("Dubai"), the area is looked for in the street
+   lines, among the ERP's own areas for that emirate. When none is named the
+   order still comes in, without an area, and is listed on this page for
+   someone to set it on the order (it is not held for this).
 5. **Register webhooks** (this only tells Shopify where to send order
    news; it changes no order, product or stock).
 6. **Order import → Switch on.** From that moment on, new store orders become

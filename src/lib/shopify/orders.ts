@@ -19,6 +19,7 @@ import { nextRefNumber } from "@/lib/order-ref";
 import { getPrefs } from "@/lib/settings";
 import { changeStock } from "@/lib/stock";
 import { pagesChanged } from "@/lib/changed";
+import { areaInLines } from "./area";
 import { shopifyGraphql } from "./client";
 
 // Screens are told to fetch again when this runs from a button (a Server
@@ -139,6 +140,8 @@ function knownArea(city: string, value: string) {
   return (UAE_AREAS[city] ?? []).find((area) => key(area) === wanted) ?? null;
 }
 
+const AREA_MISSING = "The area could not be read from the address: set it on the order.";
+
 export type PlanLine = {
   title: string;
   sku: string | null;
@@ -164,6 +167,10 @@ export type Plan = {
   country: string;
   city: string;
   area: string;
+  // The area could not be read (the customer typed the emirate as the city
+  // and no known area is in the street lines): the order comes in without
+  // one, with a notice to set it.
+  areaMissing: boolean;
   street: string;
   payment: "cod" | "prepaid";
   cod: number;
@@ -245,6 +252,7 @@ export async function planOrder(
   if (address && !knownCountry) blocks.push(`The country "${country || "—"}" is not one the ERP delivers to.`);
   let city = "";
   let area = "";
+  let areaMissing = false;
   let street = [words(address?.address1), words(address?.address2)].filter(Boolean).join(", ");
   if (address && knownCountry === "United Arab Emirates") {
     const fromCity = uaeCity(address.city);
@@ -255,15 +263,26 @@ export async function planOrder(
     if (city) {
       const typed = fromCity ? "" : words(address.city);
       const fromLine2 = words(address.address2);
+      // Most customers type the emirate as the city ("Dubai"): the area is
+      // then looked for in the street lines, among the ERP's own areas.
+      const named = typed ? null : areaInLines(city, [address.address1, address.address2]);
       if (typed) {
         area = knownArea(city, typed) ?? typed;
         if (!knownArea(city, typed)) warnings.push(`The area "${typed}" is not in the ERP's list for ${city}: check it.`);
+      } else if (named) {
+        area = named;
+        // A second line that is only the area is not part of the street.
+        if (fromLine2 && knownArea(city, fromLine2) === named && words(address.address1)) street = words(address.address1);
+        warnings.push(`The area "${named}" was read from the street address: check it.`);
       } else if (fromLine2) {
         area = knownArea(city, fromLine2) ?? fromLine2;
         street = words(address.address1);
         warnings.push(`The area was taken from the second address line ("${fromLine2}"): check it.`);
       } else {
-        blocks.push("The area could not be read from the address.");
+        // Not a reason to keep the order out: it comes in without an area,
+        // with a notice for someone to set it on the order.
+        areaMissing = true;
+        warnings.push(AREA_MISSING);
       }
     }
   } else if (address && knownCountry) {
@@ -379,6 +398,7 @@ export async function planOrder(
     country: knownCountry ?? country,
     city,
     area,
+    areaMissing,
     street,
     payment,
     cod: payment === "cod" ? outstanding : 0,
@@ -577,14 +597,20 @@ export async function importPlan(plan: Plan): Promise<{ orderId: string } | { he
       await tx.insert(orderNotes).values({
         orderId: made.id,
         userName: SYSTEM,
-        body: `From the online store: Shopify order ${plan.name}.` + (plan.note ? `\nCustomer's note: ${plan.note}` : ""),
+        body:
+          `From the online store: Shopify order ${plan.name}.` +
+          (plan.note ? `\nCustomer's note: ${plan.note}` : "") +
+          (plan.areaMissing ? `\n${AREA_MISSING}` : ""),
       });
+      // An order that came in without its area is listed on the Shopify page
+      // for someone to look at, until they say it is dealt with.
+      const missing = plan.areaMissing ? { notice: AREA_MISSING, noticeAt: new Date() } : {};
       await tx
         .insert(shopifyOrderLinks)
-        .values({ shopifyOrderId: plan.shopifyId, orderId: made.id, state: "imported", ...linkValues(plan) })
+        .values({ shopifyOrderId: plan.shopifyId, orderId: made.id, state: "imported", ...linkValues(plan), ...missing })
         .onConflictDoUpdate({
           target: shopifyOrderLinks.shopifyOrderId,
-          set: { orderId: made.id, state: "imported", heldReason: null, ...linkValues(plan) },
+          set: { orderId: made.id, state: "imported", heldReason: null, ...linkValues(plan), ...missing },
         });
       const pieces = plan.lines.reduce((sum, line) => sum + line.quantity, 0);
       await note(tx, {
