@@ -1,8 +1,8 @@
 "use server";
 
-import { and, eq, ilike, inArray, like, ne, or, sql } from "drizzle-orm";
+import { and, eq, exists, ilike, inArray, like, ne, or, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { customers, orders, productMedia, ticketNotes, ticketPhotos, tickets, users } from "@/db/schema";
+import { customers, orders, productMedia, shopifyOrderLinks, ticketNotes, ticketPhotos, tickets, users } from "@/db/schema";
 import { audit, orderSubject } from "@/lib/audit";
 import { requireDesk } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
@@ -54,6 +54,13 @@ export async function findTicketOrders(typed: string): Promise<TicketOrder[]> {
       ilike(customers.name, likeTerm(q)),
       ilike(customers.phone, likeTerm(q)),
       ilike(orders.trackingNumber, likeTerm(q)),
+      // The number the Shopify store gave it ("#1002").
+      exists(
+        db
+          .select({ one: sql`1` })
+          .from(shopifyOrderLinks)
+          .where(and(eq(shopifyOrderLinks.orderId, orders.id), ilike(shopifyOrderLinks.name, likeTerm(q)))),
+      ),
       ...phoneTerms(q).flatMap((term) => [ilike(customers.phone, term), ilike(orders.phone2, term)]),
       number !== null ? eq(orders.number, number) : undefined,
     ),
