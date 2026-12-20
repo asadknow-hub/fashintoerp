@@ -1611,6 +1611,9 @@ export const shopifyState = pgTable(
     fulfillmentMode: text("fulfillment_mode").notNull().default("off"),
     approvedAt: timestamp("approved_at", { withTimezone: true }),
     approvedByName: text("approved_by_name"),
+    // An Owner saw that the first few ERP orders sent to the store look right
+    // there: bigger batches are allowed after that.
+    exportsTrialOkAt: timestamp("exports_trial_ok_at", { withTimezone: true }),
     check: jsonb("check"),
     checkedAt: timestamp("checked_at", { withTimezone: true }),
     preview: jsonb("preview"),
@@ -1821,3 +1824,31 @@ export const messagesRelations = relations(messages, ({ one }) => ({
   }),
   user: one(users, { fields: [messages.userId], references: [users.id] }),
 }));
+
+// ERP orders sent to the store as finished sales (for the store's order
+// count): one row per ERP order, never sent twice. The order in Shopify
+// carries the tag "erp-sent", so it is never imported back.
+//   state: "waiting" (to be sent), "sending" (claimed), "sent", "failed"
+export const shopifyExports = pgTable(
+  "shopify_exports",
+  {
+    id: id(),
+    orderId: uuid("order_id")
+      .notNull()
+      .unique()
+      .references(() => orders.id, { onDelete: "cascade" }),
+    state: text("state").notNull().default("waiting"),
+    attempts: integer("attempts").notNull().default(0),
+    error: text("error"),
+    shopifyOrderId: text("shopify_order_id"),
+    shopifyName: text("shopify_name"),
+    queuedByName: text("queued_by_name"),
+    nextAt: timestamp("next_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: createdAt(),
+    sentAt: timestamp("sent_at", { withTimezone: true }),
+  },
+  (t) => [
+    check("shopify_exports_state", sql`${t.state} IN ('waiting', 'sending', 'sent', 'failed')`),
+    index("shopify_exports_open_idx").on(t.nextAt).where(sql`${t.state} IN ('waiting', 'sending')`),
+  ],
+).enableRLS();

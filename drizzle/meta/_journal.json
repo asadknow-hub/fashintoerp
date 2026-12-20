@@ -540,6 +540,13 @@
       "when": 1797795553619,
       "tag": "0076_product_on_shopify",
       "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1797799335411,
+      "tag": "0077_shopify_exports",
+      "breakpoints": true
     }
   ]
 }

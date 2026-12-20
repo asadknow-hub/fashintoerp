@@ -47,12 +47,14 @@ const store = {
   hooks: [],
   variants: [],
   orders: new Map(),
+  sentOrders: new Map(),
+  loseAnswer: false,
   levels: new Map(),
 };
 const cost = { requestedQueryCost: 10, actualQueryCost: 10, throttleStatus: { maximumAvailable: 2000, currentlyAvailable: 1990, restoreRate: 100 } };
 const ALL_SCOPES = [
   "read_orders", "read_products", "read_locations", "write_inventory",
-  "write_merchant_managed_fulfillment_orders",
+  "write_merchant_managed_fulfillment_orders", "write_orders",
 ];
 let gidSeq = 9000;
 const gid = (kind) => `gid://shopify/${kind}/${++gidSeq}`;
@@ -130,6 +132,35 @@ function answer(op, vars, query) {
       }
       return { fulfillmentTrackingInfoUpdate: { userErrors: [{ field: null, message: "Not found." }] } };
     }
+    case "ErpFindSent": {
+      const found = /tag:(\S+) AND tag:(\S+)/.exec(vars.query);
+      const nodes = [...store.sentOrders.values()].filter((o) => found && o.tags.includes(found[1]) && o.tags.includes(found[2])).map((o) => ({ id: o.id, name: o.name }));
+      return { orders: { nodes } };
+    }
+    case "ErpSendOrder": {
+      const input = vars.order;
+      const at = stamp();
+      const made = {
+        id: gid("Order"),
+        name: `#${1100 + store.sentOrders.size}`,
+        createdAt: at,
+        updatedAt: at,
+        cancelledAt: null,
+        tags: input.tags,
+        input: vars,
+        shippingAddress: { name: "x", phone: "x", address1: "x", address2: "", city: "x", province: "x", country: "x", countryCodeV2: "AE" },
+        lineItems: { nodes: [] },
+        fulfillments: [],
+        fulfillmentOrders: [],
+      };
+      store.sentOrders.set(made.id, made);
+      store.orders.set(made.id, made);
+      if (store.loseAnswer) {
+        store.loseAnswer = false;
+        throw Object.assign(new Error("answer lost"), { status: 502 });
+      }
+      return { orderCreate: { order: { id: made.id, name: made.name }, userErrors: [] } };
+    }
     case "ErpHooks":
       return { webhookSubscriptions: { nodes: store.hooks } };
     case "ErpHook": {
@@ -174,7 +205,12 @@ const server = http.createServer((req, res) => {
       return send(200, { errors: [{ message: "Throttled", extensions: { code: "THROTTLED" } }], extensions: { cost: { requestedQueryCost: 50, throttleStatus: { maximumAvailable: 2000, currentlyAvailable: 0, restoreRate: 100 } } } });
     }
     if (fail?.error) return send(200, { errors: [{ message: fail.error, extensions: { code: "ACCESS_DENIED" } }], extensions: { cost } });
-    const data = answer(op, variables, query);
+    let data;
+    try {
+      data = answer(op, variables, query);
+    } catch (err) {
+      return send(err.status ?? 500, { errors: "Internal error" });
+    }
     if (data.errors) return send(200, { errors: data.errors, extensions: { cost } });
     return send(200, { data, extensions: { cost } });
   });
@@ -298,6 +334,11 @@ const writes = () => store.calls.filter((c) => ["ErpSetStock", "ErpFulfil", "Erp
   };
 
   // What a halfway run left behind goes; the made-up ERP items are made once.
+  sql("delete from shopify_exports");
+  sql("delete from audit_log where order_id in (select id from orders where tracking_number like 'FOSN%')");
+  sql("delete from order_items where order_id in (select id from orders where tracking_number like 'FOSN%')");
+  sql("delete from orders where tracking_number like 'FOSN%'");
+  sql("delete from customers where name like 'Send Tester %'");
   sql("delete from shopify_jobs");
   sql("delete from shopify_events");
   sql("delete from shopify_order_links");
@@ -407,7 +448,7 @@ const writes = () => store.calls.filter((c) => ["ErpSetStock", "ErpFulfil", "Erp
     envShown);
 
   /* ---------- 1. The connection test (read only) ---------- */
-  store.scopes = ALL_SCOPES.filter((s) => s !== "read_orders");
+  store.scopes = ALL_SCOPES.filter((s) => s !== "read_orders" && s !== "write_orders");
   let said = await press(page(), "Test the connection (read only)");
   const missingOrders = await page().locator('[data-shopify-scopes] [data-scope="read_orders"]').getAttribute("data-granted");
   check("shopify connection: a missing permission shows (read_orders not granted)",
@@ -754,6 +795,112 @@ const writes = () => store.calls.filter((c) => ["ErpSetStock", "ErpFulfil", "Erp
   await open();
   await press(page(), "Run now");
   check("shopify product: nothing is sent again once the store is right", writes().length === writesAfterOn);
+
+  /* ---------- 12c. Past orders sent to Shopify (for Zoko) ---------- */
+  const sendRef = (n) => `FOSN${R}${n}`;
+  const madeSend = (n, { status = "delivered", country = "United Arab Emirates", sku = "SHPT-RED-S", back = false, qty = 1 } = {}) => {
+    const who = sql(`insert into customers (name, phone) values ('Send Tester ${n}', '05${R}30${String(n).padStart(2, "0")}0') returning id`).split("\n")[0];
+    const id = sql(`insert into orders (customer_id, status, payment, total, shipping_fee, cod_amount, tracking_number, country, city, area, street, created_at, dispatched_at, delivered_at) values ('${who}', '${status}', 'cod', ${99 * qty + 15}, 15, ${99 * qty + 15}, '${sendRef(n)}', '${country}', 'Dubai', 'Al Barsha', 'Villa ${n}, Street 9', now() - interval '20 days', now() - interval '19 days', now() - interval '18 days') returning id`).split("\n")[0];
+    sql(`insert into order_items (order_id, variant_id, quantity, unit_price${back ? ", back_state" : ""}) values ('${id}', '${erp[sku]}', ${qty}, 99${back ? ", 'stock'" : ""})`);
+    return id;
+  };
+  const sA = madeSend(1);
+  madeSend(2);
+  madeSend(3, { sku: "SHPT-RED-M" });
+  madeSend(4);
+  madeSend(5, { sku: "SHPT-DUP" });
+  madeSend(6, { back: true });
+  madeSend(7, { country: "Oman" });
+  madeSend(8, { status: "shipped" });
+  const sendPage = () => boss.locator("main:visible [data-shopify-send]");
+  const openSend = async () => {
+    await boss.goto(BASE + "/settings/shopify/send");
+    await sendPage().waitFor();
+  };
+  const sendCalls = () => store.calls.filter((c) => c.op === "ErpSendOrder");
+
+  // The app may not create orders yet (permission missing): nothing can be sent.
+  store.scopes = ALL_SCOPES.filter((scope) => scope !== "write_orders");
+  await open();
+  await press(page(), "Test the connection (read only)");
+  await openSend();
+  const noPermission = await sendPage().locator("[data-send-ready]").innerText();
+  check("shopify send: without the write_orders permission the page says so and nothing is offered to send",
+    (await sendPage().locator("[data-send-ready]").getAttribute("data-send-ready")) === "no" && noPermission.includes("write_orders"), noPermission);
+  store.scopes = ALL_SCOPES;
+  await open();
+  await press(page(), "Test the connection (read only)");
+  await openSend();
+  const rows = await sendPage().locator("[data-send-candidates] [data-send-order]").evaluateAll((all) => all.map((one) => `${one.dataset.sendOrder}:${one.dataset.ready}`));
+  const reasonOf = async (n) => (await sendPage().locator(`[data-send-order="${sendRef(n)}"] [data-send-block]`).allInnerTexts()).join(" ");
+  check("shopify send: delivered orders are listed with what is wrong with some (an unlinked item, a piece that came back, outside the UAE); an order not delivered is not listed",
+    rows.includes(`${sendRef(1)}:true`) && rows.includes(`${sendRef(4)}:true`) && rows.includes(`${sendRef(5)}:false`) &&
+      rows.includes(`${sendRef(6)}:false`) && rows.includes(`${sendRef(7)}:false`) && !rows.some((x) => x.startsWith(sendRef(8))) &&
+      (await reasonOf(5)).includes("not linked") && (await reasonOf(6)).includes("came back") && (await reasonOf(7)).includes("inside the UAE"),
+    rows.join(" ") + " / " + (await reasonOf(5)));
+  check("shopify send: the page itself sent nothing (a list only)", sendCalls().length === 0);
+  await boss.locator("[data-tick=all]").click();
+  said = await press(sendPage(), "Send the ticked orders", { yes: true });
+  check("shopify send: more than 3 at first is refused (a trial first), and nothing is sent",
+    said.includes("as a trial") && sendCalls().length === 0 && sql("select count(*) from shopify_exports") === "0", said);
+  await boss.locator("[data-tick=first]").click();
+  said = await press(sendPage(), "Send the ticked orders", { yes: true });
+  await until("select count(*) from shopify_exports where state = 'sent'", "3");
+  const firstCall = sendCalls()[0]?.vars;
+  check("shopify send: the first 3 are created in the store as finished sales: paid, past date, tagged, no emails, stock untouched, customer by phone",
+    sendCalls().length === 3 && firstCall.options.inventoryBehaviour === "BYPASS" && firstCall.options.sendReceipt === false && firstCall.options.sendFulfillmentReceipt === false &&
+      firstCall.order.financialStatus === "PAID" && firstCall.order.fulfillmentStatus === "FULFILLED" &&
+      firstCall.order.tags.includes("erp-sent") && firstCall.order.tags.some((t) => t.startsWith("erp-FOSN")) &&
+      Date.parse(firstCall.order.processedAt) < Date.now() - 15 * 86_400_000 &&
+      /^\+971\d{9}$/.test(firstCall.order.customer.toUpsert.phone),
+    said + " / " + JSON.stringify(firstCall?.order).slice(0, 400));
+  const orderInput = firstCall.order;
+  check("shopify send: the order's items, delivery fee, address and payment are right",
+    orderInput.lineItems.length === 1 && orderInput.lineItems[0].variantId === V.redS.id && orderInput.lineItems[0].quantity === 1 &&
+      orderInput.lineItems[0].priceSet.shopMoney.amount === "99.00" && orderInput.shippingLines[0].priceSet.shopMoney.amount === "15.00" &&
+      orderInput.transactions[0].amountSet.shopMoney.amount === "114.00" && orderInput.transactions[0].gateway.includes("COD") &&
+      orderInput.shippingAddress.countryCode === "AE" && orderInput.shippingAddress.provinceCode === "DU" && orderInput.shippingAddress.address1.startsWith("Villa "),
+    JSON.stringify(orderInput).slice(0, 500));
+  check("shopify send: each sent order is kept once, with its Shopify number; its pieces are put in line so the store's stock follows the ERP",
+    sql("select count(*) from shopify_exports where state = 'sent' and shopify_name like '#%'") === "3" &&
+      sql(`select count(*) from shopify_jobs where kind = 'inventory' and subject_id = '${erp["SHPT-RED-S"]}' and created_at > now() - interval '5 minutes'`) !== "0");
+  // A webhook for the order the ERP itself made: never imported back.
+  const ours = [...store.sentOrders.values()][0];
+  const oursHook = await webhook("orders/create", ours);
+  await settled(oursHook.webhookId);
+  check("shopify send: the order the ERP sent is never imported back as a new order",
+    eventOf(oursHook.webhookId) === "skipped" && eventOf(oursHook.webhookId, "error") === "Sent from the ERP: not imported back." &&
+      sql(`select count(*) from shopify_order_links where shopify_order_id = '${ours.id}'`) === "0",
+    eventOf(oursHook.webhookId, "error"));
+  await openSend();
+  check("shopify send: they are listed as sent, and no longer offered",
+    (await sendPage().locator('[data-sent-state="sent"]').count()) === 3 && !(await sendPage().locator("[data-send-candidates]").innerText()).includes(sendRef(1)));
+  said = await press(sendPage(), "The trial orders look right", { yes: true });
+  check("shopify send: after the Owner says the trial looks right, bigger batches are allowed",
+    sql("select exports_trial_ok_at is not null from shopify_state") === "t", said);
+  // An answer lost on the way: the order is in the store, the ERP does not know.
+  store.loseAnswer = true;
+  await openSend();
+  await boss.locator("[data-tick=all]").click();
+  said = await press(sendPage(), "Send the ticked orders", { yes: true });
+  const lostRef = sql("select o.tracking_number from shopify_exports e join orders o on o.id = e.order_id where e.state = 'waiting'");
+  check("shopify send: a fault on the way is not repeated by itself; it waits to be looked at again",
+    /^FOSN/.test(lostRef) && sendCalls().length === 4 && sql("select error from shopify_exports where state = 'waiting'").includes("problem"),
+    `${lostRef} ${sendCalls().length}`);
+  sql("update shopify_exports set next_at = now() where state = 'waiting'");
+  await openSend();
+  said = await press(sendPage(), "Send the next ones");
+  await until("select count(*) from shopify_exports where state = 'sent'", "4");
+  check("shopify send: the next try finds the order already in the store (by its tag) and creates no second one",
+    sendCalls().length === 4 && sql("select count(*) from shopify_exports where state = 'sent'") === "4" &&
+      store.calls.some((c) => c.op === "ErpFindSent" && c.vars.query.includes(`tag:erp-${lostRef}`)) && sql(`select count(*) from shopify_exports e join orders o on o.id = e.order_id where o.tracking_number = '${lostRef}' and e.shopify_name is not null`) === "1",
+    said);
+  const reconciled = await (async () => {
+    await open();
+    return press(page(), "Run now");
+  })();
+  check("shopify send: the regular look for changed orders leaves the sent ones alone",
+    sql(`select count(*) from shopify_order_links where shopify_order_id in (${[...store.sentOrders.keys()].map((id) => `'${id}'`).join(",")})`) === "0", reconciled);
 
   /* ---------- 13. A mapping changed: the approval is taken back ---------- */
   await open("/settings/shopify?show=approved");

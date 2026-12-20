@@ -21,6 +21,7 @@ import { changeStock } from "@/lib/stock";
 import { pagesChanged } from "@/lib/changed";
 import { areaInLines } from "./area";
 import { shopifyGraphql } from "./client";
+import { SENT_TAG } from "./sent-tag";
 
 // Screens are told to fetch again when this runs from a button (a Server
 // Action). From a webhook or the background sync there is no screen to tell
@@ -41,7 +42,7 @@ function screensChanged() {
 // The order as the system reads it from Shopify (one shape everywhere: a
 // webhook only says which order changed; the order itself is then read).
 export const ORDER_FIELDS = `
-  id name createdAt updatedAt cancelledAt email phone note
+  id name createdAt updatedAt cancelledAt email phone note tags
   displayFinancialStatus displayFulfillmentStatus paymentGatewayNames
   currentTotalPriceSet { shopMoney { amount currencyCode } }
   totalOutstandingSet { shopMoney { amount } }
@@ -68,6 +69,8 @@ export type ShopifyOrder = {
   email: string | null;
   phone: string | null;
   note: string | null;
+  // (Missing in older stand-ins: read it with ?. )
+  tags?: string[];
   displayFinancialStatus: string | null;
   displayFulfillmentStatus: string | null;
   paymentGatewayNames: string[];
@@ -307,6 +310,7 @@ export async function planOrder(
     warnings.push(`Partly paid already: the courier collects only what is left (${outstanding.toFixed(2)}).`);
   }
   if (order.cancelledAt) blocks.push("It was cancelled in Shopify.");
+  if (order.tags?.includes(SENT_TAG)) blocks.push("It was sent from the ERP: it is not imported back.");
 
   // The items, each through its approved mapping only.
   const maps =
@@ -781,11 +785,13 @@ async function followUpdate(order: ShopifyOrder, link: { id: string; orderId: st
   return changes.length > 0 && stillOpen ? "updated" : notices.length > 0 ? "notice" : "statuses";
 }
 
-export type SyncResult = "off" | "too_old" | "stale" | "imported" | "held" | "updated" | "notice" | "statuses" | "gone";
+export type SyncResult = "off" | "too_old" | "stale" | "imported" | "held" | "updated" | "notice" | "statuses" | "gone" | "ours";
 
 // One store order, as it is now: made into an ERP order, or followed. Safe to
 // run as often as wanted for the same order (an older version is ignored).
 export async function syncShopifyOrder(order: ShopifyOrder): Promise<SyncResult> {
+  // An order the ERP itself sent (see send.ts) is never brought back.
+  if (order.tags?.includes(SENT_TAG)) return "ours";
   const [state] = await db
     .select({ ordersOn: shopifyState.ordersOn, ordersFrom: shopifyState.ordersFrom })
     .from(shopifyState)

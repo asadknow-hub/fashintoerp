@@ -498,6 +498,11 @@ export default async function ShopifyPage(props: PageProps<"/settings/shopify">)
           </div>
         </Block>
 
+        {/* Past orders to the store */}
+        <Block title="Send past orders to Shopify" subtitle="For an app that asks the store for an order history (Zoko, say): real, delivered ERP orders chosen by hand.">
+          <Link href="/settings/shopify/send" data-shopify-send-link className="btn-secondary btn-sm">Choose orders to send</Link>
+        </Block>
+
         {/* What happened, and what needs a person */}
         <Block
           title="Sync"

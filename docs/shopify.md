@@ -33,6 +33,7 @@ chat, an email or a ticket**: they go only into Vercel (step 2).
    | `read_locations` | choose the location that is the ERP's stock |
    | `read_inventory`, `write_inventory` | read, then set, the stock at that location |
    | `read_merchant_managed_fulfillment_orders`, `write_merchant_managed_fulfillment_orders` | mark orders as sent, with tracking |
+   | `write_orders` | only for "Send past orders" below (add it when you use that page) |
 
    Leave the *App URL* as it is (the app has no screen in Shopify) and
    **Release** the version.
@@ -111,6 +112,33 @@ Each step reads the store only, unless it says otherwise.
 Any change to a mapping or the location takes the approval back and puts
 live sending back to a dry run, until an Owner approves again. To stop
 everything at once, remove `SHOPIFY_STORE_WRITES` (or switch the modes off).
+
+## Sending past orders to Shopify (for an app such as Zoko)
+
+Some apps ask the store for an order history. **Settings → Shopify → Send past
+orders → Choose orders to send** creates real, **delivered** ERP orders in the
+store as finished sales (dated as they were taken, paid, fulfilled).
+
+- Needs one more app permission: **`write_orders`** (Dev Dashboard → the app →
+  a new version with that scope → release, then approve the update on the
+  store). Then press **Test the connection** again on the Shopify page.
+  Also needs `SHOPIFY_STORE_WRITES=on`.
+- **Only an Owner / System Admin.** Only delivered orders inside the UAE whose
+  items are all linked to Shopify products. Orders with returned pieces, or
+  that came from Shopify, are never offered. The list says why for each.
+- **Safe:** customers get no email (no confirmation, no shipping notice), the
+  store's stock is not changed by the order (and each order's pieces are put
+  in line so the store's stock is set to the ERP's anyway), each ERP order is
+  sent once, and every sent order is tagged `erp-sent` and `erp-FO…` in Shopify,
+  so it is never imported back as a new order.
+- **Trial first:** up to 3 orders. Open them in Shopify (customer, address,
+  items, amounts, no email, stock unchanged) and press **The trial orders look
+  right**. After that, up to 100 at a time. The store takes only a few new
+  orders a minute on a trial plan, so they go 5 at a time (**Send the next
+  ones**, or automatically in the background).
+- A fault on the way (answer lost) is not repeated blindly: the next try first
+  looks for the tag in Shopify and takes the order if it is already there.
+- These orders will appear in the store's sales reports and customer list.
 
 ## Who owns what
 

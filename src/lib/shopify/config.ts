@@ -32,6 +32,7 @@ export const NEEDED_SCOPES: { scope: string; why: string; writes?: true }[] = [
   { scope: "write_inventory", why: "send the ERP's stock to the store", writes: true },
   { scope: "read_merchant_managed_fulfillment_orders", why: "see what is to be sent for an order" },
   { scope: "write_merchant_managed_fulfillment_orders", why: "mark orders as sent, with tracking", writes: true },
+  { scope: "write_orders", why: "send chosen ERP orders to the store as finished sales (only for that page)", writes: true },
 ];
 
 const clean = (value: string | undefined) => (value ?? "").trim();

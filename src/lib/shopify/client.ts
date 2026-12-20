@@ -89,7 +89,7 @@ async function accessToken(fresh = false): Promise<string> {
   return body.access_token;
 }
 
-export type Write = "webhooks" | "inventory" | "fulfillment";
+export type Write = "webhooks" | "inventory" | "fulfillment" | "orders";
 
 export async function shopifyGraphql<T>(
   query: string,
@@ -97,7 +97,7 @@ export async function shopifyGraphql<T>(
   options: { write?: Write; safeToRepeat?: boolean } = {},
 ): Promise<{ data: T; cost: Cost | null }> {
   const config = shopifyConfig();
-  if ((options.write === "inventory" || options.write === "fulfillment") && !config.writesOn) {
+  if ((options.write === "inventory" || options.write === "fulfillment" || options.write === "orders") && !config.writesOn) {
     throw new ShopifyError(
       "Changing the store is switched off on the server (SHOPIFY_STORE_WRITES is not \"on\").",
       false,

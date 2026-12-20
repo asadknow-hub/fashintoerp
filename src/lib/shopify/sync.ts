@@ -7,6 +7,7 @@ import { shopifyConfig } from "./config";
 import { ShopifyError } from "./client";
 import { fetchOrder, fetchOrdersPage, syncShopifyOrder } from "./orders";
 import { queueMissed, runJobs } from "./push";
+import { runExports } from "./send";
 
 // The webhooks this system listens to. (Phase one: orders. Refunds,
 // cancellations and products are left for later on purpose.)
@@ -47,7 +48,7 @@ export async function runEvent(id: string) {
         said = "Shopify no longer has it (or it is older than 60 days).";
       } else {
         const result = await syncShopifyOrder(order);
-        if (result === "off" || result === "too_old" || result === "stale") status = "skipped";
+        if (result === "off" || result === "too_old" || result === "stale" || result === "ours") status = "skipped";
         said =
           {
             off: "Order import is switched off.",
@@ -59,6 +60,7 @@ export async function runEvent(id: string) {
             notice: "A change was left as a notice on the order.",
             statuses: "Its Shopify statuses were updated.",
             gone: "Its ERP order no longer exists.",
+            ours: "Sent from the ERP: not imported back.",
           }[result] ?? null;
       }
     }
@@ -180,6 +182,7 @@ export async function shopifyIfDue(force = false) {
     if (!mine) return;
     await runEvents();
     await runJobs();
+    await runExports(4);
     if (force || !mine.reconciledAt || mine.reconciledAt.getTime() < Date.now() - 10 * 60_000) await reconcile();
     // Old finished records go after 60 days.
     await db.execute(sql`delete from shopify_events where status in ('done', 'skipped') and received_at < now() - interval '60 days'`);
