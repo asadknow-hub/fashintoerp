@@ -152,6 +152,16 @@ export function MyActionsMenu({ actions }: { actions: MyAction[] }) {
                     </span>
                   </Link>
                 )}
+                {one.kind === "shopifyCancelled" && (
+                  <Link href={one.count === 1 ? `/orders/${one.first}` : "/orders?shopify=cancelled"} className={row}>
+                    <TriangleAlert className="mt-0.5 size-4 shrink-0 text-rose-600" />
+                    <span className="min-w-0 flex-1">
+                      <b className="tabular-nums">{one.count}</b>{" "}
+                      {one.count === 1 ? "order cancelled in Shopify" : "orders cancelled in Shopify"}
+                      <span className="block text-xs text-stone-500">Cancel {one.count === 1 ? "it" : "them"} here too.</span>
+                    </span>
+                  </Link>
+                )}
                 {one.kind === "cash" && (
                   <Link href="/riders" className={row}>
                     <Banknote className="mt-0.5 size-4 shrink-0 text-brand" />

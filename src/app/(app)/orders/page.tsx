@@ -64,6 +64,7 @@ import { ScanPack } from "./scan-pack";
 import { AwbWaiting, ExportAwb } from "./export-awb";
 import { CustomPeriod } from "./order-period";
 import { OrderLookup } from "./order-lookup";
+import { cancelledInShopify } from "@/lib/shopify-cancelled";
 import { OrderSearch } from "./order-search";
 import { Fresh } from "@/components/fresh";
 import { Live } from "@/components/live";
@@ -230,6 +231,8 @@ export default async function OrdersPage({
   // each filter can say how many orders it would show.
   const rest = and(
     inTime,
+    // From My Actions: only the orders the store cancelled that are still open here.
+    params.shopify === "cancelled" ? cancelledInShopify : undefined,
     only
       ? exists(
           db
@@ -370,6 +373,8 @@ export default async function OrdersPage({
         shopifyName: sql<string | null>`(
           select l.name from shopify_order_links l where l.order_id = ${orders.id} limit 1
         )`,
+        // Cancelled by the store, still open here: it waits for someone to cancel it here too.
+        shopifyCancelled: cancelledInShopify,
         instruction: orders.instruction,
         deliveryTime: orders.deliveryTime,
         pinLocation: orders.pinLocation,
@@ -1143,6 +1148,15 @@ export default async function OrdersPage({
                           className="block text-[11px] font-medium text-stone-500"
                         >
                           Shopify {row.shopifyName}
+                        </span>
+                      )}
+                      {row.shopifyCancelled && (
+                        <span
+                          data-shopify-cancelled
+                          title="The store cancelled it. Cancel it here too, or leave it if it should still go out."
+                          className="mt-0.5 inline-block rounded bg-rose-100 px-1.5 py-0.5 text-[11px] font-semibold whitespace-nowrap text-rose-800"
+                        >
+                          Cancelled in Shopify
                         </span>
                       )}
                       <span className="mt-0.5 flex items-center">

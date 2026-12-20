@@ -41,6 +41,7 @@ import { getDesk, requireUser } from "@/lib/auth";
 import { colorDot } from "@/lib/colors";
 import { formatDateTime, formatMoney, isUuid, orderName, starWords } from "@/lib/format";
 import { getPrefs } from "@/lib/settings";
+import { stillOpenAfterShopifyCancel } from "@/lib/shopify-cancelled";
 import { waitingForStock } from "@/lib/shelf";
 import { kindLabel, reasonLabel, statusLabel, ticketName } from "@/lib/ticket-words";
 import { ticketsOfOrder } from "@/lib/tickets";
@@ -217,7 +218,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
         .orderBy(asc(products.name), asc(variants.createdAt)),
       // The Shopify order this one came from: the number the customer was given.
       db
-        .select({ name: shopifyOrderLinks.name })
+        .select({ name: shopifyOrderLinks.name, cancelledAt: shopifyOrderLinks.cancelledAt })
         .from(shopifyOrderLinks)
         .where(eq(shopifyOrderLinks.orderId, id))
         .limit(1),
@@ -558,6 +559,15 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                   title="The number the customer was given in the Shopify store"
                 >
                   <Badge>Shopify {shopified.name}</Badge>
+                </span>
+              )}
+              {shopified && stillOpenAfterShopifyCancel(shopified.cancelledAt, order.status) && (
+                <span
+                  className="ml-2"
+                  data-shopify-cancelled
+                  title="The store cancelled it. Cancel it here too, or leave it if it should still go out."
+                >
+                  <Badge tone="red">Cancelled in Shopify</Badge>
                 </span>
               )}
             </span>

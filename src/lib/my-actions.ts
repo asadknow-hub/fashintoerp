@@ -7,17 +7,20 @@ import { orderName } from "@/lib/format";
 import { manages } from "@/lib/roles";
 import { getPrefs } from "@/lib/settings";
 import { ticketName } from "@/lib/ticket-words";
+import { cancelledInShopify } from "@/lib/shopify-cancelled";
 import { reportDueSql } from "@/lib/tickets";
 
 // "My Actions": everything waiting on the person signed in, one line each.
 // A ticket given to them to accept, today's daily report on a ticket they
 // handle, a ticket of theirs whose time is over, orders riders escalated
-// (for the people who sort them out), and rider cash handed to them.
+// (for the people who sort them out), orders the Shopify store cancelled that
+// are still open here (the same people), and rider cash handed to them.
 export type MyAction =
   | { kind: "accept"; id: string; ticket: string; about: string }
   | { kind: "report"; id: string; ticket: string; about: string }
   | { kind: "late"; id: string; ticket: string; about: string }
   | { kind: "escalated"; count: number }
+  | { kind: "shopifyCancelled"; count: number; first: string }
   | { kind: "cash"; count: number };
 
 export async function myActions(user: DeskUser): Promise<MyAction[]> {
@@ -26,7 +29,7 @@ export async function myActions(user: DeskUser): Promise<MyAction[]> {
   // Who sorts out what riders escalate: support, the Owners and the System
   // Admin, and the Logistics Manager.
   const sortsEscalations = user.support || manages(user.role) || user.role === "logistics";
-  const [rows, [escalated], [cash]] = await Promise.all([
+  const [rows, [escalated], [cancelled], [cash]] = await Promise.all([
     db
       .select({
         id: tickets.id,
@@ -58,6 +61,12 @@ export async function myActions(user: DeskUser): Promise<MyAction[]> {
             ),
           )
       : [{ count: 0 }],
+    sortsEscalations
+      ? db
+          .select({ count: sql<number>`count(*)::int`, first: sql<string | null>`(array_agg(${orders.id} order by ${orders.createdAt}))[1]` })
+          .from(orders)
+          .where(cancelledInShopify)
+      : [{ count: 0, first: null as string | null }],
     db
       .select({ count: sql<number>`count(*)::int` })
       .from(riderHandovers)
@@ -77,6 +86,9 @@ export async function myActions(user: DeskUser): Promise<MyAction[]> {
     }
   }
   if (Number(escalated?.count ?? 0) > 0) actions.push({ kind: "escalated", count: Number(escalated.count) });
+  if (Number(cancelled?.count ?? 0) > 0 && cancelled.first) {
+    actions.push({ kind: "shopifyCancelled", count: Number(cancelled.count), first: cancelled.first });
+  }
   if (Number(cash?.count ?? 0) > 0) actions.push({ kind: "cash", count: Number(cash.count) });
   return actions;
 }
