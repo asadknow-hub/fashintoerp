@@ -717,7 +717,7 @@ const writes = () => store.calls.filter((c) => ["ErpSetStock", "ErpFulfil", "Erp
   check("shopify live: nothing is sent twice (no change, no update)", writes().length === callsNow, `${writes().length} vs ${callsNow}`);
 
   /* ---------- 12b. "On Shopify: yes/no" on the product ---------- */
-  await open("/inventory/" + product);
+  await boss.goto(BASE + "/inventory/" + product);
   const toggle = boss.locator("main:visible [data-on-shopify]");
   await toggle.waitFor();
   const startedAs = await toggle.getAttribute("data-on-shopify");
@@ -741,7 +741,7 @@ const writes = () => store.calls.filter((c) => ["ErpSetStock", "ErpFulfil", "Erp
   said = await press(page(), "Run now");
   check("shopify product: while it is off, a stock change in the ERP keeps the store at 0",
     level("redS").available === 0, String(level("redS").available));
-  await open("/inventory/" + product);
+  await boss.goto(BASE + "/inventory/" + product);
   await boss.locator("main:visible [data-on-shopify]").click();
   const backOn = await until("select on_shopify from products where sku = 'SHPT'", "t", 15);
   let back = false;
