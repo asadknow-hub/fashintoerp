@@ -1,0 +1,1 @@
+ALTER TABLE "products" ADD COLUMN "on_shopify" boolean DEFAULT true NOT NULL;

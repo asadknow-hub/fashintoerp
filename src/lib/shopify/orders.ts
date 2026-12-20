@@ -192,7 +192,7 @@ export type Plan = {
 
 type VariantMaps = Map<
   string,
-  { state: string; note: string | null; variantId: string | null; label: string | null; archived: boolean; price: string | null }
+  { state: string; note: string | null; variantId: string | null; label: string | null; archived: boolean; offShopify: boolean; price: string | null }
 >;
 
 // What is known of the store's variants, for the lines of some orders.
@@ -210,6 +210,7 @@ export async function variantMaps(shopifyVariantIds: string[]): Promise<VariantM
       sku: variants.sku,
       price: variants.price,
       archived: products.archived,
+      onShopify: products.onShopify,
     })
     .from(shopifyVariantLinks)
     .leftJoin(variants, eq(variants.id, shopifyVariantLinks.variantId))
@@ -224,6 +225,7 @@ export async function variantMaps(shopifyVariantIds: string[]): Promise<VariantM
         variantId: row.state === "approved" ? row.variantId : null,
         label: row.name ? `${row.name} · ${variantLabel(row)} (${row.sku})` : null,
         archived: Boolean(row.archived),
+        offShopify: row.onShopify === false,
         price: row.price,
       },
     ]),
@@ -336,6 +338,9 @@ export async function planOrder(
       blocks.push(`"${words(line.name)}" (SKU ${line.sku || "none"}) is not mapped to an ERP size and color (${map.state}${map.note ? `: ${map.note}` : ""}).`);
     } else if (map.archived) {
       blocks.push(`"${words(line.name)}" is mapped to a product that is archived in the ERP.`);
+    } else if (map.offShopify) {
+      // Still imported: a customer bought it, so the order is real.
+      warnings.push(`"${words(line.name)}" is marked "On Shopify: No" in the ERP, yet it was ordered: check the stock.`);
     }
   }
   if (lines.length === 0) blocks.push("It has no items left.");

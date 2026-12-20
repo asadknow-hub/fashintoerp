@@ -1,7 +1,9 @@
 "use server";
 
 import { and, eq, inArray, isNotNull, isNull, like, or, sql } from "drizzle-orm";
+import { after } from "next/server";
 import { pagesChanged } from "@/lib/changed";
+import { runJobs } from "@/lib/shopify/push";
 import type { ActionState } from "@/components/action-form";
 import { db, type Tx } from "@/db";
 import {
@@ -415,6 +417,41 @@ export async function setArchived(productId: string, archived: boolean): Promise
   });
   pagesChanged();
   return { ok: archived ? "Archived" : "Restored" };
+}
+
+// "On Shopify" yes/no for a product. No: the online store is sent 0 pieces
+// of it (it can't be bought there). Yes: its real stock is sent again.
+// Nothing is deleted or hidden in Shopify itself.
+export async function setOnShopify(productId: string, on: boolean): Promise<ActionState> {
+  const user = await requireUser();
+  if (user.role === "staff") return NOT_FOR_STAFF;
+  if (!isUuid(String(productId)) || typeof on !== "boolean") return { error: "Product not found." };
+  await db.update(products).set({ onShopify: on }).where(eq(products.id, productId));
+  // Every linked size and color is put in line to be sent again.
+  const queued = await db.execute(sql`
+    insert into shopify_jobs (kind, subject_id)
+    select 'inventory', l.variant_id from shopify_variant_links l
+    join variants v on v.id = l.variant_id
+    where l.state = 'approved' and v.product_id = ${productId}
+      and exists (select 1 from shopify_state s where s.id = 1 and s.inventory_mode <> 'off')
+    on conflict (kind, subject_id) where status in ('waiting', 'failed')
+    do update set status = 'waiting', next_at = now(), attempts = 0
+    returning id`);
+  await audit(user, {
+    area: "products",
+    action: on ? "product.shopify_on" : "product.shopify_off",
+    subject: await productSubject(productId),
+    summary: on ? "Put the product on Shopify (its stock is sent again)" : "Took the product off Shopify (the store is sent 0 pieces)",
+    productId,
+  });
+  pagesChanged();
+  // Sent at once (in the background), not at the next regular round.
+  if (queued.length > 0) after(() => runJobs(50).catch(() => {}));
+  return {
+    ok: on
+      ? "On Shopify: its stock is sent to the store."
+      : "Off Shopify: the store is sent 0 pieces, so it can't be bought there.",
+  };
 }
 
 // "Stop orders at zero" for a product: Staff can then only take orders for

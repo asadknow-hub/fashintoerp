@@ -25,7 +25,7 @@ import { Badge } from "@/components/ui";
 import { formatMoney } from "@/lib/format";
 import { type Offer, offerTotal, pieceCost } from "@/lib/offer";
 import type { MediaMode } from "@/lib/media-rules";
-import { setArchived, updateProduct } from "../actions";
+import { setArchived, setOnShopify, updateProduct } from "../actions";
 import { MediaBlock } from "./media-block";
 
 const NEW = "__new__";
@@ -150,6 +150,9 @@ export function ProductTop({
     category: string | null;
     sku: string | null;
     archived: boolean;
+    onShopify: boolean;
+    // How many of its sizes and colors are linked to the online store.
+    shopifyLinked: number;
   };
   categories: string[];
   // The selling price shared by every size and color, or a note that they differ.
@@ -192,6 +195,8 @@ export function ProductTop({
   const category = values.category;
   const setCategory = (value: string) => set({ category: value });
   const [archiving, startArchive] = useTransition();
+  const [shopifying, startShopify] = useTransition();
+  const [shopifySaid, setShopifySaid] = useState("");
   const options = [...new Set([...categories, category].filter(Boolean))].sort(
     (a, b) => a.localeCompare(b),
   );
@@ -242,6 +247,11 @@ export function ProductTop({
                 Unsaved changes
               </span>
             )}
+            {shopifySaid && (
+              <span role="status" data-on-shopify-said className="text-xs font-semibold text-emerald-700">
+                {shopifySaid}
+              </span>
+            )}
             {state?.ok && !saving && !changed && (
               <span
                 role="status"
@@ -252,6 +262,27 @@ export function ProductTop({
             )}
             {canEdit && (
             <>
+            {product.shopifyLinked > 0 && (
+              <button
+                type="button"
+                data-on-shopify={product.onShopify ? "yes" : "no"}
+                disabled={shopifying}
+                title={
+                  product.onShopify
+                    ? "On Shopify: its stock is sent to the online store. Click to take it off (the store is then sent 0 pieces)."
+                    : "Off Shopify: the online store is sent 0 pieces, so it can't be bought there. Click to put it back."
+                }
+                onClick={() =>
+                  startShopify(async () => {
+                    const result = await setOnShopify(product.id, !product.onShopify);
+                    setShopifySaid(result?.error ?? result?.ok ?? "");
+                  })
+                }
+                className={product.onShopify ? "btn-secondary" : "btn-secondary border-rose-300 bg-rose-50 text-rose-700"}
+              >
+                {shopifying ? "Working…" : product.onShopify ? "On Shopify: Yes" : "On Shopify: No"}
+              </button>
+            )}
             <button
               type="button"
               disabled={archiving}

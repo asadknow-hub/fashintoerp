@@ -4,6 +4,7 @@ import { db } from "@/db";
 import {
   deliveryCompanies,
   orders,
+  products,
   shopifyJobs,
   shopifyOrderLinks,
   shopifyState,
@@ -51,14 +52,17 @@ async function inventoryJob(job: Job, row: Awaited<ReturnType<typeof state>>): P
       title: shopifyVariantLinks.title,
       sku: variants.sku,
       stock: variants.stock,
+      onShopify: products.onShopify,
     })
     .from(shopifyVariantLinks)
     .innerJoin(variants, eq(variants.id, shopifyVariantLinks.variantId))
+    .innerJoin(products, eq(products.id, variants.productId))
     .where(and(eq(shopifyVariantLinks.variantId, job.subjectId), eq(shopifyVariantLinks.state, "approved")));
   if (!item) return { status: "done", sent: { skipped: "It is no longer mapped to a store variant." } };
   if (!item.inventoryItemId) throw new ShopifyError("The store variant's inventory item is not known: load the products again.");
-  // Pieces owed (stock below zero) are none in the store.
-  const quantity = Math.max(0, item.stock);
+  // Pieces owed (stock below zero) are none in the store; a product marked
+  // "not on Shopify" has none there either.
+  const quantity = item.onShopify ? Math.max(0, item.stock) : 0;
   const plan = { variant: item.title, sku: item.sku, location: row?.locationName ?? null, available: quantity };
   const may = mayWrite(row, row?.inventoryMode ?? "off");
   if (may === "dry") return { status: "dry_run", sent: { ...plan, would: `set "available" to ${quantity}` } };
@@ -327,7 +331,8 @@ export async function queueMissed() {
       insert into shopify_jobs (kind, subject_id)
       select 'inventory', l.variant_id from shopify_variant_links l
       join variants v on v.id = l.variant_id
-      where l.state = 'approved' and l.last_qty is distinct from greatest(v.stock, 0)
+      join products p on p.id = v.product_id
+      where l.state = 'approved' and l.last_qty is distinct from (case when p.on_shopify then greatest(v.stock, 0) else 0 end)
         and not exists (select 1 from shopify_jobs j where j.kind = 'inventory' and j.subject_id = l.variant_id and j.status in ('waiting', 'failed'))
       on conflict do nothing
       returning id`);

@@ -156,6 +156,9 @@ export const products = pgTable("products", {
   // for a size and color of this product that is not in stock. Switched on
   // by an Owner, usually with a fresh count, when the stock can be trusted.
   stopAtZero: boolean("stop_at_zero").notNull().default(false),
+  // "On Shopify": no means the online store is sent 0 pieces of this product
+  // (so it can't be bought there); orders that still arrive are imported.
+  onShopify: boolean("on_shopify").notNull().default(true),
   createdAt: createdAt(),
 }).enableRLS();
 

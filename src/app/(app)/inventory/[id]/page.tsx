@@ -17,6 +17,7 @@ import { db } from "@/db";
 import {
   productMedia,
   products,
+  shopifyVariantLinks,
   stockCountLines,
   stockCounts,
   stockMovements,
@@ -260,6 +261,13 @@ export default async function ProductPage({
     openOrders(id),
   ]);
   if (!product) notFound();
+  // Is any size or color of it linked to the online store? (Then it can be
+  // put on or off Shopify.)
+  const [{ count: shopifyLinked }] = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(shopifyVariantLinks)
+    .innerJoin(variants, eq(variants.id, shopifyVariantLinks.variantId))
+    .where(and(eq(variants.productId, id), eq(shopifyVariantLinks.state, "approved")));
 
   // Colors in the order they were added, sizes in S-M-L order.
   const colors = [...new Set(rows.map((v) => v.color))];
@@ -352,6 +360,8 @@ export default async function ProductPage({
           category: product.category,
           sku: product.sku,
           archived: product.archived,
+          onShopify: product.onShopify,
+          shopifyLinked,
         }}
         categories={categoryRows.map((row) => row.category!).filter(Boolean)}
         price={{ value: prices.length === 1 ? String(prices[0]) : "", varies: prices.length > 1 }}

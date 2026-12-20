@@ -716,6 +716,45 @@ const writes = () => store.calls.filter((c) => ["ErpSetStock", "ErpFulfil", "Erp
   await press(page(), "Run now");
   check("shopify live: nothing is sent twice (no change, no update)", writes().length === callsNow, `${writes().length} vs ${callsNow}`);
 
+  /* ---------- 12b. "On Shopify: yes/no" on the product ---------- */
+  await open("/inventory/" + product);
+  const toggle = boss.locator("main:visible [data-on-shopify]");
+  await toggle.waitFor();
+  const startedAs = await toggle.getAttribute("data-on-shopify");
+  const stockRedS = stockOf("SHPT-RED-S");
+  await toggle.click();
+  const wentOff = await until("select on_shopify from products where sku = 'SHPT'", "f", 15);
+  const zeroed = await (async () => {
+    for (let i = 0; i < 60; i++) {
+      if (level("redS").available === 0 && level("redM").available === 0) return true;
+      await sleep(250);
+    }
+    return false;
+  })();
+  const zeroCall = store.calls.filter((c) => c.op === "ErpSetStock" && c.vars.input.quantities[0].inventoryItemId === V.redS.inventoryItem.id).pop();
+  check("shopify product: \"On Shopify: No\" sends 0 pieces of every linked size and color to the store (nothing deleted or hidden)",
+    startedAs === "yes" && wentOff === "f" && zeroed && (stockRedS === 0 || zeroCall?.vars.input.quantities[0].quantity === 0) &&
+      sql("select count(*) from audit_log where action = 'product.shopify_off'") !== "0",
+    `${startedAs} ${wentOff} ${zeroed}`);
+  sql(`update variants set stock = stock + 1 where sku = 'SHPT-RED-S'`);
+  await open();
+  said = await press(page(), "Run now");
+  check("shopify product: while it is off, a stock change in the ERP keeps the store at 0",
+    level("redS").available === 0, String(level("redS").available));
+  await open("/inventory/" + product);
+  await boss.locator("main:visible [data-on-shopify]").click();
+  const backOn = await until("select on_shopify from products where sku = 'SHPT'", "t", 15);
+  let back = false;
+  for (let i = 0; i < 60 && !back; i++) {
+    back = level("redS").available === stockOf("SHPT-RED-S");
+    if (!back) await sleep(250);
+  }
+  check("shopify product: \"On Shopify: Yes\" sends its real stock again", backOn === "t" && back, `${backOn} ${level("redS").available} vs ${stockOf("SHPT-RED-S")}`);
+  const writesAfterOn = writes().length;
+  await open();
+  await press(page(), "Run now");
+  check("shopify product: nothing is sent again once the store is right", writes().length === writesAfterOn);
+
   /* ---------- 13. A mapping changed: the approval is taken back ---------- */
   await open("/settings/shopify?show=approved");
   said = await press(page().locator(`[data-shopify-variant="SHPT-RED-M"]`), "Take back", { yes: true });
