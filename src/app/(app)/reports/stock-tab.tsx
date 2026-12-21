@@ -181,7 +181,7 @@ export async function StockTab({
           <How>
             &quot;Went out&quot; counts the pieces that left the shelf on orders in the last{" "}
             {PACE_DAYS} days, less what came back into stock. It includes orders still on their way,
-            so it can be more than &quot;Sold&quot; on the Products tab.
+            so it can be more than &quot;Sold&quot; above.
           </How>
         </div>
       </Block>

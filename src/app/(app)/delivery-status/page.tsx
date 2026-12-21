@@ -14,7 +14,7 @@ import { IntentLink as Link } from "@/components/intent-link";
 import { db } from "@/db";
 import { customers, deliveryCompanies, orders, users } from "@/db/schema";
 import { requireDesk } from "@/lib/auth";
-import { updatesFromFile } from "@/lib/roles";
+import { manages, updatesFromFile } from "@/lib/roles";
 import { type DeliveryStage, deliveryStages } from "@/lib/delivery-stages";
 import { actionDay, lastUploads, stageOf } from "@/lib/delivery-status";
 import { formatDateTime, formatMoney, isUuid, orderName } from "@/lib/format";
@@ -66,6 +66,7 @@ const dayWords = (day: string) =>
 //     where it is).
 //   - A table splits it all by delivery company and rider, with the parcels
 //     that come back (RTO): who has still not returned them, and who did.
+//     (Not for Owners and the System Admin: theirs is in the report.)
 //     Under the board those parcels are listed, by who has them.
 //   - Each list's heading says how many orders it holds and what their COD
 //     comes to.
@@ -351,7 +352,18 @@ export default async function DeliveryStatusPage({ searchParams }: PageProps<"/d
       </div>
 
       {/* ---------- Split by who has the parcels ---------- */}
-      {watch.table}
+      {/* (Owners and the System Admin have it, with the money, in the report.) */}
+      {manages(user.role) ? (
+        <p className="mb-3 text-xs text-stone-600" data-status-report>
+          How each delivery company and rider is doing is in{" "}
+          <Link href="/reports" className="font-semibold text-brand hover:underline">
+            Reports
+          </Link>
+          , under &quot;Who delivered&quot;.
+        </p>
+      ) : (
+        watch.table
+      )}
 
       {/* ---------- The board ---------- */}
       <div

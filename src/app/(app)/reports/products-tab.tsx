@@ -231,7 +231,7 @@ export async function ProductsTab({ range, currency }: { range: ReportRange; cur
             day it was taken, so it includes orders still on their way. &quot;Came back&quot; is{" "}
             {total.refused} refused at the door, {total.returned} returned and {total.exchanged}{" "}
             exchanged. Profit here is before the delivery companies&apos; charges, and on every
-            standing order; the Overview&apos;s profit counts only what was delivered, and takes those
+            standing order; the profit under Money counts only what was delivered, and takes those
             charges off.
           </How>
         </div>

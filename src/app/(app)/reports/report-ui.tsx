@@ -135,65 +135,36 @@ export function SumLine({
   );
 }
 
-// Two things counted side by side over time (orders taken and orders
-// delivered, say), as pairs of bars.
-export function PairBars({
-  rows,
-  first,
-  second,
-  name,
-}: {
-  rows: { label: string; a: number; b: number }[];
-  first: string;
-  second: string;
-  name?: string;
-}) {
-  const top = Math.max(1, ...rows.map((row) => Math.max(row.a, row.b)));
-  // A name under about six of the bars, evenly spread.
-  const step = Math.max(1, Math.ceil(rows.length / 6));
-  return (
-    <div data-bars={name}>
-      <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-stone-600">
-        <span className="flex items-center gap-1.5">
-          <span className="size-2.5 rounded-sm bg-brand" /> {first}
-        </span>
-        <span className="flex items-center gap-1.5">
-          <span className="size-2.5 rounded-sm bg-emerald-500" /> {second}
-        </span>
-        <span className="ml-auto tabular-nums">most in one: {top}</span>
-      </div>
-      <div className="overflow-x-auto">
-        <div className="flex h-36 min-w-full items-end gap-[3px]" style={{ minWidth: `${rows.length * 9}px` }}>
-          {rows.map((row) => (
-            <div
-              key={row.label}
-              title={`${row.label}: ${row.a} ${first.toLowerCase()}, ${row.b} ${second.toLowerCase()}`}
-              className="flex h-full min-w-0 flex-1 items-end justify-center gap-px"
-            >
-              <span
-                className="w-1/2 max-w-3 rounded-t-sm bg-brand"
-                style={{ height: `${(row.a * 100) / top}%`, minHeight: row.a > 0 ? 2 : 0 }}
-              />
-              <span
-                className="w-1/2 max-w-3 rounded-t-sm bg-emerald-500"
-                style={{ height: `${(row.b * 100) / top}%`, minHeight: row.b > 0 ? 2 : 0 }}
-              />
-            </div>
-          ))}
-        </div>
-        <div className="mt-1 flex gap-[3px] border-t border-stone-200 pt-1 text-[10px] text-stone-500" style={{ minWidth: `${rows.length * 9}px` }}>
-          {rows.map((row, index) => (
-            <span key={row.label} className="min-w-0 flex-1 text-center whitespace-nowrap">
-              {index % step === 0 ? <span className="inline-block -translate-x-0">{row.label}</span> : ""}
-            </span>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-}
-
 // Said under a section, in small print: how its numbers are counted.
 export function How({ children }: { children: React.ReactNode }) {
   return <p className="mt-2 text-[11px] leading-snug text-stone-500">{children}</p>;
+}
+
+// One of the numbered parts the report is made of.
+export function Part({
+  n,
+  title,
+  hint,
+  name,
+  aside,
+  children,
+}: {
+  n: number;
+  title: string;
+  hint: string;
+  name: string;
+  aside?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="card p-4" data-part={name}>
+      <header className="mb-3 flex flex-wrap items-center gap-x-2.5 gap-y-1">
+        <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-brand text-xs font-bold text-white">{n}</span>
+        <h2 className="text-base leading-tight font-extrabold tracking-tight">{title}</h2>
+        <p className="min-w-0 flex-1 text-xs text-stone-500">{hint}</p>
+        {aside}
+      </header>
+      {children}
+    </section>
+  );
 }

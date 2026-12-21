@@ -48,7 +48,7 @@ const menu: Entry[] = [
   },
   {
     label: "Accounts",
-    href: "/accounts",
+    href: "/accounts/transactions",
     icon: Wallet,
     manager: true,
     items: [
@@ -109,7 +109,6 @@ function place(pathname: string, params: URLSearchParams): Place {
   if (pathname.startsWith("/accounts/receipts/")) {
     return { section: "Accounts", item: "Delivery Receipts", page: "Statement" };
   }
-  if (pathname === "/accounts") return { section: "Accounts" };
   if (pathname.startsWith("/accounts") || pathname === "/purchases") {
     return { section: "Accounts", item: "Transactions" };
   }
