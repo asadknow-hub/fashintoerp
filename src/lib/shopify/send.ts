@@ -192,7 +192,9 @@ export async function planExports(orderIds: string[]): Promise<ExportPlan[]> {
         order: {
           currency,
           processedAt: order.createdAt.toISOString(),
-          customer: { toUpsert: { ...person, phone } },
+          // (No "customer": Shopify wants an email or an id to attach one, and
+          // the ERP's customers have a phone number only.)
+          phone,
           shippingAddress: {
             ...person,
             phone,

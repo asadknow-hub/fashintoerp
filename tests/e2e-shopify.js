@@ -139,6 +139,10 @@ function answer(op, vars, query) {
     }
     case "ErpSendOrder": {
       const input = vars.order;
+      // (As Shopify does: a customer given needs an id or an email.)
+      if (input.customer?.toUpsert && !input.customer.toUpsert.id && !input.customer.toUpsert.email) {
+        return { errors: [{ message: "OrderCreateUpsertCustomerAttributesInput requires at least one of id, email", extensions: { code: "INVALID_FIELD_ARGUMENTS" } }] };
+      }
       const at = stamp();
       const made = {
         id: gid("Order"),
@@ -852,7 +856,7 @@ const writes = () => store.calls.filter((c) => ["ErpSetStock", "ErpFulfil", "Erp
       firstCall.order.financialStatus === "PAID" && firstCall.order.fulfillmentStatus === "FULFILLED" &&
       firstCall.order.tags.includes("erp-sent") && firstCall.order.tags.some((t) => t.startsWith("erp-FOSN")) &&
       Date.parse(firstCall.order.processedAt) < Date.now() - 15 * 86_400_000 &&
-      /^\+971\d{9}$/.test(firstCall.order.customer.toUpsert.phone),
+      /^\+971\d{9}$/.test(firstCall.order.phone) && firstCall.order.customer === undefined && /^\+971\d{9}$/.test(firstCall.order.shippingAddress.phone),
     said + " / " + JSON.stringify(firstCall?.order).slice(0, 400));
   const orderInput = firstCall.order;
   check("shopify send: the order's items, delivery fee, address and payment are right",
