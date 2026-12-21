@@ -2186,7 +2186,7 @@ const waMessage = (id, text) => ({
   await page.waitForSelector("[data-fate]");
   const reportSum = async (on, name) => (await on.locator(`[data-sum="${name}"]:visible`).innerText()).replace(/\s+/g, " ").trim();
   const report = (await page.locator('[data-part="orders"]').innerText()).replace(/\s+/g, " ");
-  check("reports show the orders, and what the delivered ones brought in", report.includes("Total orders 1 AED 3,500.00") && report.includes("Not sent yet 1 AED 3,500.00") && (await reportSum(page, "sales")) === "Delivered orders brought in 0 orders AED 0.00" && (await reportSum(page, "income")) === "Income AED 0.00", report);
+  check("reports show the orders, and what the delivered ones brought in", report.includes("Total orders 2 AED 14,250.00") && report.includes("Cancelled 1 AED 10,750.00") && report.includes("Not sent yet 1 AED 3,500.00") && (await reportSum(page, "sales")) === "Delivered orders brought in 0 orders AED 0.00" && (await reportSum(page, "income")) === "Income AED 0.00", report);
   await page.click('[data-more="products"]');
   await page.waitForSelector("[data-report-stock]");
   const sellers = (await page.locator('[data-report-table="products"] tbody').innerText()).replace(/\s+/g, " ");
