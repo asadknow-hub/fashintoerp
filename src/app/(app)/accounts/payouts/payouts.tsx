@@ -158,7 +158,7 @@ type Person = { id: string; name: string };
 
 // Who has an amount now: a small pill that can be changed. Once a payout has
 // drawn it, it says which one, and who took it.
-function HolderPill({ line, people }: { line: InLine; people: Person[] }) {
+function HolderPill({ line, people, currency }: { line: InLine; people: Person[]; currency: string }) {
   const [saving, work] = useTransition();
   const [error, setError] = useState<string | null>(null);
   if (line.payout) {
@@ -168,13 +168,22 @@ function HolderPill({ line, people }: { line: InLine; people: Person[] }) {
         data-in-payout={line.payout.number}
         title={`Paid out: Payout ${line.payout.number}, taken by ${line.payout.takenBy}`}
       >
-        Payout {line.payout.number} · {line.payout.takenBy}
+        {line.payout.takenBy} · Payout {line.payout.number}
       </span>
     );
   }
   const known = people.some((one) => one.id === line.holderId);
-  const change = (next: string) => {
+  const change = async (next: string) => {
     setError(null);
+    const name = people.find((one) => one.id === next)?.name;
+    if (!name) return;
+    // (Asked first: an arrow key on the box is enough to choose another name.)
+    const sure = await confirmBox(
+      `${name} has the ${formatMoney(line.amount, currency)} from ${line.from} (${dayLabel(line.day)}) now?` +
+        (line.holder ? ` Until now it was with ${line.holder}.` : ""),
+      { title: "Who has the money", yes: `Yes, ${name} has it` },
+    );
+    if (!sure) return;
     work(async () => {
       const outcome = await setMoneyHolder(line.kind, line.id, next).catch(() => ({
         error: "It could not be saved. Check the connection and try again.",
@@ -260,8 +269,8 @@ function RecentIns({
                 <b className="shrink-0 tabular-nums" data-in-amount>
                   {formatMoney(line.amount, currency)}
                 </b>
-                <span className="w-28 shrink-0 text-right">
-                  <HolderPill line={line} people={people} />
+                <span className="w-28 shrink-0 text-right @md:w-36">
+                  <HolderPill line={line} people={people} currency={currency} />
                 </span>
               </li>
             ))}
@@ -306,7 +315,7 @@ function InsBox({
                 <td data-main className="px-3 py-1.5 font-semibold">{line.from}</td>
                 <td data-label="For" className="px-3 py-1.5">
                   {line.kind === "statement" ? (
-                    <Link href={`/accounts/receipts/${line.id}`} className="text-brand hover:underline">
+                    <Link href={`/accounts/receipts/${line.id}`} onClick={onClose} className="text-brand hover:underline">
                       {line.what}
                     </Link>
                   ) : (
@@ -318,7 +327,7 @@ function InsBox({
                   {formatMoney(line.amount, currency)}
                 </td>
                 <td data-label="Who has it" className="px-3 py-1.5">
-                  <HolderPill line={line} people={people} />
+                  <HolderPill line={line} people={people} currency={currency} />
                 </td>
               </tr>
             ))}

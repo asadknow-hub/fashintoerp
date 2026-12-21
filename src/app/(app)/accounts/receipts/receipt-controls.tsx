@@ -28,8 +28,9 @@ import { acceptReceipt, deleteReceipt, recheckReceipt, setReceiptPaid } from "./
 // What is recorded about a statement's money once it has arrived.
 export type Payment = { day: string | null; method: "bank" | "cash" | null; proofUrl: string | null   // How much came in, when it was recorded.
   amount?: string | null;
-  // Who has the money.
+  // Who has the money (the name stays when the person has left).
   holderId?: string | null;
+  holder?: string | null;
 };
 export type Person = { id: string; name: string };
 
@@ -215,8 +216,10 @@ export function MoneyReceived({
   const stated = total.replace(/[^\d.]/g, "");
   const [amount, setAmount] = useState(payment?.amount ?? stated);
   const gap = Number(stated) - Number(plainNumber(amount));
-  // (Someone who has left is not in the list: they stay unless changed.)
-  const hadIt = people.some((one) => one.id === payment?.holderId) ? payment!.holderId! : "";
+  // Someone who has left is not in the list any more: they are shown by name.
+  const LEFT = "left";
+  const listed = people.some((one) => one.id === payment?.holderId);
+  const hadIt = listed ? payment!.holderId! : payment?.holder ? LEFT : "";
   const [holder, setHolder] = useState(hadIt);
   const [proof, setProof] = useState<File | null>(null);
   // The proof saved before is kept unless it is taken away or replaced.
@@ -338,6 +341,7 @@ export function MoneyReceived({
             <span className="label">Who has the money</span>
             <select name="holder" value={holder} onChange={(event) => setHolder(event.target.value)} className="input">
               <option value="">Not said yet</option>
+              {hadIt === LEFT && <option value={LEFT}>{payment!.holder}</option>}
               {people.map((one) => (
                 <option key={one.id} value={one.id}>
                   {one.name}

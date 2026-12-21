@@ -623,7 +623,7 @@ export async function setReceiptPaid(
             : gap < -0.005
               ? ` (${formatMoney(-gap)} more than the statement's ${formatMoney(receipt.total)})`
               : "") +
-          (person ? `, with ${person.name} now` : "") +
+          (person ? `, with ${person.name} now` : holder === "" ? ", and who has it was cleared" : "") +
           (proof ? ", with a receipt proof" : "")
         : "Marked the money as not received yet",
   });

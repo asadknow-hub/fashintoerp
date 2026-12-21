@@ -169,6 +169,7 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
         proofUrl: deliveryReceipts.proofUrl,
         receivedAmount: deliveryReceipts.receivedAmount,
         holderId: deliveryReceipts.heldById,
+        holder: deliveryReceipts.heldByName,
         // What its open lines leave to ask the company for.
         claim: sql<string>`(select coalesce(sum(l.claim), 0) from delivery_receipt_lines l where l.receipt_id = ${deliveryReceipts.id} and l.outcome in ('check', 'missing') and l.sorted_at is null)`,
         uploadedByName: deliveryReceipts.uploadedByName,
@@ -511,6 +512,7 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
                                   proofUrl: receipt.proofUrl,
                                   amount: receipt.receivedAmount,
                                   holderId: receipt.holderId,
+                                  holder: receipt.holder,
                                 }
                               : null
                           }

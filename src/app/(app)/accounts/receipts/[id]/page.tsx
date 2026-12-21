@@ -258,6 +258,7 @@ export default async function ReceiptPage({ params }: PageProps<"/accounts/recei
                       proofUrl: statement.proofUrl,
                       amount: statement.receivedAmount,
                       holderId: statement.heldById,
+                      holder: statement.heldByName,
                     }
                   : null
               }

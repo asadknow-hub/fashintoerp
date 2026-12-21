@@ -316,6 +316,9 @@ export async function setMoneyHolder(kind: string, id: string, personId: string)
   const person = (await moneyHolders()).find((one) => one.id === personId);
   if (!person) return { error: "Choose someone of the office." };
   const held = { heldById: person.id, heldByName: person.name };
+  // What the trip brought the company, as the list shows it: less the pay
+  // that is still inside the cash.
+  const trip = kind === "handover" ? (await riderTrips(db, "open")).find((one) => one.id === id) : undefined;
   const [saved] =
     kind === "statement"
       ? await db
@@ -338,7 +341,7 @@ export async function setMoneyHolder(kind: string, id: string, personId: string)
     area: "money",
     action: "money.holder",
     subject: saved.what,
-    summary: `The ${formatMoney(saved.amount)} is with ${person.name}`,
+    summary: `The ${formatMoney(trip?.amount ?? saved.amount)} is with ${person.name}`,
   });
   pagesChanged();
   return { ok: "Saved." };
