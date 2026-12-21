@@ -139,6 +139,10 @@ function answer(op, vars, query) {
     }
     case "ErpSendOrder": {
       const input = vars.order;
+      // (As Shopify does: a payment of 0 is refused.)
+      if ((input.transactions || []).some((t) => Number(t.amountSet.shopMoney.amount) <= 0)) {
+        return { errors: [{ message: "Order Transactions is invalid · Transactions Amount must be greater than zero for sale transactions", extensions: { code: "INVALID" } }] };
+      }
       // (As Shopify does: a customer given needs an id or an email.)
       if (input.customer?.toUpsert && !input.customer.toUpsert.id && !input.customer.toUpsert.email) {
         return { errors: [{ message: "OrderCreateUpsertCustomerAttributesInput requires at least one of id, email", extensions: { code: "INVALID_FIELD_ARGUMENTS" } }] };

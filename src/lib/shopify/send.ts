@@ -205,15 +205,20 @@ export async function planExports(orderIds: string[]): Promise<ExportPlan[]> {
           },
           lineItems: lineInputs,
           ...(fee > 0 ? { shippingLines: [{ title: "Delivery", priceSet: money(fee) }] } : {}),
-          transactions: [
-            {
-              kind: "SALE",
-              status: "SUCCESS",
-              gateway: order.payment === "cod" ? "Cash on Delivery (COD)" : "Paid online (ERP)",
-              amountSet: money(total),
-              processedAt: order.createdAt.toISOString(),
-            },
-          ],
+          // (Shopify refuses a payment of 0, so a free order has none.)
+          ...(total > 0
+            ? {
+                transactions: [
+                  {
+                    kind: "SALE",
+                    status: "SUCCESS",
+                    gateway: order.payment === "cod" ? "Cash on Delivery (COD)" : "Paid online (ERP)",
+                    amountSet: money(total),
+                    processedAt: order.createdAt.toISOString(),
+                  },
+                ],
+              }
+            : {}),
           financialStatus: "PAID",
           fulfillmentStatus: "FULFILLED",
           tags: [SENT_TAG, `erp-${ref}`],
