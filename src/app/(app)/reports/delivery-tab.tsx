@@ -4,8 +4,9 @@ import { IntentLink as Link } from "@/components/intent-link";
 import { Block } from "@/components/ui";
 import { db } from "@/db";
 import { customers, deliveryCompanies, orders } from "@/db/schema";
-import { formatMoney, orderName } from "@/lib/format";
+import { formatDateTime, formatMoney, orderName } from "@/lib/format";
 import { periodMoney, within } from "@/lib/order-amount";
+import { lastUploads } from "@/lib/delivery-status";
 import { expected, LATE_MONEY_DAYS, lateOwed, owedWhere, settled } from "@/lib/receipts";
 import type { ReportRange } from "@/lib/report-range";
 import { few, How, pct, Tile, Tiles } from "./report-ui";
@@ -14,7 +15,7 @@ import { SortTable } from "./sort-table";
 // The delivery companies: how the parcels handed to each one fared, what
 // each one collected and kept, what they still owe, and the parcels that
 // have been out too long.
-export async function DeliveryTab({ range, currency }: { range: ReportRange; currency: string }) {
+export async function DeliveryTab({ range, currency, timezone }: { range: ReportRange; currency: string; timezone: string }) {
   const { since, until } = range;
   const handed = within(sql`${orders.dispatchedAt}`, since, until);
   const money = periodMoney(since, until);
@@ -23,7 +24,7 @@ export async function DeliveryTab({ range, currency }: { range: ReportRange; cur
   const company = sql<string>`case when ${deliveryCompanies.name} is not null then ${deliveryCompanies.name} when ${ownRiders} then 'Our own riders' else 'No company chosen' end`;
   const n = (where: ReturnType<typeof sql>) => sql<number>`(count(*) filter (where ${where}))::int`;
 
-  const [fared, paid, owing, [claims], stuck] = await Promise.all([
+  const [fared, paid, owing, [claims], stuck, uploads, companies] = await Promise.all([
     // The parcels handed over in the period, by where they stand today.
     db
       .select({
@@ -33,7 +34,8 @@ export async function DeliveryTab({ range, currency }: { range: ReportRange; cur
         returned: n(sql`${orders.status} = 'returned'`),
         refused: n(sql`${orders.status} = 'cancelled'`),
         out: n(sql`${orders.status} = 'shipped'`),
-        hours: sql<number | null>`avg(extract(epoch from (${orders.deliveredAt} - ${orders.dispatchedAt})) / 3600) filter (where ${orders.deliveredAt} is not null and ${orders.deliveredAt} >= ${orders.dispatchedAt})`,
+        // (Both at the very same moment: only one of the two days was known.)
+        hours: sql<number | null>`avg(extract(epoch from (${orders.deliveredAt} - ${orders.dispatchedAt})) / 3600) filter (where ${orders.deliveredAt} is not null and ${orders.deliveredAt} > ${orders.dispatchedAt})`,
         charge: sql<string | null>`avg(${orders.deliveryCharge}) filter (where ${orders.status} in ('delivered', 'returned') and ${orders.deliveryCharge} is not null)`,
       })
       .from(orders)
@@ -85,9 +87,17 @@ export async function DeliveryTab({ range, currency }: { range: ReportRange; cur
       .where(sql`${orders.status} = 'shipped' and ${orders.dispatchedAt} < now() - interval '7 days'`)
       .orderBy(asc(orders.dispatchedAt))
       .limit(30),
+    lastUploads(),
+    db
+      .select({ id: deliveryCompanies.id, name: deliveryCompanies.name })
+      .from(deliveryCompanies)
+      .where(eq(deliveryCompanies.active, true))
+      .orderBy(asc(deliveryCompanies.name)),
   ]);
 
   const show = (value: number | string) => formatMoney(value, currency);
+  // How fresh each company's figures are: the last file of theirs.
+  const fresh = companies.map((row) => ({ name: row.name, at: uploads.find((one) => one.companyId === row.id)?.at ?? null }));
   const signed = (value: number) => `${value < 0 ? "− " : ""}${show(Math.abs(value))}`;
   const names = [...new Set([...fared, ...paid, ...owing].map((row) => row.company))].sort();
   const rows = names.map((name) => {
@@ -187,6 +197,15 @@ export async function DeliveryTab({ range, currency }: { range: ReportRange; cur
               signed(all.owed),
             ]}
           />
+          {fresh.length > 0 && (
+            <p className="mt-3 text-xs text-stone-600" data-report-fresh>
+              <b>Up to date as of the last file you uploaded:</b>{" "}
+              {fresh.map((row) => `${row.name}: ${row.at ? formatDateTime(row.at, timezone) : "no file yet"}`).join(" · ")}{" "}
+              <Link href="/delivery-status" className="font-semibold text-brand hover:underline">
+                Upload a new one
+              </Link>
+            </p>
+          )}
           <How>
             The first columns follow the parcels handed over in this time. &quot;Collected&quot; and
             &quot;They kept&quot; are the money of this time, each amount on the day it happened.

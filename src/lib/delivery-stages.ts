@@ -19,6 +19,8 @@ export type DeliveryStage = (typeof deliveryStages)[number]["key"];
 //   cancelled  – cancelled with them
 //   opened     – opened at the door and refused ("Open and Cancel")
 //   returned   – on its way back ("Return to Origin")
+//   details    – already where the file has it, but with no delivery company
+//                (or the wrong one), another day of delivery, or no charge
 export const statusMoves = [
   { key: "portal", label: "Created in delivery system" },
   { key: "dispatched", label: "Dispatched" },
@@ -26,6 +28,7 @@ export const statusMoves = [
   { key: "cancelled", label: "Cancelled" },
   { key: "opened", label: "Open and cancel" },
   { key: "returned", label: "Return" },
+  { key: "details", label: "Details put right" },
 ] as const;
 
 export type StatusMove = (typeof statusMoves)[number]["key"];

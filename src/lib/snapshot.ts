@@ -75,7 +75,22 @@ export type Shipment = {
   // the same order booked twice. It counts as an extra line to have
   // removed, but says nothing about where the order's parcel is.
   spare?: boolean;
+  // RideNow's file gives the day a shipment was booked, and the day it was
+  // delivered or came back, each on its own. `booked` is the first; `acted`
+  // the day of the step the file speaks of, nothing when it gives none (a
+  // cancellation has no day). Turbo Dash's one day is that of the latest
+  // step: these are then left out, and `day` says it.
+  booked?: string | null;
+  acted?: string | null;
+  // What their driver takes at the door, when that is more than the COD:
+  // their own fee is collected from the customer too, and not kept from us.
+  door?: number;
 };
+
+// The day of the step their file speaks of; nothing when it does not say.
+export const stepDay = (one: Pick<Shipment, "day" | "acted">) => (one.acted === undefined ? one.day : one.acted);
+// The closest their file says to the day it was handed over.
+export const handedDay = (one: Pick<Shipment, "day" | "booked">) => one.booked ?? one.day;
 
 // What they say about a shipment, with why when they say why.
 export const wording = (one: Pick<Shipment, "status" | "reason">) =>
@@ -128,6 +143,7 @@ const rideNowColumns = {
   name: "recipient",
   cod: "cod",
   fee: "shippingfee",
+  feeAtDoor: "drivercollectsshipping",
   delivered: "delivereddate",
   returned: "returneddate",
   status: "status",
@@ -186,21 +202,35 @@ function readRideNowExport(bytes: Uint8Array): Shipment[] | { error: string } {
     const status = plainStatus(said);
     const kind = theirKind(status);
     const reason = cell(row, at.reason).slice(0, 80);
+    const booked = slashDay(cell(row, at.date));
+    const acted =
+      kind === "delivered"
+        ? slashDay(cell(row, at.delivered))
+        : kind === "back"
+          ? slashDay(cell(row, at.returned))
+          : kind === "waiting"
+            ? booked
+            : null;
+    const cod = figure(cell(row, at.cod));
+    const fee = figure(cell(row, at.fee));
+    // (Their driver collects the fee from the customer: they then pay the
+    // whole COD over, and charge us nothing.)
+    const feeAtDoor = /^(yes|true|1)$/i.test(cell(row, at.feeAtDoor));
     shipments.push({
       ref,
       number: foNumber(ref),
       tracking,
       status: status || "—",
       kind,
-      cod: figure(cell(row, at.cod)),
+      cod,
       // The day of the step their file speaks of: the day it was delivered
       // or came back, else the day it was booked.
-      day:
-        (kind === "delivered" ? slashDay(cell(row, at.delivered)) : null) ??
-        (kind === "back" ? slashDay(cell(row, at.returned)) : null) ??
-        slashDay(cell(row, at.date)),
+      day: acted ?? booked,
+      booked,
+      acted,
       name: cell(row, at.name),
-      charge: figure(cell(row, at.fee)),
+      charge: feeAtDoor ? 0 : fee,
+      ...(feeAtDoor && cod !== null && fee ? { door: cod + fee } : {}),
       // (They do not count the times a driver went. A parcel that reached
       // their warehouse did leave us: cancelled after that, it comes back.)
       attempts: cell(row, at.warehouse) !== "" ? 1 : null,

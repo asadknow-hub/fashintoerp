@@ -40,6 +40,8 @@ export type OrderSide = {
   deliveryCharge: string | null;
   cancelFee: string | null;
   returnCharge: string | null;
+  companyId: string | null;
+  companyName: string | null;
   customer: string;
 };
 
@@ -61,6 +63,8 @@ export type Fix = {
   deliveryCharge?: string;
   cancelFee?: string | null;
   returnCharge?: string;
+  // The order is put under the company whose statement this is.
+  company?: boolean;
 };
 
 // Why a line that needs a person is about money:
@@ -89,6 +93,8 @@ export type Around = {
   openedFee: number | null;
   // Someone looked at the line and said the company's own figure is right.
   okayed: boolean;
+  // Whose statement it is.
+  company: { id: string; name: string } | null;
 };
 
 const open = ["new", "confirmed", "packed", "shipped"];
@@ -185,6 +191,14 @@ export function judge(line: LineSide, order: OrderSide | undefined, around: Arou
       };
     }
     let differs = false;
+    // It counts as another company's, or as nobody's, in the reports.
+    if (around.company && !isOpen && order.companyId !== around.company.id) {
+      differs = true;
+      fix.company = true;
+      notes.push(
+        `Delivery company: you have ${order.companyName ?? "none"}. It is put under ${around.company.name}, whose statement this is.`,
+      );
+    }
     if (!same(ourCod, line.cod)) {
       differs = true;
       fix.codAmount = line.cod;
@@ -319,6 +333,8 @@ export async function ordersByRef(tx: Tx | typeof db, refs: string[], lock = fal
       o.cod_amount as "codAmount", o.exchange_of_id as "exchangeOfId",
       o.delivered_at as "deliveredAt", o.delivery_charge as "deliveryCharge",
       o.cancel_fee as "cancelFee", o.return_charge as "returnCharge",
+      o.delivery_company_id as "companyId",
+      (select d.name from delivery_companies d where d.id = o.delivery_company_id) as "companyName",
       c.name as customer,
       (substring(o.tracking_number from 3)::numeric)::text as n
     from orders o
@@ -405,7 +421,7 @@ export async function judgeLines(
   const orderOf = (line: StatementLine) => orderFor(found, line.linkedRef ?? line.ref);
   const track = (line: { tracking: string | null }) => line.tracking?.trim().toUpperCase() || null;
   const [company] = await tx
-    .select({ rate: deliveryCompanies.rate, openedFee: deliveryCompanies.openedFee })
+    .select({ id: deliveryCompanies.id, name: deliveryCompanies.name, rate: deliveryCompanies.rate, openedFee: deliveryCompanies.openedFee })
     .from(deliveryCompanies)
     .where(eq(deliveryCompanies.id, receipt.companyId));
 
@@ -473,6 +489,7 @@ export async function judgeLines(
       rate: company ? Number(company.rate) : null,
       openedFee: company ? Number(company.openedFee) : null,
       okayed: line.okayedAt !== null,
+      company: company ? { id: company.id, name: company.name } : null,
     });
     const other = order && !twice ? alike.get(order.id) : undefined;
     if (other) {

@@ -139,14 +139,15 @@ async function applyJudged(
         cod_amount = coalesce(v.cod, o.cod_amount),
         payment = case when v.cod > 0 then 'cod' else o.payment end,
         cancel_fee = case when v.fee_given then v.fee else o.cancel_fee end,
-        return_charge = coalesce(v.back, o.return_charge)
+        return_charge = coalesce(v.back, o.return_charge),
+        delivery_company_id = case when v.theirs then ${receipt.companyId}::uuid else o.delivery_company_id end
       from (values ${sql.join(
         part.map(
           (row) =>
-            sql`(${row.order!.id}::uuid, ${row.fix.deliveryCharge ?? null}::numeric, ${row.fix.codAmount ?? null}::numeric, ${row.fix.cancelFee !== undefined}::boolean, ${row.fix.cancelFee ?? null}::numeric, ${row.fix.returnCharge ?? null}::numeric)`,
+            sql`(${row.order!.id}::uuid, ${row.fix.deliveryCharge ?? null}::numeric, ${row.fix.codAmount ?? null}::numeric, ${row.fix.cancelFee !== undefined}::boolean, ${row.fix.cancelFee ?? null}::numeric, ${row.fix.returnCharge ?? null}::numeric, ${row.fix.company === true}::boolean)`,
         ),
         sql`, `,
-      )}) as v(id, charge, cod, fee_given, fee, back)
+      )}) as v(id, charge, cod, fee_given, fee, back, theirs)
       where o.id = v.id`);
   }
   // A corrected COD is also what a return of an exchange made for that

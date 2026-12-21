@@ -14,7 +14,7 @@ import type { NoteKey, PlanLine, StatusMove, StatusPlan } from "@/lib/delivery-s
 import type { DeliveryStage } from "@/lib/delivery-stages";
 import { formatMoney, orderName } from "@/lib/format";
 import { forgetKept, undoExchange } from "@/lib/held-pieces";
-import { liveLines, type Shipment, theirKind, wording } from "@/lib/snapshot";
+import { handedDay, liveLines, type Shipment, stepDay, theirKind, wording } from "@/lib/snapshot";
 import { changeStock, piecesShort, StockError } from "@/lib/stock";
 
 // "Delivery Status": the delivery company's own export of every shipment it
@@ -106,10 +106,19 @@ type Found = {
   exchanged: boolean;
   // An accepted statement of the delivery company covers it.
   settled: boolean;
+  // The companies whose accepted statements cover it.
+  settledBy: string[] | null;
+  // The days it was taken, delivered and returned, by the business's calendar.
+  createdDay: string;
+  deliveredDay: string | null;
+  returnedDay: string | null;
+  noCharge: boolean;
 };
 
 type Company = { id: string; name: string; rate: string; openedFee: string };
-type Moved = { order: Found; their: Shipment; kind: CourierKind };
+// What is put right on an order that is already where their file has it.
+type Details = { company?: boolean; day?: string; charge?: boolean };
+type Moved = { order: Found; their: Shipment; kind: CourierKind; details?: Details };
 type Fix = Moved & { to: StatusMove };
 type Who = { id: string; name: string; role?: string };
 type By = { company: Company; timezone: string; user: Who };
@@ -128,7 +137,7 @@ const chunks = <T,>(rows: T[], size = 400) =>
     rows.slice(index * size, (index + 1) * size),
   );
 
-const moveOrder: StatusMove[] = ["portal", "dispatched", "delivered", "cancelled", "opened", "returned"];
+const moveOrder: StatusMove[] = ["portal", "dispatched", "delivered", "cancelled", "opened", "returned", "details"];
 const noteOrder: NoteKey[] = ["conflict", "notPicked", "ownRider", "twice", "cod", "pickup", "notInFile", "notOurs"];
 
 // Sets the file against the orders and says what it would do. With `apply`
@@ -169,7 +178,7 @@ export async function updateFromFile(
 
       const act = input.act;
       if (act) {
-        const before = await study(tx, file, company, act.type === "fix");
+        const before = await study(tx, file, company, act.type === "fix", input.timezone);
         if (act.type === "fix") {
           const fix = before.fixes.get(act.orderId);
           if (!fix || fix.to !== act.to) {
@@ -182,10 +191,10 @@ export async function updateFromFile(
           if (!line) return { error: "That line is no longer in the file. Choose the file again." };
           await setIgnored(tx, line, act.type === "ignore", by);
         }
-        return (await study(tx, file, company, false)).plan;
+        return (await study(tx, file, company, false, input.timezone)).plan;
       }
 
-      const { plan, moves, seen } = await study(tx, file, company, input.apply);
+      const { plan, moves, seen } = await study(tx, file, company, input.apply, input.timezone);
       if (!input.apply) return plan;
       // Orders changed since the pop-up was put together: nothing is done,
       // and it shows how things stand now.
@@ -206,7 +215,7 @@ export async function updateFromFile(
         uploadedByName: input.user.name,
       });
       const said = plan.moves
-        .map((group) => `${group.lines.length} ${group.key === "portal" ? "created in delivery system" : group.key === "opened" ? "open and cancel" : group.key === "returned" ? "return" : group.key}`)
+        .map((group) => `${group.lines.length} ${group.key === "portal" ? "created in delivery system" : group.key === "opened" ? "open and cancel" : group.key === "returned" ? "return" : group.key === "details" ? "details put right" : group.key}`)
         .join(", ");
       await tx.insert(auditLog).values({
         userId: input.user.id,
@@ -232,6 +241,16 @@ export async function updateFromFile(
 
 // A line that needs a look, with what it is ignored by.
 type Keyed = { note: NoteKey; subject: string; said: string; line: PlanLine; orderId: string | null };
+
+const noMoves = (): Record<StatusMove, Moved[]> => ({
+  portal: [],
+  dispatched: [],
+  delivered: [],
+  cancelled: [],
+  opened: [],
+  returned: [],
+  details: [],
+});
 
 const isFo = sql`o.tracking_number ~* '^FO[0-9]{1,12}$'`;
 // The number an order's FO number stands for; nothing for one without.
@@ -268,6 +287,7 @@ async function study(
   file: { shipments: Shipment[]; fileName: string; admin: boolean },
   company: Company,
   lock: boolean,
+  timezone: string,
 ) {
   // A line that says nothing about where the parcel is tells us nothing.
   const lines = file.shipments.filter((one) => one.status.trim() !== "" && one.status !== "—");
@@ -302,7 +322,16 @@ async function study(
               select 1 from delivery_receipt_lines l
               join delivery_receipts r on r.id = l.receipt_id
               where l.order_id = o.id and r.accepted_at is not null
-            ) as settled
+            ) as settled,
+            (
+              select array_agg(distinct r.company_id::text) from delivery_receipt_lines l
+              join delivery_receipts r on r.id = l.receipt_id
+              where l.order_id = o.id and r.accepted_at is not null
+            ) as "settledBy",
+            (o.created_at at time zone ${timezone})::date::text as "createdDay",
+            (o.delivered_at at time zone ${timezone})::date::text as "deliveredDay",
+            (o.returned_at at time zone ${timezone})::date::text as "returnedDay",
+            o.delivery_charge is null as "noCharge"
           from orders o
           join customers c on c.id = o.customer_id
           where (${isFo} and ${foOf("o")} in (${among(numbers)}))
@@ -360,14 +389,7 @@ async function study(
   // The lines of theirs that an order answers to.
   const answered = new Set<Shipment>([...linked.values()].flat());
 
-  const moves: Record<StatusMove, Moved[]> = {
-    portal: [],
-    dispatched: [],
-    delivered: [],
-    cancelled: [],
-    opened: [],
-    returned: [],
-  };
+  const moves = noMoves();
   const planned: Record<StatusMove, PlanLine[]> = {
     portal: [],
     dispatched: [],
@@ -375,6 +397,7 @@ async function study(
     cancelled: [],
     opened: [],
     returned: [],
+    details: [],
   };
   const notes: Record<NoteKey, PlanLine[]> = {
     conflict: [],
@@ -552,18 +575,76 @@ async function study(
       moves[key].push(moved);
       planned[key].push(line());
     };
+    // The order is already where their file has it. What may still be wrong
+    // on it, and would put it in the wrong place in the reports, is put
+    // right: no delivery company, or (when their own accepted statement
+    // covers it) another one; the day it was delivered, where their file
+    // gives that very day; no delivery charge.
+    const agrees = () => {
+      const delivered = kind === "delivered" && (order.status === "delivered" || order.status === "returned");
+      const left = order.status !== "cancelled" || order.dispatchedAt !== null;
+      const paidBy = order.settledBy ?? [];
+      const details: Details = {};
+      const say: string[] = [];
+      if (order.companyId === null ? left : delivered && order.companyId !== company.id) {
+        const other = order.companyName ?? "another delivery company";
+        if (
+          order.companyId === null
+            ? paidBy.every((id) => id === company.id)
+            : paidBy.includes(company.id) && !paidBy.includes(order.companyId)
+        ) {
+          details.company = true;
+          say.push(
+            order.companyId === null
+              ? `It has no delivery company: it is put under ${company.name}.`
+              : `It is under ${other}, but ${company.name} delivered it and its statement covers it: it is put under ${company.name}.`,
+          );
+        } else {
+          conflict(
+            order.companyId === null
+              ? `${name} has no delivery company in your system, and another company's statement covers it. Check who really delivered it. Not changed.`
+              : `${name} is under ${other} in your system, but ${company.name} says they delivered it. If they are right, put it under ${company.name}. Not changed.`,
+            order.companyId !== null && "details",
+            { company: true },
+          );
+          return;
+        }
+      }
+      const day = their.acted;
+      if (
+        delivered &&
+        day &&
+        order.deliveredDay !== null &&
+        order.deliveredDay !== day &&
+        day >= order.createdDay &&
+        (order.returnedDay === null || day <= order.returnedDay)
+      ) {
+        details.day = day;
+        say.push(`Delivered on ${day}, not ${order.deliveredDay}.`);
+      }
+      if (delivered && order.deliveredDay !== null && order.noCharge) {
+        details.charge = true;
+        say.push(`It has no delivery charge: ${formatMoney(their.charge ?? company.rate)} is recorded.`);
+      }
+      if (say.length === 0) {
+        same++;
+        return;
+      }
+      moves.details.push({ ...moved, details });
+      planned.details.push(line(say.join(" ")));
+    };
     // The two sides disagree: what the order can be marked as on their
     // word, where that is a plain step. (Not for an order a statement has
     // settled, nor back out of a cancelled exchange: those are put right on
     // the order itself.)
-    const conflict = (text: string, to?: StatusMove | false) =>
+    const conflict = (text: string, to?: StatusMove | false, details?: Details) =>
       note(
         "conflict",
         order.id,
         word,
         line(text),
         order.id,
-        to && !order.settled ? { ...moved, to } : undefined,
+        to && !order.settled ? { ...moved, to, details } : undefined,
       );
     // A cancelled order opened again, or a delivered one called cancelled.
     const corrects = file.admin;
@@ -573,18 +654,19 @@ async function study(
     // They would take another amount at the door than the order says, and
     // there is still time to have it corrected.
     const ourCod = order.payment === "cod" || order.exchangeOfId ? Number(order.codAmount) : 0;
+    const atDoor = their.door ?? their.cod;
     if (
       (open || order.status === "shipped") &&
       (kind === "waiting" || kind === "out") &&
-      their.cod !== null &&
-      Math.abs(their.cod - ourCod) > 0.005
+      atDoor !== null &&
+      Math.abs(atDoor - ourCod) > 0.005
     ) {
       note(
         "cod",
         order.id,
-        their.cod.toFixed(2),
+        atDoor.toFixed(2),
         line(
-          `COD: you have ${formatMoney(ourCod)}, they have ${formatMoney(their.cod)}. Ask them to correct it before it is delivered.`,
+          `COD: you have ${formatMoney(ourCod)}, they have ${formatMoney(atDoor)}${their.door ? " (their driver also collects their delivery fee from the customer)" : ""}. Ask them to correct it before it is delivered.`,
         ),
         order.id,
       );
@@ -601,7 +683,7 @@ async function study(
           order.id,
           { ...moved, to: "portal" },
         );
-      } else if (open || comingBack) same++;
+      } else if (open || comingBack) agrees();
       else if (order.status === "cancelled") {
         conflict(
           `You have it as Cancelled, but it is still booked with them (“${their.status}”). Ask them to cancel it, so it is not picked up. Not changed.`,
@@ -609,7 +691,7 @@ async function study(
       } else conflict(`You have it as ${here}, they say “${their.status}”. Not changed.`);
     } else if (kind === "out") {
       if (open) move("dispatched");
-      else if (order.status === "shipped" || comingBack) same++;
+      else if (order.status === "shipped" || comingBack) agrees();
       else if (order.status === "cancelled") {
         conflict(
           `You have it as Cancelled, but they still have the parcel (“${their.status}”). Ask them to send it back` +
@@ -626,7 +708,7 @@ async function study(
     } else if (kind === "delivered") {
       if (open || order.status === "shipped") move("delivered");
       // (Returned: it was delivered first, and came back afterwards.)
-      else if (order.status === "delivered" || order.status === "returned") same++;
+      else if (order.status === "delivered" || order.status === "returned") agrees();
       else {
         conflict(
           `You have it as Cancelled, they say “${their.status}”. Not changed.`,
@@ -646,7 +728,7 @@ async function study(
           kind,
         );
       } else if (open || order.status === "shipped") move(kind);
-      else if (order.status === "cancelled" || order.status === "returned" || comingBack) same++;
+      else if (order.status === "cancelled" || order.status === "returned" || comingBack) agrees();
       else {
         conflict(
           `You have it as Delivered, they say “${their.status}”. Not changed: if the customer is sending it back, create a return on the order.`,
@@ -753,7 +835,7 @@ async function keepTheirWord(tx: Tx, seen: Moved[]) {
       from (values ${sql.join(
         part.map(
           (one) =>
-            sql`(${one.order.id}::uuid, ${wording(one.their).slice(0, 120)}::text, ${one.kind}::text, ${one.their.day}::text)`,
+            sql`(${one.order.id}::uuid, ${wording(one.their).slice(0, 120)}::text, ${one.kind}::text, ${one.kind === "cancelled" ? stepDay(one.their) : one.their.day}::text)`,
         ),
         sql`, `,
       )}) as v(id, status, kind, day)
@@ -845,18 +927,16 @@ async function applyFix(tx: Tx, fix: Fix, by: By) {
     });
   const cancels = to === "cancelled" || to === "opened" || to === "returned";
 
+  // Only the delivery company was wrong: it is put under the one whose file
+  // says it delivered it.
+  if (to === "details") {
+    await applyMoves(tx, { ...noMoves(), details: [fix] }, by);
+    return;
+  }
+
   // Not delivered yet: cancelled like any other order their file cancels.
   if (cancels && order.status !== "delivered") {
-    const one: Record<StatusMove, Moved[]> = {
-      portal: [],
-      dispatched: [],
-      delivered: [],
-      cancelled: [],
-      opened: [],
-      returned: [],
-    };
-    one[to].push(fix);
-    await applyMoves(tx, one, by);
+    await applyMoves(tx, { ...noMoves(), [to]: [fix] }, by);
     return;
   }
 
@@ -891,7 +971,7 @@ async function applyFix(tx: Tx, fix: Fix, by: By) {
         .update(orders)
         .set({
           status: "cancelled",
-          cancelledAt: dated(their.day),
+          cancelledAt: dated(stepDay(their)),
           cancelFee: fee,
           deliveredAt: null,
           deliveryCharge: null,
@@ -952,9 +1032,9 @@ async function applyFix(tx: Tx, fix: Fix, by: By) {
       cancelFee: null,
       cancelReason: null,
       cancelNote: null,
-      portalAt: sql`coalesce(${orders.portalAt}, ${dated(their.day)})`,
-      dispatchedAt: sql`coalesce(${orders.dispatchedAt}, ${dated(their.day)})`,
-      deliveredAt: reached ? dated(their.day) : null,
+      portalAt: sql`coalesce(${orders.portalAt}, ${dated(handedDay(their))})`,
+      dispatchedAt: sql`coalesce(${orders.dispatchedAt}, ${dated(handedDay(their))})`,
+      deliveredAt: reached ? dated(stepDay(their)) : null,
       deliveryCompanyId: company.id,
       deliveryCharge: reached ? charge : null,
       refundSentAt: null,
@@ -994,7 +1074,7 @@ async function applyMoves(tx: Tx, moves: Record<StatusMove, Moved[]>, by: By) {
       .update(orders)
       .set({
         status: "confirmed",
-        portalAt: sql`coalesce(${orders.portalAt}, ${dated(one.their.day)})`,
+        portalAt: sql`coalesce(${orders.portalAt}, ${dated(handedDay(one.their))})`,
         deliveryCompanyId: company.id,
         awbExportedAt: null,
         awbExportedByName: null,
@@ -1009,8 +1089,8 @@ async function applyMoves(tx: Tx, moves: Record<StatusMove, Moved[]>, by: By) {
       .update(orders)
       .set({
         status: "shipped",
-        portalAt: sql`coalesce(${orders.portalAt}, ${dated(one.their.day)})`,
-        dispatchedAt: sql`coalesce(${orders.dispatchedAt}, ${dated(one.their.day)})`,
+        portalAt: sql`coalesce(${orders.portalAt}, ${dated(handedDay(one.their))})`,
+        dispatchedAt: sql`coalesce(${orders.dispatchedAt}, ${dated(handedDay(one.their))})`,
         deliveryCompanyId: company.id,
         // (A parcel that went out is no longer on hold for packing.)
         packHoldAt: null,
@@ -1030,9 +1110,9 @@ async function applyMoves(tx: Tx, moves: Record<StatusMove, Moved[]>, by: By) {
       .update(orders)
       .set({
         status: "delivered",
-        portalAt: sql`coalesce(${orders.portalAt}, ${dated(one.their.day)})`,
-        dispatchedAt: sql`coalesce(${orders.dispatchedAt}, ${dated(one.their.day)})`,
-        deliveredAt: sql`coalesce(${orders.deliveredAt}, ${dated(one.their.day)})`,
+        portalAt: sql`coalesce(${orders.portalAt}, ${dated(handedDay(one.their))})`,
+        dispatchedAt: sql`coalesce(${orders.dispatchedAt}, ${dated(handedDay(one.their))})`,
+        deliveredAt: sql`coalesce(${orders.deliveredAt}, ${dated(stepDay(one.their))})`,
         deliveryCompanyId: company.id,
         deliveryCharge: sql`coalesce(${orders.deliveryCharge}, ${charge}::numeric)`,
         packHoldAt: null,
@@ -1056,10 +1136,10 @@ async function applyMoves(tx: Tx, moves: Record<StatusMove, Moved[]>, by: By) {
         .update(orders)
         .set({
           status: "cancelled",
-          cancelledAt: dated(one.their.day),
+          cancelledAt: dated(stepDay(one.their)),
           cancelFee: fee,
-          portalAt: sql`coalesce(${orders.portalAt}, ${dated(one.their.day)})`,
-          dispatchedAt: sql`coalesce(${orders.dispatchedAt}, ${dated(one.their.day)})`,
+          portalAt: sql`coalesce(${orders.portalAt}, ${dated(handedDay(one.their))})`,
+          dispatchedAt: sql`coalesce(${orders.dispatchedAt}, ${dated(handedDay(one.their))})`,
           deliveryCompanyId: sql`coalesce(${orders.deliveryCompanyId}, ${company.id}::uuid)`,
           awbExportedAt: null,
           awbExportedByName: null,
@@ -1096,7 +1176,7 @@ async function applyMoves(tx: Tx, moves: Record<StatusMove, Moved[]>, by: By) {
         .update(orders)
         .set({
           status: "cancelled",
-          cancelledAt: dated(one.their.day),
+          cancelledAt: dated(stepDay(one.their)),
           cancelFee: null,
           awbExportedAt: null,
           awbExportedByName: null,
@@ -1115,6 +1195,32 @@ async function applyMoves(tx: Tx, moves: Record<StatusMove, Moved[]>, by: By) {
       "Marked as cancelled" +
         (fee && Number(fee) > 0 ? `, ${formatMoney(fee)} charged for the opened parcel` : "") +
         (wasOut ? "; its pieces are on their way back," : "; its pieces went back into stock,"),
+    );
+  }
+
+  // Already where their file has it: only what was missing or wrong on it.
+  for (const one of moves.details) {
+    const { company: theirs, day, charge } = one.details ?? {};
+    const fee = (one.their.charge ?? Number(company.rate)).toFixed(2);
+    await tx
+      .update(orders)
+      .set({
+        ...(theirs ? { deliveryCompanyId: company.id } : {}),
+        ...(day ? { deliveredAt: dated(day) } : {}),
+        ...(charge ? { deliveryCharge: fee } : {}),
+      })
+      .where(eq(orders.id, one.order.id));
+    record(
+      one,
+      "order.delivery_updated",
+      [
+        theirs ? `delivery company ${one.order.companyName ?? "none"} → ${company.name}` : "",
+        day ? `delivered on ${day} instead of ${one.order.deliveredDay}` : "",
+        charge ? `delivery charge ${formatMoney(fee)}` : "",
+      ]
+        .filter(Boolean)
+        .join(", ")
+        .replace(/^/, "Put right: ") + ",",
     );
   }
 

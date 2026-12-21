@@ -15,6 +15,7 @@ const moveLooks: Record<StatusMove, { title: string; look: string }> = {
   cancelled: { title: "Cancelled", look: "bg-stone-200 text-stone-800" },
   opened: { title: "Open and cancel", look: "bg-rose-100 text-rose-800" },
   returned: { title: "Return", look: "bg-amber-100 text-amber-900" },
+  details: { title: "Details put right", look: "bg-violet-100 text-violet-800" },
 };
 
 const noteLooks: Record<NoteKey, { title: string; hint: string }> = {
@@ -148,7 +149,11 @@ export function UploadStatus({
             : now,
         );
         if (ask.type === "fix" && ask.line.fix) {
-          setSaid(`${ask.line.order} is now ${moveLooks[ask.line.fix].title}.`);
+          setSaid(
+            ask.line.fix === "details"
+              ? `${ask.line.order} is now under ${now.company}.`
+              : `${ask.line.order} is now ${moveLooks[ask.line.fix].title}.`,
+          );
         }
         if (ask.type === "ignore") setSaid(`${ask.line.order} is ignored. It will not be listed again.`);
         if (ask.type === "unignore") setSaid(`${ask.line.order} is listed again.`);
@@ -162,6 +167,14 @@ export function UploadStatus({
   // "Mark as …": asked first, since it changes the order.
   const fix = async (line: PlanLine) => {
     if (!file || !plan || !line.fix) return;
+    if (line.fix === "details") {
+      const move = await confirmBox(
+        `Put ${line.order} under ${plan.company}?\n${plan.company} says “${line.their}”. Its delivery and its money then count as ${plan.company}'s in the reports.`,
+        { title: `Put under ${plan.company}`, yes: `Put under ${plan.company}` },
+      );
+      if (move) send(file, plan.companyId, { type: "fix", line });
+      return;
+    }
     const title = moveLooks[line.fix].title;
     const more =
       line.was === "Cancelled"
@@ -186,7 +199,7 @@ export function UploadStatus({
             onClick={() => fix(line)}
             className="btn-secondary btn-sm border-brand-200 text-brand-700"
           >
-            Mark as {moveLooks[line.fix].title}
+            {line.fix === "details" ? `Put under ${plan.company}` : `Mark as ${moveLooks[line.fix].title}`}
           </button>
         )}
         <button
@@ -351,7 +364,16 @@ export function UploadStatus({
               <Group
                 key={group.key}
                 name={group.key}
-                title={`${plan.applied ? "Now" : "Will be"}: ${moveLooks[group.key].title} (${group.lines.length})`}
+                title={
+                  group.key === "details"
+                    ? `${plan.applied ? "Details put right" : "Details to put right"} (${group.lines.length})`
+                    : `${plan.applied ? "Now" : "Will be"}: ${moveLooks[group.key].title} (${group.lines.length})`
+                }
+                hint={
+                  group.key === "details"
+                    ? "Already at the right step, but the delivery company, the day or the charge was missing or wrong, so the reports were too."
+                    : undefined
+                }
                 look={moveLooks[group.key].look}
                 lines={group.lines}
               />

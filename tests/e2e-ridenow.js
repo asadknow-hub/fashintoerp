@@ -161,10 +161,108 @@ const sample = (name) => __dirname + "/" + name;
   const after = ["FO98111", "FO98112", "FO98113", "FO98114", "FO98115", "FO98116"].map((ref) => `${ref}:${order(ref, "status || '/' || coalesce(courier_status, '-') || '/' || coalesce(courier_day::text, '-')")}`).join(" ");
   const delivered = order("FO98113", "delivery_charge || '|' || (delivered_at at time zone 'Asia/Dubai')::date");
   check("ridenow export: applied, the orders are where their file has them: booked, out, delivered on the day they give (with their fee), cancelled; each keeps what they said, with why an attempt failed",
-    done.applied === true && done.changed === 4 && after === "FO98111:confirmed/Created/2026-12-13 FO98112:shipped/Out for delivery/2026-12-13 FO98113:delivered/Delivered/2026-12-12 FO98114:shipped/Failed: No answer/2026-12-13 FO98115:shipped/Received: Customer cancelled the order/2026-12-13 FO98116:cancelled/Cancelled/2026-12-13" && delivered === "15.00|2026-12-12",
+    done.applied === true && done.changed === 4 && after === "FO98111:confirmed/Created/2026-12-13 FO98112:shipped/Out for delivery/2026-12-13 FO98113:delivered/Delivered/2026-12-12 FO98114:shipped/Failed: No answer/2026-12-13 FO98115:shipped/Received: Customer cancelled the order/2026-12-13 FO98116:cancelled/Cancelled/-" && delivered === "15.00|2026-12-12",
     `${done.applied} ${done.changed} // ${after} // ${delivered}`);
   check("ridenow export: 'Customer cancelled the order' as the reason of a failed attempt cancels nothing: they still hold the parcel",
     order("FO98115", "status || '|' || coalesce(courier_kind, '-')") === "shipped|out", order("FO98115", "status || '|' || coalesce(courier_kind, '-')"));
+
+  /* ---------- What would put RideNow in the wrong place in the reports ---------- */
+  // Their file with other shipments in it: [FO number, status, COD, booked, delivered, fee, the driver collects the fee].
+  const heads = ["Date", "Tracking", "Seller ref", "Recipient", "COD", "Shipping fee", "Driver collects shipping", "Delivered date", "Returned date", "Status", "Failure reason", "Warehouse"];
+  const theirs = (rows) => ({
+    name: "shipments-2026-12-15.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from([heads, ...rows.map(([ref, status, cod, booked, got, fee, atDoor], i) => [booked, `RN9100000${i}-20${i}`, ref, "Sample", cod.toFixed(2), (fee ?? 15).toFixed(2), atDoor ? "Yes" : "No", got ?? "", "", status, "", got ? "AUH-Sample" : ""])].map((row) => row.map((cell) => `"${cell}"`).join(",")).join("\n") + "\n"),
+  });
+  const post = async (file, more = {}) => (await boss.request.post(BASE + "/api/delivery-status", { multipart: { file, companyId: rideNow, ...more } })).json();
+  made("FO98121", 99, "delivered"); // marked for the 9th, really the 10th
+  made("FO98122", 109, "delivered"); // under no company, and with no charge
+  sql(`update orders set delivery_company_id = null, delivery_charge = null, delivered_at = '2026-12-10 18:00+04' where ${ours} and tracking_number = 'FO98122'`);
+  made("FO98123", 119, "delivered"); // under the other company
+  sql(`update orders set delivery_company_id = '${other[0]}', delivered_at = '2026-12-10 18:00+04' where tracking_number = 'FO98123'`);
+  made("FO98124", 129, "confirmed"); // delivered before it was ever marked dispatched
+  made("FO98125", 18, "shipped"); // the driver collected their fee from the customer
+  made("FO98126", 139, "confirmed"); // cancelled, no day given
+  made("FO98127", 18, "confirmed"); // the driver will take the fee on top of the COD
+  made("FO98129", 99, "delivered"); // right in every way: left alone
+  const late = theirs([
+    ["FO98121", "DELIVERED", 99, "09/12/2026", "10/12/2026, 15:23:04"],
+    ["FO98122", "DELIVERED", 109, "09/12/2026", "10/12/2026, 21:44:52", 25],
+    ["FO98123", "DELIVERED", 119, "09/12/2026", "10/12/2026, 12:39:18"],
+    ["FO98124", "DELIVERED", 129, "09/12/2026", "12/12/2026, 10:00:00"],
+    ["FO98125", "DELIVERED", 18, "09/12/2026", "11/12/2026, 10:00:00", 15, true],
+    ["FO98126", "CANCELLED", 139, "09/12/2026"],
+    ["FO98127", "CREATED", 18, "09/12/2026", "", 15, true],
+    ["FO98129", "DELIVERED", 99, "08/12/2026", "09/12/2026, 10:00:00"],
+  ]);
+  const plan = await post(late);
+  const put = Object.fromEntries((plan.moves?.find((group) => group.key === "details")?.lines ?? []).map((line) => [line.order, line.note]));
+  const wrongCompany = plan.notes?.find((group) => group.key === "conflict")?.lines[0];
+  const doorNote = plan.notes?.find((group) => group.key === "cod")?.lines[0];
+  check("ridenow figures: the upload says which delivered orders have the wrong day, no company or no charge, before anything changes; one that is right is left alone",
+    Object.keys(put).sort().join(" ") === "FO98121 FO98122" && put.FO98121 === "Delivered on 2026-12-10, not 2026-12-09." && put.FO98122 === "It has no delivery company: it is put under RideNow. It has no delivery charge: AED 25.00 is recorded." && order("FO98121", "(delivered_at at time zone 'Asia/Dubai')::date") === "2026-12-09",
+    JSON.stringify(put));
+  check("ridenow figures: a delivered order under another company is not moved by itself: it is listed, with a button",
+    !!wrongCompany && wrongCompany.order === "FO98123" && wrongCompany.fix === "details" && wrongCompany.note.startsWith(`FO98123 is under ${other[1]} in your system, but RideNow says they delivered it.`), JSON.stringify(wrongCompany));
+  check("ridenow figures: a driver who takes their fee on top of the COD is pointed out", !!doorNote && doorNote.order === "FO98127" && doorNote.note.includes("you have AED 18.00, they have AED 33.00 (their driver also collects"), JSON.stringify(doorNote));
+
+  // The same in the pop-up: the list is there, and the button asks first.
+  await boss.goto(BASE + "/delivery-status");
+  await boss.locator("main:visible [data-upload-status]").click();
+  await boss.locator("[data-status-upload] input[type=file]").setInputFiles(late);
+  const box = boss.locator("[data-status-upload]");
+  await box.locator('[data-upload-group="details"]').waitFor();
+  const listed = await flat(box.locator('[data-upload-group="details"] header'));
+  await box.locator('[data-upload-fix="details"]').click();
+  await boss.locator("[data-ask-yes]").click();
+  await box.locator("[data-upload-said]").waitFor();
+  const nowUnder = await flat(box.locator("[data-upload-said]"));
+  check("ridenow figures: 'Put under RideNow' moves that one order to RideNow",
+    listed.startsWith("Details to put right (2)") && nowUnder === "FO98123 is now under RideNow." && order("FO98123", "delivery_company_id") === rideNow, listed + " // " + nowUnder);
+  await box.locator("xpath=ancestor::*[@role='dialog']").locator("[data-upload-apply]").click();
+  await box.locator('[data-upload-summary]:has-text("Done.")').waitFor();
+  const facts2 = (ref) => order(ref, "status || '|' || (delivery_company_id = '" + rideNow + "') || '|' || coalesce((dispatched_at at time zone 'Asia/Dubai')::date::text, '-') || '|' || coalesce((delivered_at at time zone 'Asia/Dubai')::date::text, '-') || '|' || coalesce(delivery_charge::text, '-')");
+  const right = ["FO98121", "FO98122", "FO98123", "FO98124", "FO98125", "FO98129"].map((ref) => `${ref}:${facts2(ref)}`).join(" ");
+  const cancelledDay = order("FO98126", "status || '|' || ((cancelled_at at time zone 'Asia/Dubai')::date = (now() at time zone 'Asia/Dubai')::date)");
+  check("ridenow figures: updated, each order has their day, company and charge: a parcel never marked dispatched is dated by its booking, a fee taken at the door is not charged to us, a cancellation with no day is dated today and not by its booking",
+    right === "FO98121:delivered|true|2026-12-08|2026-12-10|15.00 FO98122:delivered|true|2026-12-08|2026-12-10|25.00 FO98123:delivered|true|2026-12-08|2026-12-10|15.00 FO98124:delivered|true|2026-12-09|2026-12-12|15.00 FO98125:delivered|true|2026-12-08|2026-12-11|0.00 FO98129:delivered|true|2026-12-08|2026-12-09|15.00" && cancelledDay === "cancelled|true", right + " // " + cancelledDay);
+  const settledNow = await post(late);
+  check("ridenow figures: the same file again finds nothing left to put right", settledNow.changed === 0 && !settledNow.notes.some((group) => group.key === "conflict"), JSON.stringify([settledNow.moves, settledNow.notes?.map((group) => group.key)]));
+  check("ridenow figures: the order's history says what was put right", sql(`select summary from audit_log where order_id = (select id from orders where tracking_number = 'FO98121') order by at desc limit 1`).startsWith("Put right: delivered on 2026-12-10 instead of 2026-12-09, from RideNow's file"), sql(`select summary from audit_log where order_id = (select id from orders where tracking_number = 'FO98121') order by at desc limit 1`));
+
+  // A statement of theirs for an order that is under another company.
+  made("FO98128", 99, "delivered");
+  sql(`update orders set delivery_company_id = '${other[0]}' where tracking_number = 'FO98128'`);
+  const paper = sql(`insert into delivery_receipts (company_id, invoice_no, stated_total, uploaded_by_name) values ('${rideNow}', 'MPO-SAMPLE09', 84, 'Tester') returning id`).split("\n")[0];
+  sql(`insert into delivery_receipt_lines (receipt_id, sr, ref, tracking, day, status, cod, prepaid, charges, to_settle, order_id) select '${paper}', 1, 'FO98128', 'RN-SAMPLE09', '2026-12-09', 'Delivered', 99, 0, 15, 84, id from orders where tracking_number = 'FO98128'`);
+  await boss.goto(BASE + "/accounts/receipts/" + paper);
+  await sheet.locator('tr[data-row="FO98128"]').waitFor();
+  const under = await flat(row("FO98128"));
+  await sheet.locator('button:has-text("Accept")').click();
+  await boss.locator("[data-ask-yes]").click();
+  await sheet.locator('button:has-text("Money received")').waitFor();
+  check("ridenow figures: their statement puts an order that was under another company under RideNow, and says so first",
+    under.includes(`Delivery company: you have ${other[1]}. It is put under RideNow, whose statement this is.`) && order("FO98128", "delivery_company_id") === rideNow, under);
+
+  // The Delivery report's row for RideNow, against the orders themselves.
+  await boss.goto(BASE + "/reports?tab=delivery&period=all");
+  const report = boss.locator("main:visible [data-report-delivery]");
+  await report.waitFor();
+  const cells = (await report.locator('[data-report-table="companies"] tbody tr:has-text("RideNow") td').allInnerTexts()).map((text) => text.trim().replace(/−\s*/, "-").replace(/AED\s*|,/g, ""));
+  const mine = `from orders where delivery_company_id = '${rideNow}'`;
+  const count = (where) => sql(`select count(*) ${mine} and dispatched_at is not null and ${where}`);
+  const want = [
+    "RideNow", count("true"), count("status = 'delivered'"), count("status = 'cancelled'"), count("status = 'shipped'"),
+    sql(`select round(100.0 * count(*) filter (where status = 'delivered') / count(*)) || '%' ${mine} and dispatched_at is not null and status in ('delivered', 'cancelled')`),
+    sql(`select round((avg(extract(epoch from delivered_at - dispatched_at)) / 86400)::numeric, 1) ${mine} and delivered_at > dispatched_at`),
+    sql(`select round(avg(delivery_charge), 2) ${mine} and status = 'delivered'`),
+    sql(`select sum(cod_amount)::numeric(12,2) ${mine} and status = 'delivered'`),
+    sql(`select sum(delivery_charge)::numeric(12,2) ${mine} and status = 'delivered'`),
+    sql(`select (coalesce((select sum(cod_amount - delivery_charge) ${mine} and status = 'delivered'), 0) - coalesce((select sum(l.to_settle) from delivery_receipt_lines l join delivery_receipts r on r.id = l.receipt_id join orders o on o.id = l.order_id where r.accepted_at is not null and o.status = 'delivered' and o.delivery_company_id = '${rideNow}'), 0))::numeric(12,2)`),
+  ];
+  const freshSaid = await flat(report.locator("[data-report-fresh]"));
+  check("ridenow figures: every figure of RideNow in the Delivery report is what its orders and statements add up to", cells.join("|") === want.join("|"), cells.join("|") + " // " + want.join("|"));
+  check("delivery report: it says when each company's last file was uploaded", /RideNow: [A-Z][a-z]{2} \d/.test(freshSaid) && freshSaid.includes(`${other[1]}: `), freshSaid);
 
   /* ---------- The one upload, wherever it is opened ---------- */
   // The boxes that take the file let a CSV be chosen.
