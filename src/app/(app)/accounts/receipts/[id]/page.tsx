@@ -25,6 +25,7 @@ import {
 } from "@/lib/receipts";
 import { mediaMode } from "@/lib/media";
 import { getPrefs } from "@/lib/settings";
+import { moneyHolders } from "@/lib/in-hand";
 import { CopyButton } from "@/components/copy-button";
 import { ReceiptControls } from "../receipt-controls";
 import { type SettleRow, SettleTable, type Tone } from "../settle-table";
@@ -64,6 +65,7 @@ export default async function ReceiptPage({ params }: PageProps<"/accounts/recei
   if (!receipt) notFound();
   const statement = receipt.receipt;
   const accepted = statement.acceptedAt !== null;
+  const people = await moneyHolders();
   const lines = await db
     .select()
     .from(deliveryReceiptLines)
@@ -255,9 +257,11 @@ export default async function ReceiptPage({ params }: PageProps<"/accounts/recei
                       method: statement.paymentMethod,
                       proofUrl: statement.proofUrl,
                       amount: statement.receivedAmount,
+                      holderId: statement.heldById,
                     }
                   : null
               }
+              people={people}
             />
           </div>
         </div>

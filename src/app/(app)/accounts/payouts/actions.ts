@@ -1,15 +1,15 @@
 "use server";
 
-import { eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { ActionState } from "@/components/action-form";
 import { db } from "@/db";
-import { payoutDraws, products, riderHandovers, settings, stockPurchases, transactions } from "@/db/schema";
+import { deliveryReceipts, payoutDraws, products, riderHandovers, settings, stockPurchases, transactions } from "@/db/schema";
 import { audit } from "@/lib/audit";
 import { requireOwner } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
 import { formatMoney, isUuid, plainNumber } from "@/lib/format";
 import { type Breakdown, SIDE_NAME, type Side, dayLabel, worked } from "@/lib/payout-math";
-import { moneyPeople } from "@/lib/in-hand";
+import { moneyHolders, moneyPeople } from "@/lib/in-hand";
 import { getPrefs } from "@/lib/settings";
 import { isPayoutPurpose, PAYOUT_PURPOSES } from "@/lib/spend-kinds";
 import { bankNow, riderTrips, sideBreakdown } from "@/lib/payouts";
@@ -301,6 +301,44 @@ export async function saveMarketing(typed: string): Promise<ActionState> {
     action: "payout.marketing",
     subject: "Marketing spend",
     summary: `Marketing spent until now: ${formatMoney(before.total)} → ${formatMoney(total)}`,
+  });
+  pagesChanged();
+  return { ok: "Saved." };
+}
+
+// Who has the money of a statement, or of a rider's trip, now: chosen in
+// "Recent money in". It changes no sum. A trip a payout has drawn is with
+// whoever took that payout, and can't be changed here.
+export async function setMoneyHolder(kind: string, id: string, personId: string): Promise<ActionState> {
+  const user = await requireOwner();
+  const GONE = "That money is no longer in the list. Open the page again.";
+  if ((kind !== "statement" && kind !== "handover") || !isUuid(String(id))) return { error: GONE };
+  const person = (await moneyHolders()).find((one) => one.id === personId);
+  if (!person) return { error: "Choose someone of the office." };
+  const held = { heldById: person.id, heldByName: person.name };
+  const [saved] =
+    kind === "statement"
+      ? await db
+          .update(deliveryReceipts)
+          .set(held)
+          .where(and(eq(deliveryReceipts.id, id), isNotNull(deliveryReceipts.acceptedAt), isNotNull(deliveryReceipts.receivedAt)))
+          .returning({
+            what: sql<string>`'Delivery receipt ' || ${deliveryReceipts.invoiceNo}`,
+            amount: sql<string>`coalesce(${deliveryReceipts.receivedAmount}, ${deliveryReceipts.statedTotal})`,
+          })
+      : await db
+          .update(riderHandovers)
+          .set(held)
+          .where(and(eq(riderHandovers.id, id), isNotNull(riderHandovers.confirmedAt), isNull(riderHandovers.drawId)))
+          .returning({ what: sql<string>`'Cash from ' || ${riderHandovers.riderName}`, amount: riderHandovers.amount });
+  if (!saved) {
+    return { error: kind === "handover" ? "This cash is in a payout already, or was taken out. Open the page again." : GONE };
+  }
+  await audit(user, {
+    area: "money",
+    action: "money.holder",
+    subject: saved.what,
+    summary: `The ${formatMoney(saved.amount)} is with ${person.name}`,
   });
   pagesChanged();
   return { ok: "Saved." };

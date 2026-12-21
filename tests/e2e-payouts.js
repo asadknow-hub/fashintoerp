@@ -154,6 +154,64 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
   check("money in: pieces without a cost price are said", /\d+ pieces? ha(s|ve) no cost price, so the real stock used is higher/.test(await flat(bank.locator("[data-stock-unknown]"))));
   check("money in: with no marketing typed, a side's profit is its money less its refunds and its stock", near(one.company.marketing, 0) && near(one.riders.marketing, 0) && near(one.company.profit, one.company.received + one.company.refunds + one.company.stock) && near(one.riders.profit, one.riders.received + one.riders.refunds + one.riders.stock), JSON.stringify(one));
 
+  /* ---------- Recent money in, and who has it ---------- */
+  {
+    const inBox = (side) => bank.locator(`[data-ins="${side}"]`);
+    const receipt = sql("select id from delivery_receipts where invoice_no = 'PAYTEST1'");
+    const cash = sql("select id from rider_handovers where rider_name = 'Paytest Rider' order by created_at desc limit 1");
+    const paidIn = inBox("company").locator(`[data-in="${receipt}"]`);
+    const cashIn = inBox("riders").locator(`[data-in="${cash}"]`);
+    const said = `${await flat(paidIn.locator("[data-in-amount]"))}|${await paidIn.locator("select").getAttribute("data-in-holder")}|${await flat(paidIn.locator("option:checked"))}|${await flat(cashIn.locator("[data-in-amount]"))}|${await cashIn.locator("select").getAttribute("data-in-holder")}`;
+    const short = (await inBox("company").locator("[data-in]").count()) <= 4 && (await flat(paidIn)).startsWith("Paytest Express") && (await flat(cashIn)).startsWith("Paytest Rider");
+    check("recent money in: each side lists its latest amounts: from whom, how much came to the company, and who has it (or that nobody has said)", said === "AED 500.00||Who has it?|AED 160.00|Test Owner" && short, said);
+    // Choosing a name saves it, and moves no money.
+    const holderOf = () => sql(`select coalesce((select held_by_name from delivery_receipts where id = '${receipt}'), '-') || '|' || coalesce((select held_by_name from rider_handovers where id = '${cash}'), '-')`);
+    const other = sql("select id || '~' || name from users where active and role = 'staff' and not support order by created_at limit 1").split("~");
+    await paidIn.locator("select").selectOption({ label: "Test Owner" });
+    await paidIn.locator('select[data-in-holder="Test Owner"]').waitFor();
+    await cashIn.locator("select").selectOption(other[0]);
+    await cashIn.locator(`select[data-in-holder="${other[1]}"]`).waitFor();
+    const noted = sql("select string_agg(summary, ' / ' order by at) from audit_log where action = 'money.holder'");
+    const riderNames = await paidIn.locator("option", { hasText: "Paytest Rider" }).count();
+    check("recent money in: who has an amount can be changed; it is in the Activity Log, the riders are not offered, the handover itself and the sums stay as they were",
+      holderOf() === `Test Owner|${other[1]}` && noted === `The AED 500.00 is with Test Owner / The AED 180.00 is with ${other[1]}` && riderNames === 0 && sql(`select to_name from rider_handovers where id = '${cash}'`) === "Test Owner" && JSON.stringify(await both()) === JSON.stringify(one),
+      holderOf() + " | " + noted + " | " + riderNames);
+    // The money's own pop-up on Delivery Receipts says the same, and leaves it when something else is changed.
+    await boss.goto(BASE + `/accounts/receipts/${receipt}`);
+    await boss.locator("main:visible [data-money-button]").click();
+    const money = boss.locator("[data-money-received]:visible");
+    await money.waitFor();
+    const there = await flat(money.locator('select[name="holder"] option:checked'));
+    await money.locator('button[type="submit"]').click();
+    await money.waitFor({ state: "detached" });
+    const kept = holderOf();
+    await boss.locator("main:visible [data-money-button]").click();
+    await money.waitFor();
+    await money.locator('select[name="holder"]').selectOption("");
+    await money.locator('button[type="submit"]').click();
+    await money.waitFor({ state: "detached" });
+    check("recent money in: 'Money received' on the statement says who has it too, keeps it, and can clear it", there === "Test Owner" && kept === `Test Owner|${other[1]}` && holderOf() === `-|${other[1]}`, `${there} | ${kept} | ${holderOf()}`);
+    // A trip a payout has drawn says so, and can't be moved any more.
+    await look();
+    sql(`insert into payout_draws (number, side, amount, note, by_name, taken_by_name) values (900, 'riders', 160, 'PAYTEST in', 'Test Owner', 'Someone Else');
+      update rider_handovers set draw_id = (select id from payout_draws where number = 900) where id = '${cash}';`);
+    await cashIn.locator("select").selectOption({ label: "Test Owner" });
+    await cashIn.locator("[data-in-error]").waitFor();
+    const refused = await flat(cashIn.locator("[data-in-error]"));
+    await look();
+    const drawn = await flat(cashIn.locator("[data-in-payout]"));
+    await inBox("riders").locator("[data-ins-all]").click();
+    const all = boss.locator('[data-ins-box="riders"]:visible');
+    await all.waitFor();
+    const inAll = await flat(all.locator(`[data-in="${cash}"]`));
+    await boss.keyboard.press("Escape");
+    await all.waitFor({ state: "detached" });
+    check("recent money in: cash a payout has drawn is with whoever took it, and can't be moved; 'See all' lists it with its orders and day",
+      refused.startsWith("This cash is in a payout already") && drawn === "Payout 900 · Someone Else" && /^Paytest Rider 1 order \d+ \w{3} \d{4} AED 160\.00 Payout 900 · Someone Else$/.test(inAll) && (await cashIn.locator("select").count()) === 0, [refused, drawn, inAll].join(" | "));
+    sql(`delete from payout_draws where number = 900; update rider_handovers set held_by_id = null, held_by_name = null where id = '${cash}';`);
+    await look();
+  }
+
   /* ---------- Marketing: one total, shared ---------- */
   const box = bank.locator("[data-marketing-total]");
   const saveBox = bank.locator("[data-marketing-save]");

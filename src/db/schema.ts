@@ -612,6 +612,10 @@ export const riderHandovers = pgTable(
     createdByName: text("created_by_name").notNull(),
     confirmedAt: timestamp("confirmed_at", { withTimezone: true }),
     confirmedByName: text("confirmed_by_name"),
+    // Who has the cash now, when it was passed on after the handover (chosen
+    // on Payouts). Empty: still the one it was handed to.
+    heldById: uuid("held_by_id").references(() => users.id, { onDelete: "set null" }),
+    heldByName: text("held_by_name"),
     // The payout this cash was counted in (see payouts). Empty: not yet.
     payoutId: uuid("payout_id").references((): AnyPgColumn => payouts.id, { onDelete: "set null" }),
     // "Create a Payout" with this trip picked: the payout that drew its
@@ -1218,6 +1222,10 @@ export const deliveryReceipts = pgTable(
     proofUrl: text("proof_url"),
     // How much actually came in, to set against the statement's total.
     receivedAmount: money("received_amount"),
+    // Who has that money: the person whose account or hand it came into.
+    // Empty: nobody has said.
+    heldById: uuid("held_by_id").references(() => users.id, { onDelete: "set null" }),
+    heldByName: text("held_by_name"),
     // The payout this money was counted in (see payouts). Empty: not yet.
     payoutId: uuid("payout_id").references((): AnyPgColumn => payouts.id, { onDelete: "set null" }),
   },

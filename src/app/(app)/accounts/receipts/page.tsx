@@ -26,6 +26,7 @@ import {
   settled,
 } from "@/lib/receipts";
 import { getPrefs } from "@/lib/settings";
+import { moneyHolders } from "@/lib/in-hand";
 import type { OrderCard } from "../../orders/order-actions";
 import { methodLabel as methodName } from "@/lib/salary";
 import { StatementActions, UploadStatement } from "./receipt-controls";
@@ -119,6 +120,7 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
     searchParams,
     getPrefs(),
   ]);
+  const people = await moneyHolders();
   const companies = await db
     .select({
       id: deliveryCompanies.id,
@@ -166,6 +168,7 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
         paymentMethod: deliveryReceipts.paymentMethod,
         proofUrl: deliveryReceipts.proofUrl,
         receivedAmount: deliveryReceipts.receivedAmount,
+        holderId: deliveryReceipts.heldById,
         // What its open lines leave to ask the company for.
         claim: sql<string>`(select coalesce(sum(l.claim), 0) from delivery_receipt_lines l where l.receipt_id = ${deliveryReceipts.id} and l.outcome in ('check', 'missing') and l.sorted_at is null)`,
         uploadedByName: deliveryReceipts.uploadedByName,
@@ -507,9 +510,11 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
                                   method: receipt.paymentMethod,
                                   proofUrl: receipt.proofUrl,
                                   amount: receipt.receivedAmount,
+                                  holderId: receipt.holderId,
                                 }
                               : null
                           }
+                          people={people}
                           today={today}
                           mode={mode}
                         />

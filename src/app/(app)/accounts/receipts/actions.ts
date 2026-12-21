@@ -19,6 +19,7 @@ import { requireUser } from "@/lib/auth";
 import { formatMoney, isUuid, plainNumber } from "@/lib/format";
 import { type JudgedLine, judgeLines, nameOf, orderFor, ordersByRef } from "@/lib/receipts";
 import { getPrefs } from "@/lib/settings";
+import { moneyHolders } from "@/lib/in-hand";
 
 const NOT_FOR_STAFF = { error: "Only an Owner or the System Admin can do this." };
 
@@ -545,7 +546,8 @@ type SQL = ReturnType<typeof sql>;
 export async function setReceiptPaid(
   receiptId: string,
   paid: boolean,
-  details?: { day?: string; method?: string; proofUrl?: string | null; amount?: string },
+  // (holder: who has the money; left out, what is there stays; empty, nobody.)
+  details?: { day?: string; method?: string; proofUrl?: string | null; amount?: string; holder?: string },
 ): Promise<ActionState> {
   const user = await requireUser();
   if (user.role === "staff") return NOT_FOR_STAFF;
@@ -570,6 +572,9 @@ export async function setReceiptPaid(
   if (amount !== null && (!Number.isFinite(amount) || amount < 0 || amount > 99_999_999)) {
     return { error: "The amount received must be a number." };
   }
+  const holder = details?.holder;
+  const person = holder ? (await moneyHolders()).find((one) => one.id === holder) : null;
+  if (holder && !person) return { error: "Choose who has the money again." };
   // A proof is a file in our own storage, or none; left out, the one that
   // is there stays.
   const proof = details?.proofUrl;
@@ -591,8 +596,9 @@ export async function setReceiptPaid(
             paymentMethod: method,
             receivedAmount: amount === null ? deliveryReceipts.statedTotal : amount.toFixed(2),
             ...(proof !== undefined && { proofUrl: proof }),
+            ...(holder !== undefined && { heldById: person?.id ?? null, heldByName: person?.name ?? null }),
           }
-        : { receivedAt: null, receivedOn: null, paymentMethod: null, proofUrl: null, receivedAmount: null },
+        : { receivedAt: null, receivedOn: null, paymentMethod: null, proofUrl: null, receivedAmount: null, heldById: null, heldByName: null },
     )
     .where(and(eq(deliveryReceipts.id, receiptId), isNotNull(deliveryReceipts.acceptedAt)))
     .returning({
@@ -617,6 +623,7 @@ export async function setReceiptPaid(
             : gap < -0.005
               ? ` (${formatMoney(-gap)} more than the statement's ${formatMoney(receipt.total)})`
               : "") +
+          (person ? `, with ${person.name} now` : "") +
           (proof ? ", with a receipt proof" : "")
         : "Marked the money as not received yet",
   });

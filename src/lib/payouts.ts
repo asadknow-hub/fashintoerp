@@ -8,6 +8,7 @@ import {
   type Bank,
   type Breakdown,
   cents,
+  type InLine,
   type MoneyLine,
   type OrderLine,
   type RefundLine,
@@ -134,6 +135,8 @@ const countedOrders = sql`
   -- company is amount − due.
   trips as (
     select g.id, g.rider_id, g.rider_name, g.to_name, g.day, g.confirmed_at, g.amount, g.draw_id,
+      case when g.held_by_name is not null then g.held_by_id else g.to_user_id end as holder_id,
+      coalesce(g.held_by_name, g.to_name) as holder,
       coalesce(g.commission, 0) as kept,
       least(coalesce(d.due, 0), greatest(g.amount, 0)) as due,
       coalesce(d.orders, 0)::int as orders,
@@ -287,6 +290,70 @@ export async function riderTrips(tx: Tx | typeof db = db, only?: "open"): Promis
     amount: cents(Number(row.amount) - Number(row.due)),
     payout: row.payout,
   }));
+}
+
+// How many of the latest amounts are listed on each side.
+const RECENT = 100;
+
+// The money that came in lately, on each side, the newest first: from whom,
+// when, how much, and who has it now. (An office paying a rider what it owed
+// them is money out: left out.)
+export async function recentIns(timezone: string): Promise<Record<Side, InLine[]>> {
+  const [statements, trips] = await Promise.all([
+    db.execute<{ id: string; invoice: string; from: string; day: string | null; amount: string; holder_id: string | null; holder: string | null }>(sql`
+      select r.id, r.invoice_no as invoice, c.name as "from",
+        coalesce(r.received_on, (r.received_at at time zone ${timezone})::date)::text as day,
+        coalesce(r.received_amount, r.stated_total) as amount, r.held_by_id as holder_id, r.held_by_name as holder
+      from delivery_receipts r
+      join delivery_companies c on c.id = r.company_id
+      where r.accepted_at is not null and r.received_at is not null
+        and coalesce(r.received_amount, r.stated_total) > 0
+      order by coalesce(r.received_on, (r.received_at at time zone ${timezone})::date) desc, r.received_at desc, r.id
+      limit ${RECENT}`),
+    db.execute<{
+      id: string;
+      from: string;
+      day: string | null;
+      amount: string;
+      orders: number;
+      holder_id: string | null;
+      holder: string;
+      payout: number | null;
+      taken_by: string | null;
+    }>(sql`
+      ${countedOrders}
+      select t.id, t.rider_name as "from", t.day::text as day, t.amount - t.due as amount, t.orders,
+        t.holder_id, t.holder, p.number as payout, coalesce(p.taken_by_name, p.by_name) as taken_by
+      from trips t
+      left join payout_draws p on p.id = t.draw_id
+      where t.amount - t.due >= 0.01
+      order by t.day desc, t.confirmed_at desc, t.id
+      limit ${RECENT}`),
+  ]);
+  return {
+    company: statements.map((row) => ({
+      kind: "statement",
+      id: row.id,
+      from: row.from,
+      what: `Statement ${row.invoice}`,
+      day: row.day,
+      amount: cents(Number(row.amount)),
+      holderId: row.holder_id,
+      holder: row.holder,
+      payout: null,
+    })),
+    riders: trips.map((row) => ({
+      kind: "handover",
+      id: row.id,
+      from: row.from,
+      what: `${row.orders} ${row.orders === 1 ? "order" : "orders"}`,
+      day: row.day,
+      amount: cents(Number(row.amount)),
+      holderId: row.holder_id,
+      holder: row.holder,
+      payout: row.payout === null ? null : { number: row.payout, takenBy: row.taken_by ?? "" },
+    })),
+  };
 }
 
 // What is behind one side: the money that came in, the delivered orders it

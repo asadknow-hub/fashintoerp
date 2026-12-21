@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, ne } from "drizzle-orm";
 import { sql } from "drizzle-orm";
 import { db } from "@/db";
 import { users } from "@/db/schema";
@@ -25,6 +25,20 @@ export function moneyPeople(tx: Db = db) {
     .from(users)
     .where(and(eq(users.active, true), inArray(users.role, ["admin", "owner"])))
     .orderBy(asc(users.name));
+}
+
+// The people who can be holding money that came in: everyone of the office
+// (cash can be handed to any of them), the Owners and the System Admin first.
+export async function moneyHolders(tx: Db = db) {
+  const people = await tx
+    .select({ id: users.id, name: users.name, role: users.role })
+    .from(users)
+    .where(and(eq(users.active, true), ne(users.role, "rider")))
+    .orderBy(asc(users.name));
+  const owner = (role: string) => role === "admin" || role === "owner";
+  return people
+    .sort((a, b) => Number(owner(b.role)) - Number(owner(a.role)))
+    .map(({ id, name }) => ({ id, name }));
 }
 
 export type Bill = {

@@ -30,6 +30,7 @@ import {
   type Breakdown,
   cents,
   dayLabel,
+  type InLine,
   marketingShares,
   type MoneyLine,
   type OrderLine,
@@ -40,7 +41,7 @@ import {
   type TripLine,
   worked,
 } from "@/lib/payout-math";
-import { changePayoutPurpose, createPayout, payoutBreakdown, removePayout, saveMarketing } from "./actions";
+import { changePayoutPurpose, createPayout, payoutBreakdown, removePayout, saveMarketing, setMoneyHolder } from "./actions";
 
 // The Payouts page: the company's bank. The delivery companies on one side
 // and our own riders on the other, each with the money it received, its
@@ -148,6 +149,184 @@ function PurposeTag({
         </span>
       )}
     </>
+  );
+}
+
+/* ---------- "Recent money in" ---------- */
+
+type Person = { id: string; name: string };
+
+// Who has an amount now: a small pill that can be changed. Once a payout has
+// drawn it, it says which one, and who took it.
+function HolderPill({ line, people }: { line: InLine; people: Person[] }) {
+  const [saving, work] = useTransition();
+  const [error, setError] = useState<string | null>(null);
+  if (line.payout) {
+    return (
+      <span
+        className="inline-block max-w-full truncate rounded-full bg-emerald-100 px-2 py-0.5 align-middle text-[0.7rem] font-semibold text-emerald-800"
+        data-in-payout={line.payout.number}
+        title={`Paid out: Payout ${line.payout.number}, taken by ${line.payout.takenBy}`}
+      >
+        Payout {line.payout.number} · {line.payout.takenBy}
+      </span>
+    );
+  }
+  const known = people.some((one) => one.id === line.holderId);
+  const change = (next: string) => {
+    setError(null);
+    work(async () => {
+      const outcome = await setMoneyHolder(line.kind, line.id, next).catch(() => ({
+        error: "It could not be saved. Check the connection and try again.",
+      }));
+      if (outcome?.error) setError(outcome.error);
+    });
+  };
+  return (
+    <>
+      <label className="relative inline-block max-w-full align-middle" title="Who has this money now">
+        <span className="sr-only">Who has the money from {line.from}</span>
+        <select
+          value={known ? line.holderId! : ""}
+          disabled={saving}
+          onChange={(event) => change(event.target.value)}
+          data-in-holder={line.holder ?? ""}
+          className={
+            "max-w-full cursor-pointer appearance-none truncate rounded-full border py-0.5 pr-5 pl-2 text-[0.7rem] font-semibold disabled:opacity-60 " +
+            (line.holder
+              ? "border-brand-200 bg-brand-50 text-brand hover:bg-brand-100"
+              : "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100")
+          }
+        >
+          {!known && (
+            <option value="" disabled>
+              {line.holder ?? "Who has it?"}
+            </option>
+          )}
+          {people.map((one) => (
+            <option key={one.id} value={one.id}>
+              {one.name}
+            </option>
+          ))}
+        </select>
+        <ChevronDown
+          className={"pointer-events-none absolute top-1/2 right-1.5 size-3 -translate-y-1/2 " + (line.holder ? "text-brand" : "text-amber-800")}
+        />
+      </label>
+      {error && (
+        <span role="alert" className="block text-xs font-semibold text-rose-700" data-in-error>
+          {error}
+        </span>
+      )}
+    </>
+  );
+}
+
+const shortDay = (day: string | null) => dayLabel(day).replace(/ \d{4}$/, "");
+// How many of the latest amounts show beside the sums of a side.
+const LATEST = 4;
+
+function RecentIns({
+  lines,
+  people,
+  currency,
+  onAll,
+}: {
+  lines: InLine[];
+  people: Person[];
+  currency: string;
+  onAll: () => void;
+}) {
+  return (
+    <>
+      <dt className="flex items-baseline justify-between gap-2 text-xs">
+        <span className="font-bold">Recent money in</span>
+        {lines.length > 0 && (
+          <button type="button" onClick={onAll} data-ins-all className="cursor-pointer font-semibold text-brand hover:underline">
+            See all
+          </button>
+        )}
+      </dt>
+      <dd>
+        {lines.length === 0 ? (
+          <p className="py-2 text-xs text-stone-500">Nothing has come in yet.</p>
+        ) : (
+          <ul className="divide-y divide-stone-100 text-xs">
+            {lines.slice(0, LATEST).map((line) => (
+              <li key={line.id} className="flex items-center gap-2 py-1" data-in={line.id}>
+                <span className="min-w-0 flex-1 truncate" title={`${line.from} · ${line.what} · ${dayLabel(line.day)}`}>
+                  <b className="font-semibold">{line.from}</b> <span className="text-stone-500">· {shortDay(line.day)}</span>
+                </span>
+                <b className="shrink-0 tabular-nums" data-in-amount>
+                  {formatMoney(line.amount, currency)}
+                </b>
+                <span className="w-28 shrink-0 text-right">
+                  <HolderPill line={line} people={people} />
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </dd>
+    </>
+  );
+}
+
+// "See all": the latest amounts of a side, with the statement or the orders
+// each one was for.
+function InsBox({
+  side,
+  lines,
+  people,
+  currency,
+  onClose,
+}: {
+  side: Side;
+  lines: InLine[];
+  people: Person[];
+  currency: string;
+  onClose: () => void;
+}) {
+  return (
+    <Modal wide title={`Money in: ${SIDE_NAME[side]}`} subtitle="The latest first. Change a name when the money is passed on." onClose={onClose}>
+      <div className="max-h-[70dvh] overflow-auto p-4 text-sm" data-ins-box={side}>
+        <table className="m-cards w-full">
+          <thead>
+            <tr className="border-b border-stone-200 text-left text-xs text-stone-600">
+              <th className="px-3 py-1.5 font-semibold">From</th>
+              <th className="px-3 py-1.5 font-semibold">For</th>
+              <th className="px-3 py-1.5 font-semibold">Received</th>
+              <th className="px-3 py-1.5 text-right font-semibold">Amount</th>
+              <th className="px-3 py-1.5 font-semibold">Who has it</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-stone-100">
+            {lines.map((line) => (
+              <tr key={line.id} data-in={line.id}>
+                <td data-main className="px-3 py-1.5 font-semibold">{line.from}</td>
+                <td data-label="For" className="px-3 py-1.5">
+                  {line.kind === "statement" ? (
+                    <Link href={`/accounts/receipts/${line.id}`} className="text-brand hover:underline">
+                      {line.what}
+                    </Link>
+                  ) : (
+                    line.what
+                  )}
+                </td>
+                <td data-label="Received" className="px-3 py-1.5 whitespace-nowrap">{dayLabel(line.day)}</td>
+                <td data-label="Amount" className="px-3 py-1.5 text-right font-bold tabular-nums" data-in-amount>
+                  {formatMoney(line.amount, currency)}
+                </td>
+                <td data-label="Who has it" className="px-3 py-1.5">
+                  <HolderPill line={line} people={people} />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {lines.length >= 100 && <p className="pt-2 text-xs text-stone-500">The latest 100 are listed.</p>}
+      </div>
+    </Modal>
   );
 }
 
@@ -1015,6 +1194,8 @@ export function Payouts({
   owners,
   me,
   stockBills,
+  ins,
+  holders,
   currency,
 }: {
   bank: Bank;
@@ -1026,9 +1207,13 @@ export function Payouts({
   me: string;
   // Stock purchases with something left to pay.
   stockBills: StockBill[];
+  // The money that came in lately on each side, and who can be holding it.
+  ins: Record<Side, InLine[]>;
+  holders: Person[];
   currency: string;
 }) {
   const [error, setError] = useState<string | null>(null);
+  const [allIns, setAllIns] = useState<Side | null>(null);
   const [working, work] = useTransition();
   const [drawing, setDrawing] = useState<Side | null>(null);
   const [shown, setShown] = useState<Side | null>(null);
@@ -1111,7 +1296,7 @@ export function Payouts({
               const rider = one.key === "riders";
               const share = allReceived > 0 ? Math.round((one.sums.received / allReceived) * 100) : 50;
               return (
-                <section key={one.key} data-side={one.key} className={at === 1 ? "lg:pl-5" : "lg:pr-5"}>
+                <section key={one.key} data-side={one.key} className={"@container " + (at === 1 ? "lg:pl-5" : "lg:pr-5")}>
                   <h3 className="mb-2.5 flex items-center gap-2.5 text-base font-extrabold tracking-tight">
                     <span className="flex size-10 items-center justify-center rounded-lg bg-brand-100 text-brand">
                       <Icon className="size-5" />
@@ -1128,8 +1313,9 @@ export function Payouts({
                       <ListOrdered className="size-4" /> Breakdown
                     </button>
                   </h3>
-                  <dl className="space-y-2">
-                    <div data-line={one.key} className={tileLook + " bg-brand-50"}>
+                  {/* With room, what came in lately stands beside the sums. */}
+                  <dl className="grid gap-2 @2xl:grid-cols-2">
+                    <div data-line={one.key} className={tileLook + " bg-brand-50 @2xl:col-span-2"}>
                       <span className={tileIcon}>
                         <Coins className="size-5" />
                       </span>
@@ -1144,6 +1330,15 @@ export function Payouts({
                         </dt>
                         <dd className="text-xl leading-tight font-extrabold tabular-nums">{money(one.sums.received)}</dd>
                       </div>
+                    </div>
+                    <div
+                      data-ins={one.key}
+                      className={
+                        "min-w-0 rounded-xl border border-brand-100 bg-white px-3 py-2 @2xl:col-start-2 @2xl:row-start-2 " +
+                        (one.sums.refunds > 0 ? "@2xl:row-span-3" : "@2xl:row-span-2")
+                      }
+                    >
+                      <RecentIns lines={ins[one.key]} people={holders} currency={currency} onAll={() => setAllIns(one.key)} />
                     </div>
                     <div data-line={one.key + "-stock"} className={tileLook + " bg-white"}>
                       <span className={tileIcon}>
@@ -1190,7 +1385,7 @@ export function Payouts({
                     <div
                       data-line={one.key + "-profit"}
                       className={
-                        tileLook + " " + (one.profit < 0 ? "border-rose-200 bg-rose-50" : "border-brand-200 bg-brand-100")
+                        tileLook + " @2xl:col-span-2 " + (one.profit < 0 ? "border-rose-200 bg-rose-50" : "border-brand-200 bg-brand-100")
                       }
                     >
                       <span className={tileIcon + (one.profit < 0 ? " border-rose-200 text-rose-700" : "")}>
@@ -1208,7 +1403,7 @@ export function Payouts({
                     </div>
                     <div
                       data-line={one.key + "-balance"}
-                      className={tileLook + " flex-wrap border-emerald-200 bg-emerald-50"}
+                      className={tileLook + " flex-wrap border-emerald-200 bg-emerald-50 @2xl:col-span-2"}
                     >
                       <span className={tileIcon + " border-emerald-200 text-emerald-700"}>
                         <Landmark className="size-5" />
@@ -1364,6 +1559,9 @@ export function Payouts({
           currency={currency}
           onClose={() => setDrawing(null)}
         />
+      )}
+      {allIns && (
+        <InsBox side={allIns} lines={ins[allIns]} people={holders} currency={currency} onClose={() => setAllIns(null)} />
       )}
       {shownSide && (
         <BreakdownBox

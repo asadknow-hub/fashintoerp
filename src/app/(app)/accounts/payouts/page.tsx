@@ -7,8 +7,8 @@ import { requireOwner } from "@/lib/auth";
 import { formatDate } from "@/lib/format";
 import { builtAt, heldPage } from "@/lib/page-life";
 import { dayLabel } from "@/lib/payout-math";
-import { billsNow, leftOn, moneyPeople } from "@/lib/in-hand";
-import { bankNow, riderTrips } from "@/lib/payouts";
+import { billsNow, leftOn, moneyHolders, moneyPeople } from "@/lib/in-hand";
+import { bankNow, recentIns, riderTrips } from "@/lib/payouts";
 import { getPrefs } from "@/lib/settings";
 import { type MadePayout, Payouts, type StockBill } from "./payouts";
 
@@ -28,7 +28,7 @@ export default async function PayoutsPage() {
   "use cache: private";
   heldPage();
   const [me, { currency, timezone }] = await Promise.all([requireOwner(), getPrefs()]);
-  const [bank, rows, open, drawn, owners, bills, paidBy] = await Promise.all([
+  const [bank, rows, open, drawn, owners, bills, paidBy, ins, holders] = await Promise.all([
     bankNow(),
     db.select().from(payoutDraws).orderBy(desc(payoutDraws.number)),
     // The riders' trips to pick from at "Create a Payout", and the ones
@@ -47,6 +47,9 @@ export default async function PayoutsPage() {
       .select({ payoutId: transactions.payoutId, stockId: transactions.stockPurchaseId })
       .from(transactions)
       .where(isNotNull(transactions.payoutId)),
+    // The money that came in lately, and who can be holding it.
+    recentIns(timezone),
+    moneyHolders(),
   ]);
   const stockNames = new Map(bills.filter((bill) => bill.kind === "stock").map((bill) => [bill.id, bill.name]));
   const stockBills: StockBill[] = bills
@@ -89,6 +92,8 @@ export default async function PayoutsPage() {
         owners={owners}
         me={me.id}
         stockBills={stockBills}
+        ins={ins}
+        holders={holders}
         currency={currency}
       />
     </>

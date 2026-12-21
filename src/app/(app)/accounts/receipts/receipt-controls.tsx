@@ -28,7 +28,10 @@ import { acceptReceipt, deleteReceipt, recheckReceipt, setReceiptPaid } from "./
 // What is recorded about a statement's money once it has arrived.
 export type Payment = { day: string | null; method: "bank" | "cash" | null; proofUrl: string | null   // How much came in, when it was recorded.
   amount?: string | null;
+  // Who has the money.
+  holderId?: string | null;
 };
+export type Person = { id: string; name: string };
 
 // The box that takes the statement a delivery company sent (a PDF, or
 // RideNow's Excel sheet). The file is read by the system and opens as a
@@ -189,6 +192,7 @@ export function MoneyReceived({
   today,
   mode,
   payment,
+  people,
   onClose,
 }: {
   id: string;
@@ -200,6 +204,8 @@ export function MoneyReceived({
   mode: MediaMode;
   // What is recorded already, when this is a correction.
   payment: Payment | null;
+  // Who can have the money.
+  people: Person[];
   onClose: () => void;
 }) {
   const [day, setDay] = useState(payment?.day ?? today);
@@ -209,6 +215,9 @@ export function MoneyReceived({
   const stated = total.replace(/[^\d.]/g, "");
   const [amount, setAmount] = useState(payment?.amount ?? stated);
   const gap = Number(stated) - Number(plainNumber(amount));
+  // (Someone who has left is not in the list: they stay unless changed.)
+  const hadIt = people.some((one) => one.id === payment?.holderId) ? payment!.holderId! : "";
+  const [holder, setHolder] = useState(hadIt);
   const [proof, setProof] = useState<File | null>(null);
   // The proof saved before is kept unless it is taken away or replaced.
   const [keep, setKeep] = useState(!!payment?.proofUrl);
@@ -264,7 +273,13 @@ export function MoneyReceived({
                 if (proof.size > MAX_IMAGE_BYTES) return setError("That picture is too big (10 MB at most).");
                 proofUrl = await storeFile(mode, "receipts", proof, setSent);
               }
-              const result = await setReceiptPaid(id, true, { day, method, proofUrl, amount });
+              const result = await setReceiptPaid(id, true, {
+                day,
+                method,
+                proofUrl,
+                amount,
+                holder: holder === hadIt ? undefined : holder,
+              });
               if (result?.error) setError(result.error);
               else onClose();
             } catch (problem) {
@@ -319,6 +334,17 @@ export function MoneyReceived({
               {tile("cash", Banknote)}
             </div>
           </div>
+          <label className="block">
+            <span className="label">Who has the money</span>
+            <select name="holder" value={holder} onChange={(event) => setHolder(event.target.value)} className="input">
+              <option value="">Not said yet</option>
+              {people.map((one) => (
+                <option key={one.id} value={one.id}>
+                  {one.name}
+                </option>
+              ))}
+            </select>
+          </label>
           <div>
             <span className="label">Receipt proof (optional)</span>
             {mode === "off" ? (
@@ -396,6 +422,7 @@ export function StatementActions({
   total,
   accepted,
   payment,
+  people,
   today,
   mode,
 }: {
@@ -405,6 +432,7 @@ export function StatementActions({
   accepted: boolean;
   // Set once the money has arrived.
   payment: Payment | null;
+  people: Person[];
   today: string;
   mode: MediaMode;
 }) {
@@ -529,6 +557,7 @@ export function StatementActions({
           today={today}
           mode={mode}
           payment={payment}
+          people={people}
           onClose={() => setPaying(false)}
         />
       )}
@@ -555,6 +584,7 @@ export function ReceiptControls({
   today,
   mode,
   payment,
+  people,
 }: {
   id: string;
   invoiceNo: string;
@@ -566,6 +596,7 @@ export function ReceiptControls({
   today: string;
   mode: MediaMode;
   payment: Payment | null;
+  people: Person[];
   // How many orders accepting would mark, how many figures it would take
   // from the statement, and how many lines it would leave for a person.
   toMark: number;
@@ -666,6 +697,7 @@ export function ReceiptControls({
           today={today}
           mode={mode}
           payment={payment}
+          people={people}
           onClose={() => setPaying(false)}
         />
       )}

@@ -92,6 +92,24 @@ export type TripLine = {
   payout: number | null;
 };
 
+// Money that came in, for the "Recent money in" of its side: a statement's
+// money, or the cash of a rider's trip.
+export type InLine = {
+  kind: "statement" | "handover";
+  id: string;
+  // Who it came from: the delivery company, or the rider.
+  from: string;
+  // The statement it was for, or how many orders the trip had.
+  what: string;
+  day: string | null;
+  amount: number;
+  // Who has it now; null when nobody has said.
+  holderId: string | null;
+  holder: string | null;
+  // The payout that drew it (a rider's trip picked for one), and who took it.
+  payout: { number: number; takenBy: string } | null;
+};
+
 export type RefundLine = { orderId: string; order: string; customer: string | null; amount: number };
 
 // What is behind one side's figures.
