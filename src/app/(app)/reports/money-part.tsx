@@ -3,7 +3,8 @@ import { IntentLink as Link } from "@/components/intent-link";
 import { db } from "@/db";
 import { orders } from "@/db/schema";
 import { formatMoney } from "@/lib/format";
-import { dayWithin, periodMoney, within } from "@/lib/order-amount";
+import { dayWithin, orderAmount, periodMoney, within } from "@/lib/order-amount";
+import { paidOrderIds } from "@/lib/payouts";
 import type { ReportRange } from "@/lib/report-range";
 import { few, How, Part, SumLine } from "./report-ui";
 
@@ -24,6 +25,9 @@ export async function MoneyPart({ range, currency, timezone }: { range: ReportRa
         sales: money.sales,
         charges: money.charges,
         refunds: money.refunds,
+        // …and how much of the sales has reached the business by now.
+        paid: sql<string>`coalesce(sum(${orderAmount}) filter (where ${money.delivered} and (
+          (${orders.payment} = 'prepaid' and ${orders.exchangeOfId} is null) or ${orders.id} in (${paidOrderIds}))), 0)`,
       })
       .from(orders)
       .where(money.touched),
@@ -100,9 +104,16 @@ export async function MoneyPart({ range, currency, timezone }: { range: ReportRa
         {otherIn > 0 && <SumLine name="other-in" label="Other money in" sign="+" value={show(otherIn)} />}
         <SumLine name="net" label={net < 0 ? "Net loss" : "Net profit"} strong={net < 0 ? "bad" : "good"} value={signed(net)} />
       </dl>
+      {Number(earned.sales) >= 0.005 && (
+        <p className="mt-2 px-3 text-xs text-stone-700" data-money-paid>
+          Of the {show(earned.sales)} delivered orders brought in, <b className="text-emerald-700">{show(earned.paid)}</b> is from orders already
+          paid to you and <b className="text-amber-700">{show(Number(earned.sales) - Number(earned.paid))}</b> is from orders not paid to you yet.
+        </p>
+      )}
       <How>
         Each amount is counted on the day it happened: a delivery on the day it was delivered, a
-        refund on the day of the return, an expense on its own day.
+        refund on the day of the return, an expense on its own day. An order is paid to you once its statement&apos;s money
+        is recorded as received, or the rider&apos;s cash is handed over.
       </How>
     </Part>
   );

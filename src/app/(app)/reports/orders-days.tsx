@@ -211,7 +211,7 @@ export async function OrdersDays({
         Every order a customer placed is counted once, on the day it was taken. The new order an exchange makes is
         never counted as an order: it turns the order it replaced into Exchanged. Returned is an order sent back,
         all of it or some pieces (also one that was exchanged first). The last line is by the day of the delivery,
-        and counts every parcel.
+        and counts every parcel that reached the customer, also one sent back later.
       </How>
     </div>
   );

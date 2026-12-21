@@ -37,13 +37,14 @@ export async function NeedsPart({ currency }: { currency: string }) {
       .from(variants)
       .innerJoin(products, eq(products.id, variants.productId))
       .where(and(eq(products.archived, false), lte(variants.stock, variants.lowStockAt))),
-    db.execute<{ claim: string; lines: number; unpaid: number; to_check: number }>(sql`
+    db.execute<{ claim: string; lines: number; unpaid: number; unpaid_money: string; to_check: number }>(sql`
       select
         coalesce((select sum(l.claim) from delivery_receipt_lines l join delivery_receipts r on r.id = l.receipt_id
           where r.accepted_at is not null and l.outcome in ('check', 'missing') and l.sorted_at is null), 0) as claim,
         (select count(*) from delivery_receipt_lines l join delivery_receipts r on r.id = l.receipt_id
           where r.accepted_at is not null and l.outcome in ('check', 'missing') and l.sorted_at is null and coalesce(l.claim, 0) > 0)::int as lines,
         (select count(*) from delivery_receipts where accepted_at is not null and received_at is null)::int as unpaid,
+        (select coalesce(sum(stated_total), 0) from delivery_receipts where accepted_at is not null and received_at is null) as unpaid_money,
         (select count(*) from delivery_receipts where accepted_at is null)::int as to_check`),
     // Parcels out for over a week, the oldest first.
     db
@@ -77,12 +78,12 @@ export async function NeedsPart({ currency }: { currency: string }) {
     {
       key: "owed",
       n: now.owedOrders,
-      text: `${signed(Number(now.owedMoney))} still to come from the delivery companies (${few(now.owedOrders, "order", "orders")}${now.late > 0 ? `, ${now.late} waiting over ${LATE_MONEY_DAYS} days` : ""})`,
+      text: `${signed(Number(now.owedMoney))} not on an accepted statement yet, from the delivery companies (${few(now.owedOrders, "order", "orders")}${now.late > 0 ? `, ${now.late} waiting over ${LATE_MONEY_DAYS} days` : ""})`,
       href: "/accounts/receipts",
     },
     { key: "cash", n: cash.riders, text: `${show(cash.holds)} in cash still with ${few(cash.riders, "rider", "riders")}`, href: "/riders" },
     { key: "check", n: claims.to_check, text: few(claims.to_check, "statement", "statements") + " to check and accept", href: "/accounts/receipts" },
-    { key: "unpaid", n: claims.unpaid, text: few(claims.unpaid, "accepted statement is", "accepted statements are") + " not paid yet", href: "/accounts/receipts" },
+    { key: "unpaid", n: claims.unpaid, text: `${signed(Number(claims.unpaid_money))} on ${few(claims.unpaid, "accepted statement", "accepted statements")} not paid yet`, href: "/accounts/receipts" },
     { key: "claims", n: claims.lines, text: `${show(claims.claim)} to claim back on ${few(claims.lines, "statement line", "statement lines")}`, href: "/accounts/receipts" },
     { key: "refunds", n: owed.orders, text: `${show(owed.unsent)} of refunds still to send to customers (${few(owed.orders, "return", "returns")})`, href: "/orders?status=returned" },
   ];
@@ -93,7 +94,7 @@ export async function NeedsPart({ currency }: { currency: string }) {
       key: "back",
       n: notBack.length,
       text: `${few(notBack.length, "parcel", "parcels")} sent back over ${LATE_PARCEL_DAYS} days ago ${notBack.length === 1 ? "has" : "have"} not arrived`,
-      href: "/delivery-status#rto",
+      href: "/accounts/receipts",
     },
     { key: "low", n: low.items, text: few(low.items, "size or color is", "sizes or colors are") + " low or out of stock", href: "/inventory?view=low" },
   ];

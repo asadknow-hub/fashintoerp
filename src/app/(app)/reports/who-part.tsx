@@ -1,7 +1,7 @@
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { IntentLink as Link } from "@/components/intent-link";
 import { db } from "@/db";
-import { deliveryCompanies, orders } from "@/db/schema";
+import { deliveryCompanies, deliveryReceipts, orders } from "@/db/schema";
 import { actionDay, lastUploads, stageOf } from "@/lib/delivery-status";
 import { formatDateTime, formatMoney } from "@/lib/format";
 import type { HolderKind } from "@/lib/holder-orders";
@@ -21,6 +21,9 @@ import { How, Part, pct } from "./report-ui";
 //     is: the same count, and the same lists behind the numbers, as the
 //     Delivery Status page.
 //   - The money is each amount on the day it happened.
+//   - Success: the parcels that reached the customer, of those that went
+//     out. One sent back later did reach them; one cancelled before it was
+//     picked up was never theirs to deliver.
 //   - "Not back yet" and "Still owes you" are as things stand now.
 type Line = {
   key: string;
@@ -30,6 +33,10 @@ type Line = {
   delivered: number;
   swaps: number;
   failed: number;
+  // Of the failed ones: those that reached the customer and were sent back
+  // later, and those that left and never reached them.
+  later: number;
+  lost: number;
   pending: number;
   hours: number | null;
   timed: number;
@@ -63,7 +70,7 @@ export async function WhoPart({
   // (Both at the very same moment: only one of the two days was known.)
   const timed = sql`${orders.deliveredAt} > ${orders.dispatchedAt} and ${orders.status} in ('delivered', 'returned')`;
 
-  const [counts, sums, back, owing, cash, uploads, companies] = await Promise.all([
+  const [counts, sums, back, owing, unpaid, cash, uploads, companies] = await Promise.all([
     db
       .select({
         ...who,
@@ -71,6 +78,8 @@ export async function WhoPart({
         delivered: n(["delivered", "exchanged"]),
         swaps: n(["exchanged"]),
         failed: n(["cancelled", "opened", "returned"]),
+        later: sql<number>`(count(*) filter (where ${orders.status} = 'returned'))::int`,
+        lost: sql<number>`(count(*) filter (where ${orders.status} = 'cancelled' and (${orders.dispatchedAt} is not null or ${stageOf} in ('opened', 'returned'))))::int`,
         hours: sql<number | null>`sum(extract(epoch from (${orders.deliveredAt} - ${orders.dispatchedAt})) / 3600) filter (where ${timed})`,
         timed: sql<number>`(count(*) filter (where ${timed}))::int`,
       })
@@ -106,6 +115,18 @@ export async function WhoPart({
       .leftJoin(deliveryCompanies, eq(deliveryCompanies.id, orders.deliveryCompanyId))
       .where(owedWhere(null))
       .groupBy(sql`1`),
+    // …and the statements that were accepted, whose money has not come in.
+    db
+      .select({
+        key: sql<string>`'c:' || ${deliveryCompanies.id}::text`,
+        name: deliveryCompanies.name,
+        rider: sql<boolean>`false`,
+        owed: sql<string>`sum(${deliveryReceipts.statedTotal})`,
+      })
+      .from(deliveryReceipts)
+      .innerJoin(deliveryCompanies, eq(deliveryCompanies.id, deliveryReceipts.companyId))
+      .where(and(isNotNull(deliveryReceipts.acceptedAt), isNull(deliveryReceipts.receivedAt)))
+      .groupBy(deliveryCompanies.id, deliveryCompanies.name),
     // And the riders: the cash they hold.
     db.execute<{ key: string; name: string; rider: boolean; owed: string }>(sql`
       select 'r:' || u.id as key, u.name || ' (rider)' as name, true as rider,
@@ -124,17 +145,17 @@ export async function WhoPart({
     let one = lines.get(row.key);
     if (!one) {
       const name = row.name.startsWith("Rider · ") ? row.name.slice(8) + " (rider)" : row.name;
-      one = { key: row.key, name, rider: row.rider, out: 0, delivered: 0, swaps: 0, failed: 0, pending: 0, hours: null, timed: 0, cod: 0, charges: 0, owed: 0 };
+      one = { key: row.key, name, rider: row.rider, out: 0, delivered: 0, swaps: 0, failed: 0, later: 0, lost: 0, pending: 0, hours: null, timed: 0, cod: 0, charges: 0, owed: 0 };
       lines.set(row.key, one);
     }
     return one;
   };
   for (const row of counts) {
-    Object.assign(line(row), { out: row.out, delivered: row.delivered, swaps: row.swaps, failed: row.failed, hours: row.hours === null ? null : Number(row.hours), timed: row.timed });
+    Object.assign(line(row), { out: row.out, delivered: row.delivered, swaps: row.swaps, failed: row.failed, later: row.later, lost: row.lost, hours: row.hours === null ? null : Number(row.hours), timed: row.timed });
   }
   for (const row of sums) Object.assign(line(row), { cod: Number(row.cod), charges: Number(row.charges) });
   for (const row of back) line(row).pending = Number(row.pending);
-  for (const row of [...owing, ...cash]) line(row).owed += Number(row.owed);
+  for (const row of [...owing, ...unpaid, ...cash]) line(row).owed += Number(row.owed);
 
   // The companies, then the riders, whoever delivered most first; what was
   // never given to anyone comes last.
@@ -156,6 +177,8 @@ export async function WhoPart({
     delivered: sum((one) => one.delivered),
     swaps: sum((one) => one.swaps),
     failed: sum((one) => one.failed),
+    later: sum((one) => one.later),
+    lost: sum((one) => one.lost),
     pending: sum((one) => one.pending),
     hours: sum((one) => one.hours ?? 0),
     timed: sum((one) => one.timed),
@@ -165,8 +188,9 @@ export async function WhoPart({
   };
   // A parcel nobody was given is nobody's failure.
   const tried = shown.filter((one) => one.key !== NOBODY);
-  const triedDone = sum((one) => one.delivered, tried);
-  const triedAll = triedDone + sum((one) => one.failed, tried);
+  const reached = (one: Line) => one.delivered + one.later;
+  const triedDone = sum(reached, tried);
+  const triedAll = triedDone + sum((one) => one.lost, tried);
 
   const show = (value: number) => (Math.abs(value) < 0.005 ? "—" : `${value < 0 ? "− " : ""}${formatMoney(Math.abs(value), currency)}`);
   const count = (one: Line, kind: HolderKind, value: number, label: string, name: string, tone = "") => (
@@ -234,12 +258,12 @@ export async function WhoPart({
                   <th className={th}>On the way</th>
                   <th className={th}>Delivered</th>
                   <th className={th} title="Cancelled, refused at the door, or returned">Cancelled / returned</th>
-                  <th className={th} title="Delivered, of those that are finished">Success</th>
+                  <th className={th} title="Reached the customer, of those that went out and are finished">Success</th>
                   <th className={th} title="From pick-up to delivery, on average">Days to deliver</th>
                   <th className={th} title="Parcels they still have to bring back, right now">Not back yet</th>
                   <th className={th} title="What they collected from customers">Collected</th>
                   <th className={th} title="What they keep for delivering, returning and refused parcels">Their charge</th>
-                  <th className={th + " rounded-r-lg"} title="A company: not covered by an accepted statement. A rider: the cash they hold. Right now.">
+                  <th className={th + " rounded-r-lg"} title="A company: what it has not paid you yet. A rider: the cash they hold. Right now.">
                     Still owes you
                   </th>
                 </tr>
@@ -258,7 +282,7 @@ export async function WhoPart({
                           one.name
                         )}
                       </td>
-                      {cells(one, one.key === NOBODY ? "—" : pct(one.delivered, one.delivered + one.failed))}
+                      {cells(one, one.key === NOBODY ? "—" : pct(reached(one), reached(one) + one.lost))}
                     </tr>
                   );
                 })}
@@ -277,6 +301,12 @@ export async function WhoPart({
               {all.swaps.toLocaleString("en")} exchange {all.swaps === 1 ? "parcel" : "parcels"}. (An exchange sends a second parcel, but it is not a new order.)
             </p>
           )}
+          {all.later > 0 && (
+            <p className="mt-1.5 text-xs text-stone-700" data-who-later>
+              {all.later.toLocaleString("en")} more {all.later === 1 ? "parcel was" : "parcels were"} delivered and sent back later:{" "}
+              {all.later === 1 ? "it is" : "they are"} under Cancelled / returned, but {all.later === 1 ? "counts" : "count"} as delivered in Success.
+            </p>
+          )}
           {companies.length > 0 && (
             <p className="mt-1.5 text-xs text-stone-600" data-report-fresh>
               <b>Up to date as of the last file you uploaded:</b>{" "}
@@ -293,8 +323,9 @@ export async function WhoPart({
           )}
           <How>
             Parcels count on the day they were delivered, cancelled or sent out, not the day of the order. &quot;Not
-            back yet&quot; and &quot;Still owes you&quot; are as things stand now, whatever the dates. Everyone&apos;s success leaves out
-            orders not given to anyone.
+            back yet&quot; and &quot;Still owes you&quot; are as things stand now, whatever the dates. Success is the
+            parcels that reached the customer, of those that went out: an order cancelled before it was picked up, or
+            never given to anyone, is not counted in it.
           </How>
         </>
       )}

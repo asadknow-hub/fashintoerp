@@ -344,6 +344,12 @@ export async function ReturnsWatch({
                     {few(group.rows.length, "parcel")} · {few(pieces, "piece")}
                     {show === "pending" ? ` · longest wait ${few(Math.max(...group.rows.map((row) => Number(row.days))), "day")}` : ""}
                   </span>
+                  {/* The list with phone and COD, to copy and send on. */}
+                  <span className="text-xs font-semibold text-brand" data-rto-copy>
+                    <HolderNumber who={group.key} name={group.name} kind={show === "pending" ? "pending" : "returned"} since={since} until={until} currency={currency}>
+                      List to copy
+                    </HolderNumber>
+                  </span>
                 </h3>
                 <div className="overflow-x-auto">
                   <table className="m-cards w-full text-sm tabular-nums">

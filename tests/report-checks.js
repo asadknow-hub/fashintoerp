@@ -246,6 +246,37 @@ module.exports = async function reportChecks({ page, BASE, check, sql, label }) 
     const adds = [1, 2, 3, 6, 7, 8, 9].filter((at) => !near(lines.reduce((total, row) => total + value(row[at]), 0), value(all[at])));
     say("who delivered: the last line adds the others up", adds.length === 0, JSON.stringify(all) + " wrong at " + adds.join(","));
     say("who delivered: what they charged is the charges under Money", near(value(all[8]), -bridge.charges), `${all[8]} / ${bridge.charges}`);
+    // Success: what reached the customer (also when it was sent back later), of what went out.
+    const went = `o.status in ('delivered', 'returned') or (o.status = 'cancelled' and (o.dispatched_at is not null or o.courier_kind in ('opened', 'returned') or coalesce(o.cancel_fee, 0) > 0))`;
+    const rate = `coalesce(round(100.0 * count(*) filter (where o.status in ('delivered', 'returned')) / nullif(count(*) filter (where ${went}), 0)) || '%', '—')`;
+    const rates = (sql(`select string_agg(t.who || ':' || t.rate, '~') from (select ${holder} as who, ${rate} as rate ${from} where o.delivery_company_id is not null or o.rider_name is not null group by 1) t`) || "").split("~").filter(Boolean).map((text) => text.split(":"));
+    const wrong = rates.filter(([name, rate]) => lines.some((row) => row[0] === name && row[4] !== rate));
+    const allRate = sql(`select ${rate} ${from} where o.delivery_company_id is not null or o.rider_name is not null`);
+    say("who delivered: success is what reached the customer, of what went out", rates.length > 0 && wrong.length === 0 && all[4] === allRate, JSON.stringify(wrong) + ` / ${all[4]} / ${allRate} / ` + JSON.stringify(lines));
+    const later = n("select count(*) from orders where status = 'returned'");
+    say("who delivered: parcels sent back after their delivery are explained", later === 0 ? (await main.locator("[data-who-later]").count()) === 0 : (await flat(main.locator("[data-who-later]"))).startsWith(`${later} more parcel`), String(later));
+    // A company owes what no accepted statement covers, and the accepted statements it has not paid.
+    const unpaid = n("select coalesce(sum(stated_total), 0) from delivery_receipts where accepted_at is not null and received_at is null");
+    const open = n(`select coalesce(sum(t.due), 0) from (
+      select (case when o.status in ('delivered', 'returned') and o.delivered_at is not null then o.cod_amount - coalesce(o.delivery_charge, 0) else 0 end)
+        - (case when o.status = 'returned' then coalesce(o.return_charge, 0) else 0 end) - (case when o.status = 'cancelled' then coalesce(o.cancel_fee, 0) else 0 end)
+        - coalesce((select sum(l.to_settle + case when l.sorted_at is not null then coalesce(l.claim, 0) else 0 end) from delivery_receipt_lines l join delivery_receipts r on r.id = l.receipt_id where l.order_id = o.id and r.accepted_at is not null), 0) as due
+      from orders o where o.delivery_company_id is not null and ((o.status in ('delivered', 'returned') and o.delivered_at is not null) or (o.status = 'cancelled' and coalesce(o.cancel_fee, 0) <> 0))) t`);
+    const owes = lines.filter((row) => !row[0].endsWith("(rider)")).reduce((total, row) => total + value(row[9]), 0);
+    say("who delivered: a company owes what is on no accepted statement, and the accepted ones not paid", near(owes, open + unpaid), `${owes} / ${open} + ${unpaid}`);
+    const need = main.locator('[data-need="unpaid"]');
+    const many = n("select count(*) from delivery_receipts where accepted_at is not null and received_at is null");
+    say("needs you: accepted statements not paid yet, with their money", many === 0 ? (await need.count()) === 0 : near(num(await need.innerText()), unpaid) && (await need.innerText()).includes(`on ${many} accepted statement`), `${many} / ${unpaid}`);
+    // What the delivered orders brought in, paid to the business already or not.
+    if (bridge.sales >= 0.005) {
+      const said = (await main.locator("[data-money-paid] b").allInnerTexts()).map(num);
+      const inHand = n(`select coalesce(sum(case when o.payment = 'cod' or o.exchange_of_id is not null then o.cod_amount else o.total end), 0) from orders o
+        where o.delivered_at is not null and o.status in ('delivered', 'returned') and o.rider_id is null and ((o.payment = 'prepaid' and o.exchange_of_id is null)
+          or exists (select 1 from delivery_receipt_lines l join delivery_receipts r on r.id = l.receipt_id where l.order_id = o.id and r.accepted_at is not null and r.received_at is not null
+            and l.status ~* '\\mdelivered\\M' and l.status !~* '(cancel|return|\\mrto\\M|un-?delivered|not\\s+delivered)'))`);
+      const byRider = n("select coalesce(sum(case when payment = 'cod' or exchange_of_id is not null then cod_amount else total end), 0) from orders where rider_id is not null and delivered_at is not null and status in ('delivered', 'returned')");
+      say("money: what was paid to the business and what was not make up the sales", said.length === 2 && near(said[0] + said[1], bridge.sales) && said[0] > inHand - 0.006 && said[0] < inHand + byRider + 0.006, `${said} / ${bridge.sales} / ${inHand} + up to ${byRider}`);
+    }
     say("who delivered: a line with nothing to show is left out", lines.every((row) => row.slice(1).some((text) => !/^(0|—|0%)$/.test(text))), JSON.stringify(lines));
     const cash = n("select coalesce(sum(coalesce((select sum(o.rider_cash) from orders o where o.rider_id = u.id), 0) - coalesce((select sum(h.amount + coalesce(h.commission, 0)) from rider_handovers h where h.rider_id = u.id), 0)), 0) from users u where u.role = 'rider'");
     const held = lines.filter((row) => row[0].endsWith("(rider)")).reduce((total, row) => total + value(row[9]), 0);

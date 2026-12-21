@@ -36,6 +36,7 @@ export type HolderOrder = {
   days: number | null;
 };
 
+// The longest list shown. One more is read, to know that there are more.
 export const HOLDER_LIMIT = 1000;
 
 export async function holderOrders({
@@ -99,7 +100,7 @@ export async function holderOrders({
       where ${kind === "pending" ? sql`b.awaited > 0` : sql`b.awaited = 0 and b.got > 0 ${gotIn}`}
         ${of}
       order by ${kind === "pending" ? sql`b.since, h.number` : sql`b.got_at desc, h.number desc`}
-      limit ${HOLDER_LIMIT}`);
+      limit ${HOLDER_LIMIT + 1}`);
     return [...rows].map((row) => ({
       id: row.id,
       order: orderName(row.ref, row.number),
@@ -152,7 +153,7 @@ export async function holderOrders({
       ),
     )
     .orderBy(sql`${day} desc nulls last`, desc(orders.number))
-    .limit(HOLDER_LIMIT);
+    .limit(HOLDER_LIMIT + 1);
   return rows.map((row) => ({
     id: row.id,
     order: orderName(row.ref, row.number),

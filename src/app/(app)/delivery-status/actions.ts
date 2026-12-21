@@ -3,7 +3,7 @@
 import { pagesChanged } from "@/lib/changed";
 import { requireDesk } from "@/lib/auth";
 import { isUuid } from "@/lib/format";
-import { type HolderKind, type HolderOrder, holderKinds, holderOrders } from "@/lib/holder-orders";
+import { type HolderKind, type HolderOrder, HOLDER_LIMIT, holderKinds, holderOrders } from "@/lib/holder-orders";
 import { realDay } from "@/lib/salary";
 import { getPrefs } from "@/lib/settings";
 
@@ -21,7 +21,7 @@ export async function ordersOfHolder(input: {
   kind: HolderKind;
   since: string;
   until: string;
-}): Promise<{ orders: HolderOrder[] } | { error: string }> {
+}): Promise<{ orders: HolderOrder[]; cut: boolean } | { error: string }> {
   await requireDesk();
   const who = String(input?.who ?? "");
   const known =
@@ -30,5 +30,6 @@ export async function ordersOfHolder(input: {
   const since = realDay(String(input.since ?? "")) ? String(input.since) : "";
   const until = realDay(String(input.until ?? "")) ? String(input.until) : "";
   const { timezone } = await getPrefs();
-  return { orders: await holderOrders({ who, kind: input.kind, since, until, timezone }) };
+  const found = await holderOrders({ who, kind: input.kind, since, until, timezone });
+  return { orders: found.slice(0, HOLDER_LIMIT), cut: found.length > HOLDER_LIMIT };
 }

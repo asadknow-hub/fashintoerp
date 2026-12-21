@@ -46,6 +46,7 @@ export function HolderNumber({
 }) {
   const [open, setOpen] = useState(false);
   const [orders, setOrders] = useState<HolderOrder[] | null>(null);
+  const [cut, setCut] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, load] = useTransition();
   const [copied, setCopied] = useState(false);
@@ -64,7 +65,10 @@ export function HolderNumber({
         error: "The list could not be read. Check the connection and try again.",
       }));
       if ("error" in found) setError(found.error);
-      else setOrders(found.orders);
+      else {
+        setOrders(found.orders);
+        setCut(found.cut);
+      }
     });
   };
   const parcels = kind === "pending" || kind === "returned";
@@ -72,7 +76,7 @@ export function HolderNumber({
   // The list as plain lines, to paste into a message.
   const text = () =>
     [
-      `${name} · ${titles[kind]} · ${few(orders?.length ?? 0, parcels ? "parcel" : "order")}`,
+      `${name} · ${titles[kind]} · ${cut ? "the first " : ""}${few(orders?.length ?? 0, parcels ? "parcel" : "order")}`,
       ...(orders ?? []).map((one) =>
         [
           one.order,
@@ -120,7 +124,7 @@ export function HolderNumber({
       {open && (
         // (The pop-up sits inside a cell of the table: it does not take the cell's color and alignment.)
         <div className="text-left text-sm font-normal whitespace-normal text-stone-900">
-        <Modal title={`${titles[kind]} · ${name}`} subtitle={orders ? few(orders.length, parcels ? "parcel" : "order") : "Reading the list…"} onClose={() => setOpen(false)} wide>
+        <Modal title={`${titles[kind]} · ${name}`} subtitle={orders ? (cut ? "Only the first " : "") + few(orders.length, parcels ? "parcel" : "order") + (cut ? ": choose shorter dates to see the others" : "") : "Reading the list…"} onClose={() => setOpen(false)} wide>
           <div className="p-4 text-sm" data-holder-list={kind}>
             {loading || (!orders && !error) ? (
               <p className="flex items-center justify-center gap-2 py-10 text-stone-600">
