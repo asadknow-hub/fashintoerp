@@ -376,7 +376,7 @@ export async function lookAlikes(tx: Tx | typeof db, orderIds: string[]) {
   if (orderIds.length === 0) return alike;
   const pieces = (id: SQL) => sql`(
     select string_agg(t.v || ':' || t.q, ',' order by t.v) from (
-      select i.variant_id::text as v, sum(i.quantity)::text as q
+      select i.variant_id::text || ' ' || coalesce(i.print, '') as v, sum(i.quantity)::text as q
       from order_items i where i.order_id = ${id} group by 1
     ) t
   )`;

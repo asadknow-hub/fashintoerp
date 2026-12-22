@@ -15,6 +15,7 @@ import { ActionForm } from "@/components/action-form";
 import { Block, Field } from "@/components/ui";
 import { db } from "@/db";
 import {
+  prints,
   productMedia,
   products,
   shopifyVariantLinks,
@@ -32,11 +33,13 @@ import { mediaMode, mediaOffReason } from "@/lib/media";
 import { manages } from "@/lib/roles";
 import { shopifyConfig } from "@/lib/shopify/config";
 import { adminLink } from "@/lib/shopify/products";
+import { printsFor } from "@/lib/shopify/prints";
 import { itemShares } from "@/lib/order-amount";
 import { getPrefs } from "@/lib/settings";
 import { openOrders, shelfHeld } from "@/lib/shelf";
 import { goneByVariant } from "@/lib/sold-gone";
 import { addVariants, updateVariants } from "../actions";
+import { PrintsBlock } from "./prints-block";
 import { ProductTop } from "./product-top";
 import { PurchaseBatches } from "./purchase-batches";
 import { mixPeriods } from "@/lib/sales-mix";
@@ -272,6 +275,28 @@ export default async function ProductPage({
     .from(shopifyVariantLinks)
     .innerJoin(variants, eq(variants.id, shopifyVariantLinks.variantId))
     .where(and(eq(variants.productId, id), eq(shopifyVariantLinks.state, "approved")));
+  // The prints there are, for a product whose customers choose one.
+  const allPrints = manages(user.role)
+    ? await db
+        .select({
+          id: prints.id,
+          name: prints.name,
+          url: prints.url,
+          active: prints.active,
+          used: sql<boolean>`exists (select 1 from order_items i where i.print = ${prints.name})`,
+        })
+        .from(prints)
+        .orderBy(asc(prints.position), asc(prints.createdAt))
+    : [];
+  // …and whether the online store has them as they are now.
+  const shopPrints = !shopifyLinked
+    ? null
+    : product.shopifyPrints === null
+      ? ("never" as const)
+      : product.shopifyPrints ===
+          printsFor(product.printed, allPrints.filter((one) => one.active), [...new Set(rows.flatMap((v) => (v.color ? [v.color] : [])))])
+        ? ("same" as const)
+        : ("old" as const);
 
   // Colors in the order they were added, sizes in S-M-L order.
   const colors = [...new Set(rows.map((v) => v.color))];
@@ -537,6 +562,16 @@ export default async function ProductPage({
         </div>
 
         <div className="min-w-0 space-y-3">
+          {manages(user.role) && !product.archived && (
+            <PrintsBlock
+              productId={product.id}
+              printed={product.printed}
+              prints={allPrints}
+              shop={shopPrints}
+              note={product.shopifyPrintsNote}
+              mode={mediaMode()}
+            />
+          )}
           <Block title="Sales Summary" icon={<ChartColumn />}>
             <dl className="space-y-2 text-sm" data-sales-summary>
               {[

@@ -61,16 +61,19 @@ const nothing: StockList = {
   all: { pieces: 0, products: [] },
 };
 
-// Pieces added up by product, then by color and size.
-type Take = Map<string, { name: string; lines: Map<string, { size: string | null; color: string | null; quantity: number }> }>;
+// Pieces added up by product, then by color, size and print (so it also
+// says how many of each to print).
+type Kind = { size: string | null; color: string | null; print: string | null; printed: boolean; quantity: number };
+type Take = Map<string, { name: string; lines: Map<string, Kind> }>;
 
-function addTo(take: Take, lines: { productId: string; product: string; variantId: string; size: string | null; color: string | null; quantity: number }[]) {
+function addTo(take: Take, lines: (Kind & { productId: string; product: string; variantId: string })[]) {
   for (const line of lines) {
     const product = take.get(line.productId) ?? { name: line.product, lines: new Map() };
     take.set(line.productId, product);
-    const sum = product.lines.get(line.variantId) ?? { size: line.size, color: line.color, quantity: 0 };
+    const key = `${line.variantId} ${line.print ?? ""}`;
+    const sum = product.lines.get(key) ?? { ...line, quantity: 0 };
     sum.quantity += line.quantity;
-    product.lines.set(line.variantId, sum);
+    product.lines.set(key, sum);
   }
 }
 
@@ -82,7 +85,9 @@ function summed(take: Take): ItemSum[] {
       const sizes = sortSizes([...new Set(lines.map((line) => line.size))]);
       lines.sort(
         (a, b) =>
-          (a.color ?? "").localeCompare(b.color ?? "") || sizes.indexOf(a.size) - sizes.indexOf(b.size),
+          (a.color ?? "").localeCompare(b.color ?? "") ||
+          sizes.indexOf(a.size) - sizes.indexOf(b.size) ||
+          (a.print ?? "").localeCompare(b.print ?? ""),
       );
       return {
         name: product.name,

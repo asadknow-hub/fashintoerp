@@ -82,7 +82,7 @@ export default async function CustomerPage({ params }: PageProps<"/customers/[id
         )`,
         pieces: sql<number>`(select coalesce(sum(i.quantity), 0) from order_items i where i.order_id = ${oid})::int`,
         items: sql<string>`(
-          select string_agg(p.name || coalesce(' · ' || nullif(concat_ws(' / ', v.size, v.color), ''), '')
+          select string_agg(p.name || coalesce(' · ' || nullif(concat_ws(' / ', v.size, v.color, i.print || ' print'), ''), '')
             || case when i.quantity > 1 then ' × ' || i.quantity else '' end, ', ' order by i.id)
           from order_items i join variants v on v.id = i.variant_id join products p on p.id = v.product_id
           where i.order_id = ${oid}

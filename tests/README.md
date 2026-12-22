@@ -29,6 +29,10 @@ database. Run them before every change goes live.
   Excel sheet) on Delivery Receipts, and its export of every shipment (a
   CSV file) for "Update from File". It brings its own
   made-up company and orders and takes them out again.
+- `e2e-prints.js` — products whose customers choose a print: the switch, the
+  list of prints, and the print on an order from typing it in to packing it.
+  It leaves two orders with prints behind, for the safety copy. (What the
+  online store is given is in `e2e-shopify.js`.)
 - `sample-ridenow-statement.xlsx`, `sample-ridenow-statement-bad.xlsx`,
   `sample-ridenow-shipments.csv` — made-up RideNow files, laid out like
   the real ones (`make-ridenow-samples.py` builds them). Never put a real

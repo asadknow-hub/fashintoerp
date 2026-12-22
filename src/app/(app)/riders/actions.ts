@@ -7,7 +7,7 @@ import { auditLog, customers, deliveryCompanies, orderItems, orderNotes, orders,
 import { audit } from "@/lib/audit";
 import { requireDesk, requireOwner } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
-import { formatDateTime, formatMoney, isUuid, orderName, plainNumber, starWords, text } from "@/lib/format";
+import { formatDateTime, formatMoney, isUuid, orderName, pieceWords, plainNumber, starWords, text } from "@/lib/format";
 import { giftWords } from "@/lib/gift";
 import { paidOnFirstOrderIs, paidOnThisOrderWillBe } from "@/lib/held-pieces";
 import { cancelDelivered, cancelOpen, notInExport } from "@/lib/order-close";
@@ -728,7 +728,13 @@ export async function riderOrderStory(orderId: string): Promise<RiderOrderStory 
   if (!order) return { error: "This order is no longer with a rider." };
   const [items, companies, history] = await Promise.all([
     db
-      .select({ quantity: orderItems.quantity, product: products.name, size: variants.size, color: variants.color })
+      .select({
+        quantity: orderItems.quantity,
+        product: products.name,
+        size: variants.size,
+        color: variants.color,
+        print: orderItems.print,
+      })
       .from(orderItems)
       .innerJoin(variants, eq(variants.id, orderItems.variantId))
       .innerJoin(products, eq(products.id, variants.productId))
@@ -766,7 +772,7 @@ export async function riderOrderStory(orderId: string): Promise<RiderOrderStory 
       exchangedWith: null,
       place: [order.city, order.area].filter(Boolean).join(" · "),
       contents: items
-        .map((item) => `${item.product}: ${[item.quantity, item.size, item.color].filter(Boolean).join(" ")}`)
+        .map((item) => `${item.product}: ${[item.quantity, pieceWords(item)].filter(Boolean).join(" ")}`)
         .join(" · "),
       cod: owes ? formatMoney(order.codAmount, currency) : "Paid",
       paid: Number(order.refundBase ?? (owes ? order.codAmount : order.total)),

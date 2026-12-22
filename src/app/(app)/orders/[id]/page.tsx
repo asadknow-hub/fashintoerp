@@ -23,6 +23,7 @@ import { giftWords } from "@/lib/gift";
 import { IntentLink as Link } from "@/components/intent-link";
 import { notFound, redirect } from "next/navigation";
 import { ActionForm } from "@/components/action-form";
+import { PrintMark } from "@/components/prints";
 import { Badge, ExchangeInfo, OrderBadge } from "@/components/ui";
 import { db } from "@/db";
 import {
@@ -32,6 +33,7 @@ import {
   orderItems,
   orderNotes,
   orders,
+  prints,
   productMedia,
   products,
   shopifyOrderLinks,
@@ -39,7 +41,8 @@ import {
 } from "@/db/schema";
 import { getDesk, requireUser } from "@/lib/auth";
 import { colorDot } from "@/lib/colors";
-import { formatDateTime, formatMoney, isUuid, orderName, starWords } from "@/lib/format";
+import { formatDateTime, formatMoney, isUuid, orderName, pieceWords, starWords } from "@/lib/format";
+import { offeredPrints } from "@/lib/prints";
 import { missingCash, paidToOffice, shortDecided, shortWhy } from "@/lib/rider-short";
 import { manages } from "@/lib/roles";
 import { getPrefs } from "@/lib/settings";
@@ -80,6 +83,7 @@ function earlierPiecesBackFor(orderId: string, listed: string[]) {
       sku: variants.sku,
       size: variants.size,
       color: variants.color,
+      print: orderItems.print,
       number: orders.number,
       ref: orders.trackingNumber,
     })
@@ -97,6 +101,10 @@ function itemsOf(orderId: string) {
     .select({
       id: orderItems.id,
       quantity: orderItems.quantity,
+      // The print that goes on it, for a product that is printed to order.
+      print: orderItems.print,
+      printed: products.printed,
+      printUrl: sql<string | null>`(select ${prints.url} from ${prints} where ${prints.name} = ${orderItems.print})`,
       unitPrice: orderItems.unitPrice,
       discount: orderItems.discount,
       backState: orderItems.backState,
@@ -205,6 +213,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
           price2: products.price2,
           price3: products.price3,
           price4: products.price4,
+          printed: products.printed,
           size: variants.size,
           color: variants.color,
           price: variants.price,
@@ -236,6 +245,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
         price2: num(row.price2),
         price3: num(row.price3),
         price4: num(row.price4),
+        printed: row.printed,
         variants: [],
       };
       catalog.push(product);
@@ -268,12 +278,17 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
   const name = orderName(order.trackingNumber, order.number);
   const money = (value: string | number | null) => formatMoney(value, currency);
   const when = (date: Date | null) => (date ? formatDateTime(date, timezone) : null);
-  const what = (item: { quantity: number; size: string | null; color: string | null }) =>
-    [item.size, item.color].filter(Boolean).join(" ");
+  const what = pieceWords;
 
   /* ---------- Money ---------- */
 
   const pieces = items.reduce((sum, item) => sum + item.quantity, 0);
+  // Pieces to be printed for which nobody knows the print yet. (Once the
+  // parcel is out, or the order is closed, there is nothing left to ask.)
+  const printsSettled = order.dispatchedAt !== null || !["new", "confirmed", "packed"].includes(order.status);
+  const noPrint = printsSettled
+    ? 0
+    : items.reduce((sum, item) => sum + (item.printed && !item.print ? item.quantity : 0), 0);
   const subtotal = items.reduce((sum, item) => sum + item.quantity * Number(item.unitPrice), 0);
   const delivery = Number(order.shippingFee);
   const cod = Number(order.codAmount);
@@ -787,6 +802,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                   currency={currency}
                   cod={cod}
                   products={catalog}
+                  prints={await offeredPrints()}
                   missing={Object.fromEntries(
                     [...new Set(waiting.map((one) => one.variantId))].map((variantId) => [
                       variantId,
@@ -800,6 +816,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                   lines={items.map((item) => ({
                     variantId: item.variantId,
                     quantity: item.quantity,
+                    print: item.print,
                     // The product's own price keeps following its multi-piece
                     // prices: those of the day the order was taken.
                     unitPrice: item.ownPrice ? Number(item.unitPrice) : null,
@@ -816,6 +833,21 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                 />
               )}
             </header>
+            {noPrint > 0 && (
+              <p
+                role="alert"
+                data-no-print
+                className="mx-4 mb-3 flex items-start gap-2 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-sm text-rose-900"
+              >
+                <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+                <span>
+                  <b>
+                    The print is not chosen for {noPrint} {noPrint === 1 ? "piece" : "pieces"} of this order.
+                  </b>{" "}
+                  Ask the customer which one they want, then set it with Edit items.
+                </span>
+              </p>
+            )}
             {missing > 0 && (
               <p
                 role="alert"
@@ -864,6 +896,24 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                               {item.name}
                             </Link>
                             <span className="block text-xs text-stone-500">{item.sku}</span>
+                            {item.print ? (
+                              <span data-item-print className="mt-1 flex items-center gap-1.5 text-xs font-bold">
+                                {item.printUrl && (
+                                  <PrintMark url={item.printUrl} color={item.color} className="h-9 w-8" />
+                                )}
+                                Print: {item.print}
+                              </span>
+                            ) : (
+                              item.printed &&
+                              !printsSettled && (
+                                <span
+                                  data-item-no-print
+                                  className="mt-0.5 inline-block rounded bg-rose-100 px-1.5 py-0.5 text-[11px] font-semibold text-rose-800"
+                                >
+                                  Print not chosen
+                                </span>
+                              )
+                            )}
                             {missingOf(item.id) > 0 && (
                               <span
                                 data-item-missing

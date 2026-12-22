@@ -28,6 +28,9 @@ import * as schema from "../src/db/schema";
 import { databaseSsl, databaseUrl } from "../src/db/url";
 
 type Row = Record<string, unknown>;
+
+// Tables that are not empty in a new database: `npm run db:migrate` fills them.
+const MADE_BY_UPDATE = ["prints"];
 type Copy = { takenAt?: string; takenBy?: string; formatVersion?: number; tables: Record<string, Row[]> };
 
 class Stop extends Error {}
@@ -173,9 +176,12 @@ async function main() {
       if (!Array.isArray(copy.tables[table])) throw new Stop(`This file is not a safety copy ("${table}" is no list).`);
     }
 
-    // Never over data that is already there.
+    // Never over data that is already there. (The first prints are put in
+    // by the update itself: those are no data of anybody, and make room for
+    // the ones of the copy below.)
     const full: string[] = [];
     for (const table of tables) {
+      if (MADE_BY_UPDATE.includes(table)) continue;
       const [{ some }] = await client.unsafe(`select exists (select 1 from ${quoted(table)}) as some`);
       if (some) full.push(table);
     }
@@ -255,6 +261,10 @@ async function main() {
       // rider's history as orders move, say) is switched off meanwhile:
       // that history is in the copy too, and would be written twice.
       for (const table of tables) await tx.unsafe(`alter table ${quoted(table)} disable trigger user`);
+
+      for (const table of tables) {
+        if (MADE_BY_UPDATE.includes(table)) await tx.unsafe(`delete from ${quoted(table)}`);
+      }
 
       for (const { table, later } of order) {
         const rows = rowsOf.get(table)!;

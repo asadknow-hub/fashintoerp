@@ -1,0 +1,421 @@
+{%- comment -%}
+  Fashinto: the product page where a customer picks the print.
+  Swipe sideways on the photo for the print, up and down for the color.
+
+  Goes into the online store once: Online Store > Edit theme > the template
+  "print" for products > a "Custom Liquid" section. The prints, the photos,
+  the prices and what is in stock come from the product itself, so nothing
+  here has to be changed when they change.
+{%- endcomment -%}
+<style>
+.fi-wrap{--fi-ink:#111;--fi-soft:#5c5f66;--fi-ground:#f4f5f8;--fi-card:#fff;--fi-stage:max(66vw,min(125vw,calc(100vh - 322px - var(--header-group-height,0px))));color:var(--fi-ink);background:var(--fi-ground);font-size:16px;line-height:1.45}
+@supports(height:100svh){.fi-wrap{--fi-stage:max(66vw,min(125vw,calc(100svh - 322px - var(--header-group-height,0px))))}}
+html{overscroll-behavior-y:none}
+.fi-wrap,.fi-wrap *,.fi-wrap ::before,.fi-wrap ::after{box-sizing:border-box;min-width:0}
+.fi-wrap button,.fi-wrap input{font:inherit;letter-spacing:inherit}
+.fi-wrap h1,.fi-wrap p,.fi-wrap fieldset,.fi-wrap legend{margin:0;padding:0;border:0;min-inline-size:0}
+.fi-wrap .fi-sr{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;appearance:none;-webkit-appearance:none;border:0}
+.fi-wrap :focus-visible{outline:3px solid #2f6fed;outline-offset:3px}
+
+/* The piece. The outer box scrolls down through the colors; the box of
+   prints in it scrolls sideways. Both are the browser's own scrolling, so a
+   finger feels the same as anywhere else. */
+.fi-stage{position:relative;background:#222;overflow:hidden;-webkit-user-select:none;user-select:none}
+.fi-stage:has(.fi-colors:focus-visible)::after{content:"";position:absolute;inset:0;border:4px solid #2f6fed;border-radius:inherit;pointer-events:none;box-shadow:inset 0 0 0 2px #fff}
+.fi-wrap .fi-colors{height:var(--fi-stage);overflow-y:auto;overflow-x:hidden;scroll-snap-type:y mandatory;scrollbar-width:none;cursor:grab;outline:0}
+.fi-colors::-webkit-scrollbar,.fi-prints::-webkit-scrollbar,.fi-strip::-webkit-scrollbar{display:none}
+.fi-wrap .fi-colors.fi-drag{cursor:grabbing}
+.fi-deck{position:relative}
+.fi-stop{position:absolute;left:0;right:0;height:var(--fi-stage);scroll-snap-align:start;scroll-snap-stop:always;pointer-events:none}
+.fi-view{position:sticky;top:0;height:var(--fi-stage);overflow:hidden}
+.fi-photo{position:absolute;left:50%;top:var(--fi-top,0);width:var(--fi-pw);height:calc(var(--fi-pw)*1.25);transform:translateX(-50%)}
+.fi-coat{position:absolute;inset:0;pointer-events:none}
+.fi-wrap .fi-coat img{position:absolute;inset:0;width:100%;height:100%;max-width:none;object-fit:cover;display:block;-webkit-user-drag:none}
+/* The drawstrings hang in front of the print: the same photo once more, only where they are. */
+.fi-wrap .fi-cords img{clip-path:polygon(43.9% 30%,45.75% 30%,45.75% 53.9%,43.9% 53.9%,43.9% 30%,54.8% 30%,56.7% 30%,56.7% 53.9%,54.8% 53.9%,54.8% 30%)}
+.fi-prints{position:absolute;inset:0;display:flex;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;scroll-snap-type:x mandatory;scrollbar-width:none;padding:0 25%;
+  -webkit-mask-image:linear-gradient(90deg,transparent 25%,#000 34%,#000 67%,transparent 75%);mask-image:linear-gradient(90deg,transparent 25%,#000 34%,#000 67%,transparent 75%)}
+.fi-slide{flex:0 0 calc(var(--fi-pw)*.5);position:relative;scroll-snap-align:center;scroll-snap-stop:always}
+.fi-slide i{position:absolute;left:50%;top:32.75%;width:calc(var(--fi-pw)*.25);height:calc(var(--fi-pw)*.318);margin-left:calc(var(--fi-pw)*-.1225);opacity:.95;
+  background:linear-gradient(var(--fi-a) var(--fi-cut),var(--fi-b) var(--fi-cut));-webkit-mask:var(--fi-m) center/contain no-repeat;mask:var(--fi-m) center/contain no-repeat}
+.fi-rail{position:absolute;right:6px;top:50%;transform:translateY(-50%);display:grid;padding:4px 0;border-radius:99px;background:rgb(0 0 0/.34);z-index:2}
+.fi-wrap .fi-rail label,.fi-wrap .fi-dots label{position:relative;display:grid;place-items:center;width:44px;height:40px;margin:0;cursor:pointer}
+.fi-wrap .fi-rail label{height:var(--fi-row,40px)}
+.fi-rail span,.fi-dots span{width:20px;height:20px;border-radius:50%;background:var(--fi-c);box-shadow:0 0 0 1.5px rgb(255 255 255/.55);transition:.18s}
+.fi-rail input:checked+span{width:26px;height:26px;box-shadow:0 0 0 3px #fff}
+.fi-wrap label:has(:focus-visible){outline:3px solid #2f6fed;outline-offset:2px;border-radius:12px}
+.fi-wrap .fi-strip label:has(:focus-visible){outline-offset:5px}
+.fi-wrap .fi-arrow{position:absolute;top:47%;width:44px;height:44px;min-height:0;padding:0;border:0;border-radius:50%;background:#fff;color:#111;box-shadow:0 2px 10px rgb(0 0 0/.25);cursor:pointer;font-size:22px;line-height:1;display:none;z-index:2}
+.fi-wrap .fi-arrow[aria-disabled=true]{opacity:.35;cursor:default}
+.fi-wrap .fi-prev{left:12px}.fi-wrap .fi-next{right:62px}
+.fi-hint{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);display:flex;gap:14px;padding:8px 16px;border-radius:99px;background:rgb(0 0 0/.62);color:#fff;font-size:14px;font-weight:500;white-space:nowrap;pointer-events:none}
+.fi-hint.fi-up{left:10px;top:10px;bottom:auto;transform:none}
+
+.fi-buy{padding:14px 16px 0;display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.fi-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.fi-wrap .fi-title{font-size:22px;line-height:1.15;font-weight:600;letter-spacing:-.02em;color:inherit}
+.fi-wrap .fi-price{font-size:22px;font-weight:700;letter-spacing:-.02em;white-space:nowrap}
+.fi-wrap legend{font-size:15px;color:var(--fi-soft);margin-bottom:6px}
+.fi-wrap legend b{color:var(--fi-ink);margin-inline-start:6px;font-weight:700}
+.fi-wrap .fi-strip{position:relative;display:flex;gap:8px;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;margin:0 -16px;padding:8px 16px}
+.fi-wrap .fi-strip label{position:relative;flex:0 0 58px;margin:0;cursor:pointer}
+.fi-strip span{display:block;height:66px;border-radius:12px;background:var(--fi-now);position:relative;transition:box-shadow .15s}
+.fi-strip span::after{content:"";position:absolute;inset:6px 9px;background:var(--fi-nowink);-webkit-mask:var(--fi-m) center/contain no-repeat;mask:var(--fi-m) center/contain no-repeat}
+.fi-strip input:checked+span{box-shadow:0 0 0 2px var(--fi-ground),0 0 0 4px var(--fi-ink)}
+.fi-sizes>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(52px,1fr));gap:8px}
+.fi-wrap .fi-sizes label{position:relative;margin:0}
+.fi-sizes span{display:grid;place-items:center;height:46px;border-radius:6px;background:var(--fi-card);font-weight:500;cursor:pointer}
+.fi-sizes input:checked+span{background:var(--fi-ink);color:#fff}
+.fi-sizes input.fi-gone+span{color:#8a8d94;text-decoration:line-through}
+.fi-sizes input.fi-gone:checked+span{background:#5c5f66;color:#fff}
+.fi-dots{display:none}
+.fi-bar{position:sticky;bottom:0;z-index:3;padding:10px 0 12px;background:linear-gradient(transparent,var(--fi-ground) 22%)}
+.fi-wrap .fi-add{display:block;width:100%;height:52px;border:0;border-radius:30px;background:var(--fi-ink);color:#fff;font-weight:600;cursor:pointer;box-shadow:0 8px 20px rgb(0 0 0/.18)}
+.fi-wrap .fi-add[aria-disabled=true]{background:#5c5f66}
+.fi-wrap .fi-said{font-size:15px}
+.fi-wrap .fi-said:not(:empty){background:var(--fi-card);border-radius:12px;padding:12px 14px}
+.fi-text{font-size:15px;color:var(--fi-soft);padding-bottom:24px}
+
+@media(max-width:599px){html{scroll-padding-bottom:96px}}
+@media(min-width:600px){
+  .fi-wrap{--fi-stage:max(280px,min(700px,calc(100vh - 48px)))}
+  @supports(height:100svh){.fi-wrap{--fi-stage:max(280px,min(700px,calc(100svh - 48px)))}}
+  .fi-in{display:grid;grid-template-columns:minmax(0,1.02fr) minmax(0,1fr);gap:clamp(20px,3.6vw,48px);max-width:1200px;margin:0 auto;padding:24px clamp(16px,2.4vw,24px);align-items:start}
+  .fi-stage{border-radius:20px;box-shadow:0 14px 34px rgb(17 24 39/.12)}
+  .fi-buy{padding:8px 0 0;gap:20px}
+  .fi-head{display:grid;gap:8px}.fi-wrap .fi-title{font-size:30px}.fi-wrap .fi-price{font-size:28px}
+  .fi-wrap .fi-strip{display:grid;grid-template-columns:repeat(5,minmax(0,76px));gap:10px;overflow:visible;margin:0;padding:5px}
+  .fi-wrap .fi-strip span{height:auto;aspect-ratio:.9}
+  .fi-dots{display:block}.fi-dots>div{display:flex;flex-wrap:wrap;gap:4px;margin-inline-start:-6px}.fi-dots span{width:32px;height:32px;box-shadow:none}
+  .fi-dots input:checked+span{box-shadow:0 0 0 4px var(--fi-ground),0 0 0 6px var(--fi-ink)}
+  .fi-bar{position:static;padding:0}
+}
+@media(min-width:600px) and (pointer:fine){.fi-wrap .fi-arrow{display:block}}
+@media(prefers-reduced-motion:reduce){.fi-wrap *{transition:none!important}}
+</style>
+<div class="fi-wrap" data-fi>
+  <script type="application/json" class="fi-data">
+  {
+    "handle": {{ product.handle | json }},
+    "options": {{ product.options | json }},
+    "start": {{ product.selected_or_first_available_variant.id | json }},
+    "store": {{ product.metafields.fashinto.prints.value | json }},
+    "variants": [
+      {%- for variant in product.variants -%}
+        {%- assign photo = variant.image | default: product.featured_image -%}
+        {
+          "id": {{ variant.id }},
+          "options": {{ variant.options | json }},
+          "ok": {{ variant.available | json }},
+          "price": {{ variant.price | money_without_trailing_zeros | json }},
+          "photo": {% if photo %}{{ photo | image_url: width: 1200 | json }}{% else %}""{% endif %}
+        }{%- unless forloop.last -%},{%- endunless -%}
+      {%- endfor -%}
+    ]
+  }
+  </script>
+  <div class="fi-in">
+    <section class="fi-stage" dir="ltr" aria-label="The piece">
+      <div class="fi-colors" tabindex="0" role="group" aria-label="Photo. Left and right arrows change the print, up and down arrows change the color.">
+        <div class="fi-deck">
+          <div class="fi-view">
+            <div class="fi-photo">
+              <div class="fi-coats"></div>
+              <div class="fi-prints" tabindex="-1"></div>
+              <div class="fi-cords"></div>
+            </div>
+            <div class="fi-rail" role="radiogroup" aria-label="Color"></div>
+          </div>
+        </div>
+      </div>
+      <button class="fi-arrow fi-prev" type="button" aria-label="Print before">‹</button>
+      <button class="fi-arrow fi-next" type="button" aria-label="Next print">›</button>
+      <div class="fi-hint" aria-hidden="true"><span>↔ Print</span><span>↕ Color</span></div>
+    </section>
+
+    <section class="fi-buy">
+      <div class="fi-head">
+        <h1 class="fi-title">{{ product.title | escape }}</h1>
+        <p class="fi-price">{{ product.selected_or_first_available_variant.price | money_without_trailing_zeros }}</p>
+      </div>
+      <fieldset class="fi-which"><legend>Print <b class="fi-print-name"></b></legend><div class="fi-strip" dir="ltr"></div></fieldset>
+      <fieldset class="fi-dots"><legend>Color <b class="fi-color-name"></b></legend><div></div></fieldset>
+      <fieldset class="fi-sizes"><legend>Size <b class="fi-size-name"></b></legend><div></div></fieldset>
+      <div class="fi-bar">
+        {%- form 'product', product, class: 'fi-form' -%}
+          <input type="hidden" name="id" value="{{ product.selected_or_first_available_variant.id }}">
+          <input type="hidden" name="quantity" value="1">
+          <input type="hidden" name="properties[Print]" value="" disabled>
+          <button class="fi-add" type="submit">Add to cart</button>
+        {%- endform -%}
+      </div>
+      <p class="fi-said" role="status"></p>
+      <div class="fi-text">{{ product.description }}</div>
+    </section>
+  </div>
+  <p class="fi-sr fi-live" aria-live="polite"></p>
+</div>
+<script>
+(() => {
+  const start = (wrap) => {
+    if (wrap.fiOn) return;
+    wrap.fiOn = true;
+    const $ = (name) => wrap.querySelector('.fi-' + name);
+    const data = JSON.parse($('data').textContent);
+    const sort = (word) => data.options.findIndex((name) => name.toLowerCase().includes(word));
+    const C = sort('olo'), Z = sort('ize');
+    const of = (variant, option) => (option < 0 ? '' : variant.options[option]);
+    const all = (option) => [...new Set(data.variants.map((variant) => of(variant, option)))];
+    const store = data.store || {}, prints = store.prints || [], cloth = store.colors || {};
+    const colors = all(C).map((name) => ({
+      name,
+      hex: (cloth[name] || [])[0] || '#8c9099',
+      ink: (cloth[name] || [])[1] || '#f4f2ec',
+      photo: (data.variants.find((variant) => of(variant, C) === name && variant.photo) || { photo: '' }).photo,
+    }));
+    const sizes = all(Z);
+    const stage = $('stage'), box = $('colors'), row = $('prints'), photo = $('photo'), hint = $('hint'), said = $('said'), form = $('form');
+    const calm = matchMedia('(prefers-reduced-motion:reduce)'), touch = matchMedia('(pointer:coarse)'), two = matchMedia('(min-width:600px)');
+    const make = (tag, name, into) => { const el = document.createElement(tag); if (name) el.className = name; if (into) into.append(el); return el };
+    const within = (value, list) => Math.max(0, Math.min(list.length - 1, value));
+
+    // What is chosen, and the size of the box as it was last measured.
+    let color = 0, print = 0, size = sizes.length === 1 ? 0 : -1, H = 1, W = 1, step = 1;
+
+    // Kept for a refresh or a way back to the page; a link can say ?print=
+    const KEY = 'fi:' + data.handle;
+    const first = data.variants.find((variant) => variant.id === data.start) || data.variants[0];
+    const asked = new URLSearchParams(location.search);
+    let kept = null;
+    try { kept = JSON.parse(sessionStorage.getItem(KEY)) } catch {}
+    const known = (list, name, other) => { const at = list.indexOf(name); return at < 0 ? other : at };
+    const names = colors.map((one) => one.name), marks = prints.map((one) => one.name);
+    color = known(names, asked.get('variant') || !kept ? of(first, C) : kept.color, known(names, of(first, C), 0));
+    print = known(marks, asked.get('print') || (kept && kept.print), 0);
+    size = known(sizes, asked.get('variant') ? of(first, Z) : kept && kept.size, size);
+
+    // The photos of the colors, the prints, and the ways to choose.
+    const coat = (into, one) => { const el = make('div', 'fi-coat', into), img = make('img', '', el); img.alt = ''; img.draggable = false; img.decoding = 'async'; return { el, img, src: one.photo } };
+    const layers = colors.map((one) => [coat($('coats'), one), coat($('cords'), one)]);
+    const show = (at) => layers[at] && layers[at].forEach(({ img, src }) => { if (src && !img.src) img.src = src });
+    show(color);
+    const later = () => colors.forEach((_, at) => show(at));
+    if (document.readyState === 'complete') setTimeout(later, 200); else addEventListener('load', () => setTimeout(later, 200), { once: true });
+    const mask = (el, url) => el.style.setProperty('--fi-m', `url(${JSON.stringify(url || '')})`);
+    prints.forEach((one) => mask(make('i', '', make('div', 'fi-slide', row)), one.image));
+    colors.forEach((_, at) => { make('div', 'fi-stop', $('deck')).style.top = `calc(var(--fi-stage)*${at})` });
+    $('deck').style.height = `calc(var(--fi-stage)*${colors.length})`;
+    const id = Math.random().toString(36).slice(2);
+    const radios = (name, into, list, dress, pick) => list.map((label, at) => {
+      const hold = make('label', '', into), input = make('input', 'fi-sr', hold), face = make('span', '', hold);
+      Object.assign(input, { type: 'radio', name: `fi-${name}-${id}`, value: at, autocomplete: 'off' });
+      input.setAttribute('aria-label', label);
+      dress(face, at);
+      input.addEventListener('click', () => pick(at));
+      return input;
+    });
+    const dot = (face, at) => face.style.setProperty('--fi-c', colors[at].hex);
+    const rails = radios('rail', $('rail'), names, dot, (at) => go(at, print));
+    const dots = radios('dots', $('dots').querySelector('div'), names, dot, (at) => go(at, print));
+    const tiles = radios('strip', $('strip'), marks, (face, at) => mask(face, prints[at].image), (at) => go(color, at));
+    const boxes = radios('size', $('sizes').querySelector('div'), sizes, (face, at) => { face.textContent = sizes[at] }, (at) => { size = at; said.textContent = ''; tell() });
+    $('which').hidden = prints.length === 0;
+    $('sizes').hidden = Z < 0;
+    if (colors.length < 2) { $('rail').hidden = $('dots').hidden = true; $('rail').style.display = $('dots').style.display = 'none' }
+
+    const variant = (c, s) => data.variants.find((one) => (C < 0 || of(one, C) === names[c]) && (Z < 0 || of(one, Z) === sizes[s]));
+
+    // While a finger is between two colors, the next one is painted over the
+    // piece from the bottom up: the piece itself stays where it is.
+    const paint = () => {
+      if (H < 2) return;
+      let at = Math.max(0, Math.min(colors.length - 1, box.scrollTop / H));
+      if (Math.abs(at - Math.round(at)) < .004) at = Math.round(at);
+      const i = Math.floor(at), f = at - i, cut = (1 - f) * H - photo.offsetTop, tall = photo.offsetHeight;
+      show(i); if (f > 0) show(i + 1);
+      layers.forEach((pair, k) => pair.forEach(({ el }) => {
+        el.style.visibility = k === i || (k === i + 1 && f > 0) ? 'visible' : 'hidden';
+        el.style.clipPath = k === i + 1 && f > 0 ? `inset(${Math.max(0, cut)}px 0 0 0)` : 'none';
+      }));
+      row.style.setProperty('--fi-a', colors[i].ink);
+      row.style.setProperty('--fi-b', colors[within(i + 1, colors)].ink);
+      row.style.setProperty('--fi-cut', f > 0 ? `${cut - tall * .3275}px` : '100%');
+    };
+
+    // Everything written on the page about what is chosen.
+    let loud = 0;
+    const tell = (changed) => {
+      const c = colors[color], p = prints[print];
+      $('print-name').textContent = p ? p.name : '';
+      $('color-name').textContent = c.name;
+      $('size-name').textContent = size < 0 ? '' : sizes[size];
+      wrap.style.setProperty('--fi-now', c.hex); wrap.style.setProperty('--fi-nowink', c.ink);
+      for (const [list, at] of [[rails, color], [dots, color], [tiles, print], [boxes, size]]) list.forEach((input, k) => { input.checked = k === at });
+      boxes.forEach((input, s) => { const one = variant(color, s); input.classList.toggle('fi-gone', !one || !one.ok); input.setAttribute('aria-label', sizes[s] + (one && one.ok ? '' : ', sold out')) });
+      $('prev').setAttribute('aria-disabled', print === 0); $('next').setAttribute('aria-disabled', print >= prints.length - 1);
+      const now = size < 0 ? data.variants.find((one) => (C < 0 || of(one, C) === c.name)) : variant(color, size);
+      if (now) $('price').textContent = now.price;
+      const gone = size < 0 ? !boxes.some((_, s) => (variant(color, s) || {}).ok) : !now || !now.ok;
+      $('add').setAttribute('aria-disabled', gone);
+      $('add').textContent = gone ? 'Sold out' : 'Add to cart';
+      const strip = $('strip'), tile = strip.children[print];
+      if (tile) strip.scrollTo({ left: tile.offsetLeft - (strip.clientWidth - tile.offsetWidth) / 2, behavior: calm.matches ? 'auto' : 'smooth' });
+      try { sessionStorage.setItem(KEY, JSON.stringify({ color: c.name, print: p && p.name, size: sizes[size] })) } catch {}
+      if (!changed) return;
+      said.textContent = '';
+      hint.textContent = [c.name, p && p.name].filter(Boolean).join(' · ');
+      clearTimeout(loud);
+      loud = setTimeout(() => { $('live').textContent = `${c.name}${p ? `, print ${p.name}` : ''}` }, 600);
+    };
+
+    // The choice follows the finger, except on the way to something that was
+    // tapped (aim), and while the box has another size than was measured.
+    let aim = 0;
+    const stale = () => { const now = box.getBoundingClientRect(); return Math.abs(now.height - H) > .4 || Math.abs(now.width - W) > .4 };
+    const there = () => Math.abs(box.scrollTop - color * H) < 1.5 && Math.abs(row.scrollLeft - print * step) < 1.5;
+    const free = () => { clearTimeout(aim); aim = 0 };
+    const read = () => {
+      if (stale()) return;
+      if (aim) { if (there()) free(); return }
+      const c = within(Math.round(box.scrollTop / H), colors), p = prints.length ? within(Math.round(row.scrollLeft / step), prints) : 0;
+      if (c !== color || p !== print) { color = c; print = p; tell(true) }
+    };
+    const put = (behavior) => {
+      if (Math.abs(box.scrollTop - color * H) > 1) box.scrollTo({ top: color * H, behavior });
+      if (Math.abs(row.scrollLeft - print * step) > 1) row.scrollTo({ left: print * step, behavior });
+    };
+    const go = (c, p) => {
+      c = within(c, colors); p = prints.length ? within(p, prints) : 0;
+      const changed = c !== color || p !== print;
+      color = c; print = p;
+      free();
+      aim = setTimeout(() => { aim = 0; put('instant'); paint() }, 1500);
+      put(calm.matches ? 'instant' : 'smooth');
+      tell(changed);
+    };
+    let busy = false;
+    box.addEventListener('scroll', () => { if (!busy) { busy = true; requestAnimationFrame(() => { busy = false; if (!stale()) { paint(); read() } }) } }, { passive: true });
+    row.addEventListener('scroll', read, { passive: true });
+    box.addEventListener('touchstart', free, { passive: true });
+
+    // The photo fills the box; in a low box the top of the hood stays in it,
+    // and the print is always in it whole.
+    const fit = () => {
+      ({ height: H, width: W } = box.getBoundingClientRect());
+      const pw = Math.max(W, H / 1.25);
+      step = pw * .5;
+      photo.style.setProperty('--fi-pw', `${pw}px`);
+      photo.style.setProperty('--fi-top', `${Math.max(H - pw * 1.25, Math.min(0, 10 - pw * 1.25 * .085))}px`);
+      // In a low box: a shorter row of colors, and the words out of the print's way.
+      $('rail').style.setProperty('--fi-row', `${Math.max(28, Math.min(40, Math.floor((H - 24) / colors.length)))}px`);
+      hint.classList.toggle('fi-up', photo.offsetTop + pw * .727 + 54 > H);
+      free(); put('instant'); paint(); tell();
+    };
+    // A whole number of pixels high. On a phone it is measured again only when
+    // the width changes: the bars of the browser come and go all the time.
+    let wide = 0;
+    const measure = () => {
+      wide = document.documentElement.clientWidth;
+      wrap.style.removeProperty('--fi-stage');
+      const high = Math.round(box.getBoundingClientRect().height);
+      if (high > 0) wrap.style.setProperty('--fi-stage', `${high}px`);
+      fit();
+    };
+    addEventListener('resize', () => { if (!touch.matches || document.documentElement.clientWidth !== wide) measure() });
+    new ResizeObserver(() => { if (Math.abs(box.getBoundingClientRect().width - W) > .4) measure() }).observe(wrap);
+    if (document.readyState !== 'complete') addEventListener('load', measure, { once: true });
+
+    // With the page scrolled down, a finger on the photo moves the page back first.
+    const lock = () => { box.style.overflowY = stage.getBoundingClientRect().top < -8 ? 'hidden' : '' };
+    addEventListener('scroll', lock, { passive: true });
+
+    $('prev').onclick = () => go(color, print - 1);
+    $('next').onclick = () => go(color, print + 1);
+    box.addEventListener('keydown', (e) => {
+      if (e.target !== box || e.altKey || e.ctrlKey || e.metaKey) return;
+      const by = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] }[e.key];
+      if (by) { e.preventDefault(); go(color + by[0], print + by[1]) }
+    });
+
+    // A mouse wheel: one turn is one color (sideways: one print). Past the
+    // first and the last color the page scrolls as always. A trackpad goes on
+    // sending for a while after a push: only a new push counts again.
+    let turned = 0, last = 0, before = 0;
+    stage.addEventListener('wheel', (e) => {
+      const side = Math.abs(e.deltaX) > Math.abs(e.deltaY) || e.shiftKey, by = Math.sign(side ? e.deltaX || e.deltaY : e.deltaY);
+      if (e.ctrlKey || !by || (!side && !two.matches)) return;
+      const now = e.timeStamp, big = Math.abs(side ? e.deltaX || e.deltaY : e.deltaY) * [1, 33, 400][e.deltaMode];
+      const fresh = now - last > 140, notch = big >= 100 && big >= before, push = big > before * 1.4 + 4;
+      last = now; before = big;
+      const list = side ? prints : colors, next = (side ? print : color) + by;
+      if (next < 0 || next >= list.length) { if (side || now - turned < 500) e.preventDefault(); return }
+      e.preventDefault();
+      if (now - turned > (fresh ? 180 : notch ? 260 : push ? 450 : Infinity)) { turned = now; side ? go(color, next) : go(next, print) }
+    }, { passive: false });
+
+    // Dragging with a mouse (a finger scrolls by itself).
+    let held = null;
+    box.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button === 0 && !e.target.closest('.fi-rail')) held = { x: e.clientX, y: e.clientY, color, print, way: '' };
+    });
+    const drop = (e) => {
+      if (!held) return;
+      const { way, color: c, print: p, x, y } = held;
+      held = null;
+      if (!way) return;
+      box.classList.remove('fi-drag');
+      const far = !e || e.clientX === undefined ? 0 : way === 'x' ? (x - e.clientX) / step : (y - e.clientY) / H;
+      const by = Math.abs(far) < .1 ? 0 : Math.sign(far) * Math.max(1, Math.round(Math.abs(far)));
+      way === 'x' ? go(c, p + by) : go(c + by, p);
+      setTimeout(() => { if (!held) box.style.scrollSnapType = row.style.scrollSnapType = '' }, 700);
+    };
+    addEventListener('pointermove', (e) => {
+      if (!held) return;
+      if (!(e.buttons & 1)) return drop(e);
+      const dx = e.clientX - held.x, dy = e.clientY - held.y;
+      if (!held.way && Math.hypot(dx, dy) > 6) { held.way = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y'; free(); box.classList.add('fi-drag'); box.style.scrollSnapType = row.style.scrollSnapType = 'none' }
+      if (held.way === 'x') row.scrollLeft = held.print * step - dx;
+      if (held.way === 'y') box.scrollTop = held.color * H - dy;
+    });
+    addEventListener('pointerup', drop); addEventListener('pointercancel', drop); addEventListener('blur', () => drop());
+
+    // Into the cart, with the print written on it.
+    const say = (text) => { said.textContent = text; said.scrollIntoView({ block: 'nearest', behavior: calm.matches ? 'auto' : 'smooth' }) };
+    let adding = false;
+    form.addEventListener('submit', async (e) => {
+      const c = colors[color], p = prints[print], one = size < 0 ? null : variant(color, size);
+      if (adding || !one || !one.ok) e.preventDefault();
+      if (adding) return;
+      if (size < 0) { $('sizes').scrollIntoView({ block: 'center', behavior: calm.matches ? 'auto' : 'smooth' }); said.textContent = 'Choose a size first.'; return }
+      const what = [c.name, sizes[size]].filter(Boolean).join(', ');
+      if (!one || !one.ok) return say(`${what} is sold out. Choose another size or color.`);
+      form.elements.id.value = one.id;
+      const field = form.querySelector('[name="properties[Print]"]');
+      field.disabled = !p; field.value = p ? p.name : '';
+      const shop = window.Shopify && window.Shopify.actions;
+      if (!shop || !shop.updateCart) return; // the form itself goes to the cart
+      e.preventDefault();
+      adding = true;
+      $('add').textContent = 'Adding…';
+      try {
+        const answer = await shop.updateCart({ lines: [{ merchandiseId: String(one.id), quantity: 1, attributes: p ? [{ key: 'Print', value: p.name }] : [] }] });
+        const no = ((answer && answer.userErrors) || []).map((error) => error.message).join(' ');
+        if (no) say(no);
+        else {
+          say(`Added: ${what}${p ? `, print ${p.name}` : ''}.`);
+          Promise.resolve(shop.openCart && shop.openCart()).catch(() => { location.href = '/cart' });
+        }
+      } catch { HTMLFormElement.prototype.submit.call(form) }
+      adding = false;
+      $('add').textContent = 'Add to cart';
+    });
+
+    measure();
+    lock();
+  };
+  const every = () => document.querySelectorAll('[data-fi]').forEach(start);
+  every();
+  document.addEventListener('shopify:section:load', every);
+})();
+</script>
+{{ product | structured_data }}

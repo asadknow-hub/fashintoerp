@@ -5,12 +5,14 @@ import { after } from "next/server";
 import { pagesChanged } from "@/lib/changed";
 import { ShopifyError } from "@/lib/shopify/client";
 import { createInStore, finishPhotos, mayCreateProducts, planProduct, type ProductPlan } from "@/lib/shopify/products";
+import { sendPrints } from "@/lib/shopify/prints";
 import { runJobs } from "@/lib/shopify/push";
 import type { ActionState } from "@/components/action-form";
 import { db, type Tx } from "@/db";
 import {
   orderItems,
   productMedia,
+  prints,
   products,
   shopifyVariantLinks,
   stockCountLines,
@@ -25,6 +27,7 @@ import { audit, productSubject } from "@/lib/audit";
 import { requireUser } from "@/lib/auth";
 import { amount, isUuid, optional, text, variantLabel, wholeNumber } from "@/lib/format";
 import { inFolder, isOurUrl, removeFile, sameStore } from "@/lib/media";
+import { ownAddress } from "@/lib/own-address";
 import { openOrders, shelfHeld } from "@/lib/shelf";
 import { cleanTag } from "@/lib/media-rules";
 import { offerTotal } from "@/lib/offer";
@@ -298,7 +301,9 @@ export async function discardUpload(url: string, thumbUrl?: string | null): Prom
     .from(productMedia)
     .where(or(inArray(productMedia.url, both), inArray(productMedia.thumbUrl, both)))
     .limit(1);
-  if (!attached) {
+  // (Nor to a print.)
+  const [print] = await db.select({ id: prints.id }).from(prints).where(inArray(prints.url, both)).limit(1);
+  if (!attached && !print) {
     await removeFile(url);
     if (thumbUrl) await removeFile(thumbUrl);
   }
@@ -498,10 +503,13 @@ export async function createInShopify(productId: string, shown: string): Promise
   pagesChanged();
   if ("error" in result) return { error: result.error };
   const made = result;
-  // Shopify fetches the photos meanwhile: looked at in the background.
+  const site = await ownAddress();
+  // Shopify fetches the photos meanwhile: looked at in the background. So
+  // are the prints, for a product whose customers choose one.
   after(async () => {
     await runJobs(50).catch(() => {});
     await finishPhotos(productId, made);
+    if (site) await sendPrints(productId, site);
   });
   return { ok: made.ok };
 }

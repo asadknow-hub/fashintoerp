@@ -415,7 +415,8 @@ export default async function ShopifyPage(props: PageProps<"/settings/shopify">)
                       <td data-label="Items → ERP" className="td text-xs">
                         {one.lines.map((line, index) => (
                           <span key={index} className="block">
-                            {line.quantity} × {line.title} →{" "}
+                            {line.quantity} × {line.title}
+                            {line.print ? ` (${line.print} print)` : ""} →{" "}
                             {line.erpItem ? <span className="text-emerald-700">{line.erpItem}</span> : <span className="font-semibold text-rose-700">not mapped</span>}
                           </span>
                         ))}

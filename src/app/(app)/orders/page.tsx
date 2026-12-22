@@ -37,6 +37,7 @@ import {
   orderOfOwnAwb,
   ownAwbNumber,
   phoneTerms,
+  pieceWords,
   sortSizes,
   variantLabel,
 } from "@/lib/format";
@@ -530,6 +531,8 @@ export default async function OrdersPage({
           product: products.name,
           size: variants.size,
           color: variants.color,
+          print: orderItems.print,
+          printed: products.printed,
         })
         .from(orderItems)
         .innerJoin(variants, eq(variants.id, orderItems.variantId))
@@ -548,6 +551,9 @@ export default async function OrdersPage({
       ? await waitingForStock()
       : new Map<string, { missing: number }[]>());
   const contents = new Map<string, { pieces: number; products: Map<string, string[]> }>();
+  const toPack = new Set(
+    rows.filter((row) => ["new", "confirmed", "packed"].includes(row.status)).map((row) => row.id),
+  );
   // (The same size and color on two lines of an order is said once: a line
   // is split in two when only some of its pieces are returned or exchanged.)
   const counted = new Map<string, Map<string, Map<string, number>>>();
@@ -557,7 +563,8 @@ export default async function OrdersPage({
     contents.set(line.orderId, entry);
     const byProduct = counted.get(line.orderId) ?? new Map<string, Map<string, number>>();
     const kinds = byProduct.get(line.product) ?? new Map<string, number>();
-    const kind = [line.size, line.color].filter(Boolean).join(" ");
+    // (A print still to be chosen is said while the order can be packed.)
+    const kind = pieceWords({ ...line, printed: line.printed && toPack.has(line.orderId) });
     kinds.set(kind, (kinds.get(kind) ?? 0) + line.quantity);
     byProduct.set(line.product, kinds);
     counted.set(line.orderId, byProduct);

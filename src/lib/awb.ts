@@ -3,7 +3,7 @@ import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { db, type Tx } from "@/db";
 import { customers, deliveryCompanies, orderItems, orders, products, variants } from "@/db/schema";
 import { writeCsv } from "@/lib/csv-write";
-import { formatMoney, orderName, phoneCore } from "@/lib/format";
+import { formatMoney, orderName, phoneCore, pieceWords } from "@/lib/format";
 import { DEFAULT_COUNTRY } from "@/lib/locations";
 import { type Cell, writeXlsx } from "@/lib/xlsx-write";
 
@@ -122,6 +122,7 @@ export async function itemsInside(tx: Tx | typeof db, orderIds: string[]) {
       product: products.name,
       size: variants.size,
       color: variants.color,
+      print: orderItems.print,
     })
     .from(orderItems)
     .innerJoin(variants, eq(variants.id, orderItems.variantId))
@@ -133,7 +134,7 @@ export async function itemsInside(tx: Tx | typeof db, orderIds: string[]) {
     const byProduct = inside.get(line.orderId) ?? new Map<string, Map<string, number>>();
     const pieces = byProduct.get(line.product) ?? new Map<string, number>();
     // "S Black", as the orders list writes it.
-    const label = [line.size, line.color].filter(Boolean).join(" ");
+    const label = pieceWords(line);
     pieces.set(label, (pieces.get(label) ?? 0) + line.quantity);
     byProduct.set(line.product, pieces);
     inside.set(line.orderId, byProduct);
@@ -147,6 +148,26 @@ export async function itemsInside(tx: Tx | typeof db, orderIds: string[]) {
     );
   }
   return said;
+}
+
+// Which of these orders hold a piece that is printed to order and nobody
+// knows its print yet: such a parcel can't be packed.
+export async function printToChoose(tx: Tx | typeof db, orderIds: string[]) {
+  if (orderIds.length === 0) return new Set<string>();
+  const rows = await tx
+    .selectDistinct({ orderId: orderItems.orderId })
+    .from(orderItems)
+    .innerJoin(variants, eq(variants.id, orderItems.variantId))
+    .innerJoin(products, eq(products.id, variants.productId))
+    .where(
+      and(
+        inArray(orderItems.orderId, orderIds),
+        eq(products.printed, true),
+        sql`${orderItems.print} is null`,
+        sql`${orderItems.backState} is null`,
+      ),
+    );
+  return new Set(rows.map((row) => row.orderId));
 }
 
 export type AwbOrder = {
@@ -202,10 +223,9 @@ export async function newOrders(tx: Tx | typeof db, options: { ids?: string[]; l
   // do it to the same orders at once.
   const found = await (options.lock ? query.for("update", { of: orders }) : query);
   if (found.length === 0) return [];
-  const inside = await itemsInside(
-    tx,
-    found.map((order) => order.id),
-  );
+  const ids = found.map((order) => order.id);
+  const inside = await itemsInside(tx, ids);
+  const unprinted = await printToChoose(tx, ids);
   return found.map((order): AwbOrder => {
     const name = orderName(order.ref, order.number);
     const items = inside.get(order.id) ?? "";
@@ -222,7 +242,9 @@ export async function newOrders(tx: Tx | typeof db, options: { ids?: string[]; l
           ? `It goes to ${order.country}, outside the UAE.`
           : !order.phone
             ? "It has no mobile number."
-            : null;
+            : unprinted.has(order.id)
+              ? "Its print is not chosen yet: ask the customer, then set it on the order."
+              : null;
     const area = order.area?.trim() ?? "";
     const city = order.city?.trim() ?? "";
     // The street, building and flat, as one line.

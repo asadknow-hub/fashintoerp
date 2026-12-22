@@ -17,6 +17,7 @@ import { IntentLink as Link } from "@/components/intent-link";
 import { useRouter } from "next/navigation";
 import { useActionState, useEffect, useRef, useState, useTransition } from "react";
 import { Modal } from "@/components/modal";
+import { PrintPicker, type PrintChoice } from "@/components/prints";
 import { pieceCost } from "@/lib/offer";
 import { askShortAgain } from "../../riders/actions";
 import { deleteOrder, editOrder, editOrderItems, markRefund, settleItem } from "../actions";
@@ -845,6 +846,8 @@ export type EditorProduct = {
   price2: number | null;
   price3: number | null;
   price4: number | null;
+  // Printed to order: each piece has a print chosen by the customer.
+  printed: boolean;
   variants: { id: string; size: string | null; color: string | null; price: number; stock: number }[];
 };
 
@@ -852,6 +855,7 @@ type EditorLine = {
   key: number;
   productId: string;
   variantId: string;
+  print: string | null;
   quantity: string;
   // Empty means "the product's own price"; a typed price is used as it is.
   unitPrice: string;
@@ -877,6 +881,7 @@ export function ItemsEditor({
   currency,
   cod,
   products,
+  prints,
   lines,
   missing,
   sentOut,
@@ -887,6 +892,8 @@ export function ItemsEditor({
   currency: string;
   cod: number;
   products: EditorProduct[];
+  // The prints offered on the products that are printed to order.
+  prints: PrintChoice[];
   // Per size and color: how many of the pieces this order holds are not on
   // the shelf (the order was taken for more than there were).
   missing: Record<string, number>;
@@ -898,7 +905,7 @@ export function ItemsEditor({
   // What the order holds now. A price that is the product's own is passed
   // as null, so it keeps following the product's multi-piece prices.
   // `was`: the product's prices on the day of the order, for such a line.
-  lines: { variantId: string; quantity: number; unitPrice: number | null; was?: LineWas }[];
+  lines: { variantId: string; print: string | null; quantity: number; unitPrice: number | null; was?: LineWas }[];
 }) {
   const [open, setOpen] = useState(false);
   const [result, save, saving] = useActionState(editOrderItems.bind(null, orderId), null);
@@ -912,6 +919,7 @@ export function ItemsEditor({
       key: index,
       productId: productOfVariant(line.variantId)?.id ?? "",
       variantId: line.variantId,
+      print: line.print,
       quantity: String(line.quantity),
       unitPrice: line.unitPrice === null ? "" : line.unitPrice.toFixed(2),
       was: line.was,
@@ -1023,6 +1031,7 @@ export function ItemsEditor({
                     quantity: Number(line.row.quantity),
                     unitPrice: line.unit,
                     discount: line.discount,
+                    print: line.product!.printed || line.row.print ? line.row.print : null,
                   })),
               )}
             />
@@ -1048,7 +1057,7 @@ export function ItemsEditor({
                     aria-label="Product"
                     value={row.productId}
                     onChange={(event) =>
-                      change(row.key, { productId: event.target.value, variantId: "", unitPrice: "" })
+                      change(row.key, { productId: event.target.value, variantId: "", print: null, unitPrice: "" })
                     }
                     className="input"
                   >
@@ -1099,6 +1108,16 @@ export function ItemsEditor({
                   >
                     <Trash2 className="size-4" />
                   </button>
+                  {(product?.printed || row.print) && (
+                    <div className="sm:col-span-6">
+                      <PrintPicker
+                        prints={prints}
+                        value={row.print}
+                        color={variant?.color}
+                        onChange={(chosen) => change(row.key, { print: chosen })}
+                      />
+                    </div>
+                  )}
                   {short && variant && (
                     <p data-edit-short className="text-xs font-semibold text-amber-800 sm:col-span-6">
                       Only {available(variant)} of this {available(variant) === 1 ? "is" : "are"} in
@@ -1117,6 +1136,7 @@ export function ItemsEditor({
                       key: Math.max(-1, ...current.map((row) => row.key)) + 1,
                       productId: products.length === 1 ? products[0].id : "",
                       variantId: "",
+                      print: null,
                       quantity: "1",
                       unitPrice: "",
                     },

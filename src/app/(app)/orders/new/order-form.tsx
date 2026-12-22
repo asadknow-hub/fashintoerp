@@ -50,6 +50,7 @@ import {
   localPhone,
   formatMoney,
   keepPlainDigits,
+  pieceWords,
   samePhone,
   variantLabel,
   zeroFirst,
@@ -59,6 +60,7 @@ import { COUNTRIES, DEFAULT_COUNTRY, UAE_AREAS, UAE_CITIES } from "@/lib/locatio
 import { type HeldPiece, piecesOf, piecesPicked } from "@/lib/held";
 import { pieceCost } from "@/lib/offer";
 import { pinHref, readPin } from "@/lib/pin";
+import { PrintPicker, type PrintChoice } from "@/components/prints";
 import { PiecePicker } from "../order-actions";
 import type { PinAddress } from "@/lib/pin-address";
 import {
@@ -91,6 +93,8 @@ export type OrderProduct = {
   price4: number | null;
   // Orders for it stop at zero: no order for pieces that are not in stock.
   stop: boolean;
+  // Printed after the order comes in: the customer chooses the print.
+  printed: boolean;
   colors: (string | null)[];
   sizes: (string | null)[];
   variants: OrderVariant[];
@@ -103,6 +107,8 @@ type Row = {
   productId: string;
   color: string | null | undefined;
   size: string | null | undefined;
+  // The print chosen, for a product that is printed to order.
+  print?: string | null;
   quantity: string;
   // Only used once someone types their own price; until then the price
   // comes from the product and follows how many pieces are ordered.
@@ -841,6 +847,8 @@ type Props = {
   // Who is signed in: their unfinished order is kept under their own name.
   userId: string;
   products: OrderProduct[];
+  // The prints offered on the products that are printed to order.
+  prints: PrintChoice[];
   currency: string;
   timezone: string;
   // Lines offered under "Instruction". The box itself starts empty.
@@ -906,6 +914,7 @@ export function OrderForm(props: Props) {
 function Editor({
   userId,
   products,
+  prints,
   currency,
   timezone,
   instructions,
@@ -1254,6 +1263,9 @@ function Editor({
     const usual = variant ? variant.price : null;
     const priceText = row.priceTyped ? row.unitPrice : usual !== null ? usual.toFixed(2) : "";
     const price = Number(priceText);
+    // (A print kept in an unfinished order may not be offered any more.)
+    const print =
+      product?.printed && row.print && prints.some((one) => one.name === row.print) ? row.print : null;
     const problem = !product
       ? null
       : !variant
@@ -1262,7 +1274,9 @@ function Editor({
           ? "quantity"
           : !priceText.trim() || !Number.isFinite(price) || price < 0
             ? "price"
-            : null;
+            : product.printed && !print
+              ? "print"
+              : null;
     // How many of this line's pieces are not in stock. The order can still
     // be taken: it is only said, clearly, here and on the order afterwards.
     const lack =
@@ -1293,6 +1307,7 @@ function Editor({
       price,
       priceText,
       usual,
+      print,
       problem,
       lack,
       others,
@@ -1316,12 +1331,10 @@ function Editor({
   for (const line of lines) {
     if (!line.product || !line.variant || line.quantity === null) continue;
     const pieces = contents.get(line.product.name) ?? new Map();
-    const piece = pieces.get(line.variant.id) ?? {
-      label: [line.variant.size, line.variant.color].filter(Boolean).join(" "),
-      quantity: 0,
-    };
+    const key = `${line.variant.id} ${line.print ?? ""}`;
+    const piece = pieces.get(key) ?? { label: pieceWords({ ...line.variant, print: line.print }), quantity: 0 };
     piece.quantity += line.quantity;
-    pieces.set(line.variant.id, piece);
+    pieces.set(key, piece);
     contents.set(line.product.name, pieces);
   }
   const written = [...contents]
@@ -1443,6 +1456,8 @@ function Editor({
           ? ([...(line?.querySelectorAll<HTMLSelectElement>("select") ?? [])].find(
               (select) => !select.disabled && select.value === "",
             ) ?? null)
+          : problem === "print"
+            ? (line?.querySelector<HTMLElement>("[data-prints] button") ?? null)
           : problem === "price"
             ? (line?.querySelector<HTMLElement>('input[aria-label="Unit Price"]') ?? null)
             : (line?.querySelector<HTMLElement>('input[aria-label="Quantity"]') ?? null);
@@ -1697,6 +1712,7 @@ function Editor({
             quantity: line.quantity,
             unitPrice: line.price,
             discount: line.discount,
+            print: line.print,
           })),
         )}
       />
@@ -2125,7 +2141,7 @@ function Editor({
             <div className="mt-2 space-y-2">
               {lines.map((line, index) => {
                 const { row, product, variant, quantity, free, price, priceText, usual } = line;
-                const { problem, lack, others, discount, lineTotal, offerPieces } = line;
+                const { print, problem, lack, others, discount, lineTotal, offerPieces } = line;
                 // Not (all) in stock: said in amber, and the order can go ahead.
                 const warn = lack > 0;
                 return (
@@ -2157,6 +2173,7 @@ function Editor({
                               // One color (or size) only: nothing to choose.
                               color: picked.colors.length === 1 ? picked.colors[0] : undefined,
                               size: picked.sizes.length === 1 ? picked.sizes[0] : undefined,
+                              print: null,
                             })
                           }
                         />
@@ -2301,6 +2318,18 @@ function Editor({
                         <Trash2 className="size-4" />
                       </button>
                     </div>
+
+                    {/* Printed to order: which print goes on it. */}
+                    {product?.printed && (
+                      <div className="mt-2 md:pl-10">
+                        <PrintPicker
+                          prints={prints}
+                          value={print}
+                          color={row.color}
+                          onChange={(chosen) => update(row.key, { print: chosen })}
+                        />
+                      </div>
+                    )}
 
                     {/* What the stock says about this line. */}
                     {problem === "choose" && (

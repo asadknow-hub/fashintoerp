@@ -65,8 +65,21 @@ export function ageShort(ms: number) {
   return `${Math.floor(minutes / (24 * 60))} d`;
 }
 
-export function variantLabel(v: { size: string | null; color: string | null }) {
-  return [v.size, v.color].filter(Boolean).join(" / ") || "One size";
+// A piece in words: its size and color, and the print that goes on it when
+// one was chosen ("M / Black / GZM print"). With `printed` (the product is
+// printed to order) a print that is still to be asked for is said as well:
+// for the lists people pack from.
+type Piece = { size: string | null; color: string | null; print?: string | null; printed?: boolean | null };
+const printWords = (v: Piece) => (v.print ? `${v.print} print` : v.printed ? "print not chosen" : null);
+export function variantLabel(v: Piece) {
+  return [v.size, v.color, printWords(v)].filter(Boolean).join(" / ") || "One size";
+}
+
+// The same as it is written among other words ("M Black (GZM print)").
+// Empty when there is nothing to tell the pieces of the product apart.
+export function pieceWords(v: Piece) {
+  const print = printWords(v);
+  return [v.size, v.color, print && `(${print})`].filter(Boolean).join(" ");
 }
 
 // Small helpers for reading form fields safely.

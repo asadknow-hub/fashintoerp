@@ -16,6 +16,7 @@ import { manages } from "@/lib/roles";
 import { isUuid, orderName, sortSizes } from "@/lib/format";
 import { heldPieces } from "@/lib/held-pieces";
 import { nextRefNumber } from "@/lib/order-ref";
+import { offeredPrints } from "@/lib/prints";
 import { getPrefs } from "@/lib/settings";
 import { OrderForm, type OrderProduct } from "./order-form";
 import { Fresh } from "@/components/fresh";
@@ -45,6 +46,7 @@ export default async function NewOrderPage({
         price: variants.price,
         stock: variants.stock,
         stopAtZero: products.stopAtZero,
+        printed: products.printed,
         photo: sql<string | null>`(
           select coalesce(${productMedia.thumbUrl}, ${productMedia.url}) from ${productMedia}
           where ${productMedia.productId} = ${products.id}
@@ -98,6 +100,7 @@ export default async function NewOrderPage({
       price4: row.price4 === null ? null : Number(row.price4),
       // Orders for it stop at zero, for the one looking (not for Owners).
       stop: row.stopAtZero && !manages(user.role),
+      printed: row.printed,
       colors: [],
       sizes: [],
       variants: [],
@@ -174,6 +177,7 @@ export default async function NewOrderPage({
         nextRef={nextRef}
         header={header}
         products={catalog}
+        prints={await offeredPrints()}
         defaults={{
           name: original?.name ?? param("name"),
           phone: original?.phone ?? param("phone"),

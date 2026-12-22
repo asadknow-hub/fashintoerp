@@ -12,8 +12,9 @@ export function proxy(request: NextRequest) {
 
 export const config = {
   // (The home-screen icon and its description are asked for without the
-  // session, by the phone itself: they stay open.)
+  // session, by the phone itself: they stay open. So do the pictures of the
+  // first prints: the online store fetches them from here.)
   matcher: [
-    "/((?!login|setup|recover|api|_next/static|_next/image|favicon.ico|icon.svg|manifest.webmanifest|icons/).*)",
+    "/((?!login|setup|recover|api|_next/static|_next/image|favicon.ico|icon.svg|manifest.webmanifest|icons/|prints/).*)",
   ],
 };

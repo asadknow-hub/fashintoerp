@@ -29,6 +29,7 @@ export async function heldPieces(
     price_4: string | null;
     size: string | null;
     color: string | null;
+    print: string | null;
     sku: string;
     quantity: number;
     unit_price: string;
@@ -43,7 +44,7 @@ export async function heldPieces(
     select
       i.id, i.order_id, up.depth, o.number, o.tracking_number as ref,
       p.name as product, p.id as product_id, i.own_price, i.price_2, i.price_3, i.price_4,
-      v.size, v.color, v.sku,
+      v.size, v.color, i.print, v.sku,
       i.quantity, i.unit_price, i.discount
     from up
     join orders o on o.id = up.id
@@ -137,6 +138,7 @@ export async function markComingBack(
       orderId: line.orderId,
       variantId: line.variantId,
       quantity: line.quantity - taken,
+      print: line.print,
       unitPrice: line.unitPrice,
       discount: (Number(line.discount) - discountBack).toFixed(2),
       unitCost: line.unitCost,

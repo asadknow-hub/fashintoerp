@@ -160,11 +160,18 @@ export const products = pgTable("products", {
   // "On Shopify": no means the online store is sent 0 pieces of this product
   // (so it can't be bought there); orders that still arrive are imported.
   onShopify: boolean("on_shopify").notNull().default(true),
+  // "Customers choose a print": it is kept plain and printed after the order
+  // comes in, with one of the prints below. Stock counts the plain pieces.
+  printed: boolean("printed").notNull().default(false),
   // The moment "Create in Shopify" was pressed, while it is being made there
   // (two presses never make it twice), and what is still to do by hand about
   // its photos there.
   shopifySendingAt: timestamp("shopify_sending_at", { withTimezone: true }),
   shopifyNote: text("shopify_note"),
+  // The prints as they were last given to the store for it (their names and
+  // pictures), and why that did not work the last time, if it didn't.
+  shopifyPrints: text("shopify_prints"),
+  shopifyPrintsNote: text("shopify_prints_note"),
   createdAt: createdAt(),
 }).enableRLS();
 
@@ -217,6 +224,23 @@ export const productMedia = pgTable(
   },
   (t) => [index("product_media_product_idx").on(t.productId, t.createdAt)],
 ).enableRLS();
+
+// The prints a customer can choose from (see products.printed), the same for
+// every product that has them. The picture is a see-through PNG: only its
+// shape counts, the ink is light on dark colors and dark on light ones. One
+// that is no longer offered is switched off, and stays on the orders it is on.
+export const prints = pgTable("prints", {
+  id: id(),
+  name: text("name").notNull().unique(),
+  url: text("url").notNull(),
+  active: boolean("active").notNull().default(true),
+  position: integer("position").notNull().default(0),
+  // The picture as the online store holds it (made there once, when a
+  // product with prints is created or its prints are sent).
+  shopifyFileId: text("shopify_file_id"),
+  shopifyUrl: text("shopify_url"),
+  createdAt: createdAt(),
+}).enableRLS();
 
 export const stockReason = pgEnum("stock_reason", [
   "opening",
@@ -1072,6 +1096,10 @@ export const orderItems = pgTable(
       .notNull()
       .references(() => variants.id),
     quantity: integer("quantity").notNull(),
+    // The print chosen for these pieces, by its name, for a product that is
+    // printed after the order comes in (products.printed). Empty on such a
+    // product: it still has to be asked for.
+    print: text("print"),
     unitPrice: money("unit_price").notNull(),
     // Taken off this line by a multi-piece price, so the line comes to
     // quantity × unit price − discount.

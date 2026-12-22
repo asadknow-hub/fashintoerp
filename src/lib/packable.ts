@@ -19,6 +19,10 @@ export type OpenLine = {
   product: string;
   size: string | null;
   color: string | null;
+  // The print that goes on them, and whether the product is printed to
+  // order (then one has to be chosen before it can be packed).
+  print: string | null;
+  printed: boolean;
   quantity: number;
   // How many of these were on the shelf for it at its turn.
   left: number;
@@ -48,6 +52,8 @@ export async function openOrdersToPack(): Promise<OpenOrderPack[]> {
     product: string | null;
     size: string | null;
     color: string | null;
+    print: string | null;
+    printed: boolean | null;
     stock: number | null;
     quantity: number | null;
   }>(sql`
@@ -62,6 +68,8 @@ export async function openOrdersToPack(): Promise<OpenOrderPack[]> {
       p.name as product,
       v.size,
       v.color,
+      i.print,
+      p.printed,
       v.stock,
       sum(i.quantity)::int as quantity
     from orders o
@@ -71,10 +79,10 @@ export async function openOrdersToPack(): Promise<OpenOrderPack[]> {
     left join products p on p.id = v.product_id
     where o.status in ('new', 'confirmed', 'packed')
       and o.dispatched_at is null
-    group by o.id, c.name, v.id, p.id
+    group by o.id, c.name, v.id, p.id, i.print
     order by
       (o.status <> 'new' or o.awb_exported_at is not null or o.own_awb_at is not null) desc,
-      o.created_at, o.number, p.name, v.color nulls first, v.size nulls first, v.id
+      o.created_at, o.number, p.name, v.color nulls first, v.size nulls first, v.id, i.print nulls first
   `);
 
   const open = new Map<string, OpenOrderPack>();
@@ -99,6 +107,8 @@ export async function openOrdersToPack(): Promise<OpenOrderPack[]> {
       product: row.product ?? "",
       size: row.size,
       color: row.color,
+      print: row.print,
+      printed: row.printed === true,
       quantity,
       left: 0,
     });
@@ -108,7 +118,13 @@ export async function openOrdersToPack(): Promise<OpenOrderPack[]> {
 
   for (const order of open.values()) {
     if (order.packed) continue;
-    for (const line of order.lines) line.left = Math.max(0, shelf.get(line.variantId) ?? 0);
+    // (The same size and color with two prints takes from the same pile.)
+    const mine = new Map<string, number>();
+    for (const line of order.lines) {
+      const before = mine.get(line.variantId) ?? 0;
+      line.left = Math.max(0, (shelf.get(line.variantId) ?? 0) - before);
+      mine.set(line.variantId, before + line.quantity);
+    }
     order.enough = order.lines.every((line) => line.left >= line.quantity);
     if (!order.enough) continue;
     for (const line of order.lines) {

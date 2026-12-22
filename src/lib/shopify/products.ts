@@ -2,7 +2,7 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { and, asc, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { auditLog, productMedia, products, settings, shopifyState, shopifyVariantLinks, variants } from "@/db/schema";
+import { auditLog, prints, productMedia, products, settings, shopifyState, shopifyVariantLinks, variants } from "@/db/schema";
 import { formatMoney, sortSizes } from "@/lib/format";
 import { getPrefs } from "@/lib/settings";
 import { shopifyConfig } from "./config";
@@ -204,6 +204,14 @@ export async function planProduct(productId: string): Promise<Full | null> {
   if (usable.length > MOST_PHOTOS) notes.push(`Only the first ${MOST_PHOTOS} photos are sent.`);
   if (product.price2 !== null || product.price3 !== null || product.price4 !== null) {
     notes.push("The prices for 2, 3 or 4 pieces are not sent: the store gets the price of one piece.");
+  }
+  if (product.printed) {
+    const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(prints).where(eq(prints.active, true));
+    notes.push(
+      n > 0
+        ? `Customers choose one of ${n} ${n === 1 ? "print" : "prints"}: the prints are sent too, and the product uses the store's page called "print".`
+        : "Customers should choose a print, but none is offered: add one under Prints on this page.",
+    );
   }
   if (state?.locationId && state.inventoryMode !== "live") {
     notes.push("Sending stock to Shopify is not switched on: the pieces are right when it is made, and do not follow the ERP after that.");

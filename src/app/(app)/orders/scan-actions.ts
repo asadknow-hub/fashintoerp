@@ -5,6 +5,7 @@ import { db } from "@/db";
 import { customers, orders } from "@/db/schema";
 import { audit, orderSubject } from "@/lib/audit";
 import { requireDesk } from "@/lib/auth";
+import { printToChoose } from "@/lib/awb";
 import { pagesChanged } from "@/lib/changed";
 import { orderName, orderOfOwnAwb } from "@/lib/format";
 import type { Scanned } from "@/lib/scan";
@@ -63,6 +64,8 @@ export async function scanPack(codeTyped: string): Promise<Scanned> {
       };
     } else if (order.packedAt) {
       done = { note: `${who} is already packed${order.packedByName ? ` (by ${order.packedByName})` : ""}.`, name };
+    } else if ((await printToChoose(tx, [order.id])).has(order.id)) {
+      done = { error: `${who}: the print is not chosen yet. Ask the customer, then set it on the order.`, name };
     } else {
       // (Packed or on hold, never both: the hold ends here.)
       const held = order.packHoldAt !== null;

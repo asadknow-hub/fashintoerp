@@ -13,6 +13,7 @@ import {
   orderItems,
   orderNotes,
   orders,
+  prints,
   products,
   shipperRefClaims,
   users,
@@ -37,6 +38,7 @@ import {
   optional,
   orderName,
   phoneCore,
+  pieceWords,
   samePhone,
   text,
   upTo,
@@ -221,7 +223,14 @@ async function refuseUsedRef(tx: Tx, ref: string, exceptOrderId?: string) {
   }
 }
 
-type Line = { variantId: string; quantity: number; unitPrice: string; discount: string };
+type Line = {
+  variantId: string;
+  quantity: number;
+  unitPrice: string;
+  discount: string;
+  // The print chosen for it, on a product that is printed to order.
+  print: string | null;
+};
 const lineTotal = (line: Line) =>
   line.quantity * Number(line.unitPrice) - Number(line.discount);
 
@@ -260,9 +269,10 @@ function readLines(form: FormData): Line[] | null {
     if (!Number.isFinite(discount) || discount < 0 || discount > quantity * price + 0.005) {
       return null;
     }
+    const print = upTo(60, String(item?.print ?? "")) || null;
     // The same item twice at the same price is one line; at different
-    // prices (one of them a gift, say) it stays two.
-    const key = `${variantId}|${price.toFixed(2)}`;
+    // prices (one of them a gift, say), or with another print, it stays two.
+    const key = `${variantId}|${price.toFixed(2)}|${print ?? ""}`;
     const existing = merged.get(key);
     if (existing) {
       existing.quantity += quantity;
@@ -273,10 +283,47 @@ function readLines(form: FormData): Line[] | null {
         quantity,
         unitPrice: price.toFixed(2),
         discount: discount.toFixed(2),
+        print,
       });
     }
   }
   return [...merged.values()];
+}
+
+// The prints on the lines, set right against the products and the list of
+// prints: a product that is not printed to order carries none, and a print
+// has to be one that is offered (or, on an order that is edited, one that
+// was on it already).
+async function checkPrints(
+  tx: Tx,
+  lines: Line[],
+  found: { id: string; name: string; size: string | null; color: string | null; printed: boolean }[],
+  before: { variantId: string; print: string | null }[] | null,
+) {
+  if (!lines.some((line) => line.print) && !found.some((item) => item.printed)) return;
+  const offered = await tx.select({ name: prints.name, active: prints.active }).from(prints);
+  const known = new Set([
+    ...offered.filter((one) => one.active).map((one) => one.name),
+    ...(before ?? []).flatMap((one) => one.print ?? []),
+  ]);
+  for (const line of lines) {
+    const item = found.find((one) => one.id === line.variantId);
+    if (!item) continue;
+    // (A piece that has a print keeps it, whatever the product is now.)
+    if (!item.printed && !before?.some((one) => one.variantId === line.variantId && one.print === line.print)) {
+      line.print = null;
+      continue;
+    }
+    if (line.print && !known.has(line.print)) {
+      throw new StockError(`The ${line.print} print is no longer offered. Pick another one for ${item.name} · ${variantLabel(item)}.`);
+    }
+    // An order that came in without its print (from the online store) can
+    // have its other items changed before the customer has been asked. A
+    // print that was there is never dropped by a screen that didn't send it.
+    if (!line.print && !before?.some((one) => one.variantId === line.variantId && !one.print)) {
+      throw new StockError(`Choose the print for ${item.name} · ${variantLabel(item)}.`);
+    }
+  }
 }
 
 // "Add a gift": what it is, and its size when it has one. Nothing when the
@@ -437,6 +484,7 @@ export async function createOrder(
           name: products.name,
           archived: products.archived,
           stopAtZero: products.stopAtZero,
+          printed: products.printed,
         })
         .from(variants)
         .innerJoin(products, eq(products.id, variants.productId))
@@ -452,6 +500,7 @@ export async function createOrder(
           throw new StockError(`${item.name} is no longer on sale. Take it off the order.`);
         }
       }
+      await checkPrints(tx, lines, found, null);
       // An order can be taken for pieces that are not in stock: the stock
       // number then goes below zero by what is owed, and the order says so.
 
@@ -1051,6 +1100,7 @@ export async function findDuplicates(): Promise<DuplicateGroup[]> {
       orderId: orderItems.orderId,
       variantId: orderItems.variantId,
       quantity: orderItems.quantity,
+      print: orderItems.print,
       product: products.name,
       size: variants.size,
       color: variants.color,
@@ -1071,7 +1121,8 @@ export async function findDuplicates(): Promise<DuplicateGroup[]> {
   const inside = new Map<string, { pieces: Map<string, number>; said: Map<string, number> }>();
   for (const line of lines) {
     const entry = inside.get(line.orderId) ?? { pieces: new Map(), said: new Map() };
-    entry.pieces.set(line.variantId, (entry.pieces.get(line.variantId) ?? 0) + line.quantity);
+    const piece = `${line.variantId} ${line.print ?? ""}`;
+    entry.pieces.set(piece, (entry.pieces.get(piece) ?? 0) + line.quantity);
     const label = `${line.product} ${variantLabel(line)}`.trim();
     entry.said.set(label, (entry.said.get(label) ?? 0) + line.quantity);
     inside.set(line.orderId, entry);
@@ -1295,7 +1346,7 @@ export async function lookUpOrders(typed: string, where: string = "all"): Promis
   const words = q.split(" ").filter(Boolean).slice(0, 8);
   // (The description written out from the items is not saved: the items
   // themselves are looked in.)
-  const items = sql<string | null>`(select string_agg(concat_ws(' ', p.name, v.color, v.size), ', ')
+  const items = sql<string | null>`(select string_agg(concat_ws(' ', p.name, v.color, v.size, i.print), ', ')
     from order_items i join variants v on v.id = i.variant_id join products p on p.id = v.product_id
     where i.order_id = ${orders.id})`;
   // Each place words are looked in: what it is called, and which field it is part of.
@@ -1413,12 +1464,14 @@ export async function sameOrderLately(phoneTyped: string, itemsTyped: string) {
     return null;
   }
   if (!Array.isArray(raw)) return null;
+  // (The same piece with another print is another piece.)
   const pieces = new Map<string, number>();
   for (const item of raw) {
     const variantId = String(item?.variantId ?? "");
     const quantity = Number(item?.quantity);
     if (!isUuid(variantId) || !Number.isInteger(quantity) || quantity < 1) return null;
-    pieces.set(variantId, (pieces.get(variantId) ?? 0) + quantity);
+    const key = `${variantId} ${upTo(60, String(item?.print ?? ""))}`;
+    pieces.set(key, (pieces.get(key) ?? 0) + quantity);
   }
   if (pieces.size === 0) return null;
   const customer = await customerWithPhone(db, phone);
@@ -1436,8 +1489,8 @@ export async function sameOrderLately(phoneTyped: string, itemsTyped: string) {
         sql`${orders.exchangeOfId} is null`,
         sql`${orders.createdAt} > now() - interval '3 days'`,
         sql`(
-          select string_agg(t.v || ':' || t.q, ',' order by t.v) from (
-            select i.variant_id::text as v, sum(i.quantity)::text as q
+          select string_agg(t.v || ':' || t.q, ',' order by t.v collate "C") from (
+            select i.variant_id::text || ' ' || coalesce(i.print, '') as v, sum(i.quantity)::text as q
             from order_items i where i.order_id = ${orders.id} group by 1
           ) t
         ) = ${said}`,
@@ -2356,7 +2409,7 @@ export async function settleItem(
       settled = {
         orderId: order.id,
         subject: `Order ${orderName(order.ref, order.number)}`,
-        piece: `${item.quantity} × ${[piece?.size, piece?.color].filter(Boolean).join(" ")}`,
+        piece: `${item.quantity} × ${piece ? pieceWords({ ...piece, print: item.print }) : ""}`,
         short,
       };
     });
@@ -2929,6 +2982,7 @@ export async function editOrderItems(
           price4: products.price4,
           name: products.name,
           stopAtZero: products.stopAtZero,
+          printed: products.printed,
         })
         .from(variants)
         .innerJoin(products, eq(products.id, variants.productId))
@@ -2937,6 +2991,7 @@ export async function editOrderItems(
         .orderBy(variants.id)
         .for("update", { of: variants });
       if (found.length !== touched.length) throw new StockError("One of the items no longer exists.");
+      await checkPrints(tx, lines, found, before);
       const name = orderName(order.ref, order.number);
       for (const item of found) {
         // Pieces that came back into stock are no longer out with the
@@ -2971,7 +3026,9 @@ export async function editOrderItems(
       const listWas = new Map(before.map((item) => [item.variantId, item]));
       const listNow = new Map(found.map((item) => [item.id, item]));
       const pricesOf = (line: Line) => {
-        const was = listWas.get(line.variantId);
+        const was =
+          before.find((item) => item.variantId === line.variantId && item.print === line.print) ??
+          listWas.get(line.variantId);
         if (!was) return pricesThatDay(line, listNow.get(line.variantId));
         // Its price was changed by hand in this edit: it is outside them now.
         const retyped = Math.abs(Number(line.unitPrice) - Number(was.unitPrice)) > 0.004;
@@ -3014,18 +3071,24 @@ export async function editOrderItems(
       // In the order the lines were on the order, not the order the database
       // happened to return them.
       const byId = new Map(found.map((item) => [item.id, item]));
-      const said = (list: Map<string, number>) =>
-        [...list]
-          .filter(([, quantity]) => quantity > 0)
-          .map(([id, quantity]) => {
-            const item = byId.get(id);
-            return `${quantity} ${[item?.size, item?.color].filter(Boolean).join(" ")}`;
-          })
-          .join(", ");
+      const said = (list: { variantId: string; quantity: number; print: string | null }[]) => {
+        const pieces = new Map<string, { what: string; quantity: number }>();
+        for (const line of list) {
+          const item = byId.get(line.variantId);
+          const key = `${line.variantId} ${line.print ?? ""}`;
+          const piece = pieces.get(key) ?? {
+            what: item ? pieceWords({ size: item.size, color: item.color, print: line.print }) : "",
+            quantity: 0,
+          };
+          piece.quantity += line.quantity;
+          pieces.set(key, piece);
+        }
+        return [...pieces.values()].map((piece) => `${piece.quantity} ${piece.what}`).join(", ");
+      };
       log = {
         subject: `Order ${name}`,
-        before: said(had),
-        after: said(wants),
+        before: said(before),
+        after: said(lines),
         cod:
           (Number(order.codAmount) === Number(codAmount)
             ? ""

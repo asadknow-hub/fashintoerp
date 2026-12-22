@@ -185,6 +185,43 @@ and press **Create in Shopify** (Owner / System Admin only).
   version of the app, approved on the store), then **Test the connection**.
   Also needs `SHOPIFY_STORE_WRITES=on`.
 
+## Products whose customers choose a print
+
+A plain piece that is printed after the order comes in (a hoodie, say): the
+customer picks the print on the product's page, and every order says it.
+
+In the ERP, on the product's page, under **Prints** (Owner / System Admin):
+
+- **Customers choose: Yes / No.** Stock stays one number for each size and
+  color (the plain pieces). An order of it has to say its print before it can
+  be packed.
+- **Change the prints**: one list for all such products. Add one (a PNG with
+  a see-through background), switch one off, or move one up. The first one is
+  the one the shop's page opens with.
+- **The shop's page**: the code to paste into Shopify, with the steps.
+- **Send to the shop**: gives the store the prints as they are now. Nothing of
+  the list reaches the store until it is pressed (a product just made with
+  **Create in Shopify** gets them at once). The box says when the store is behind.
+
+In Shopify, **once, before the first Send to the shop** (and again after
+publishing another theme): Online Store → Edit theme → Products → Create
+template, named **print**, based on *Default product*. Hide *Product
+information*, add a section *Custom Liquid*, paste the code, move it to the
+top, save. While the template is not there, such a product shows on the usual
+product page, where nobody can choose a print.
+
+- The print comes with the item of the order, as its property **Print**. One
+  the ERP does not know, or none (bought through a quick-add button, say), does
+  not hold the order: it comes in, a notice is left, and the order says that
+  its print is still to be chosen.
+- Prices, photos, sizes and what is sold out come from the product in the
+  store, so the code is not changed when they change. The photo of each color
+  should be 4:5 (1600 × 2000), with the piece where it is on the first ones:
+  the print is laid over it.
+- What the store is given: the field `fashinto.prints` on the product (the
+  prints with their pictures, and how each color looks), the pictures in its
+  files, and the product's template. Never a price or a stock number.
+
 ## Who owns what
 
 | Field | Owner | How it flows |
@@ -224,7 +261,9 @@ Nothing flows back the way it came, so an update can't bounce between the two.
 - `src/lib/shopify/`: `config` (settings), `client` (API, token, retries),
   `verify` (webhook signature), `mapping`, `orders` (preview, import,
   updates), `push` (stock and fulfillments), `sync` (webhook inbox, look for
-  missed changes).
+  missed changes), `products` (a new product), `prints` (the prints of a
+  product, and its page).
+- `public/shop/print-page.liquid`: the code of the page where a print is chosen.
 - `src/app/api/shopify/webhooks`, `src/app/api/shopify/sync`.
 - `src/app/(app)/settings/shopify/`: the page and its buttons.
 - Tables `shopify_state`, `shopify_variant_links`, `shopify_order_links`,

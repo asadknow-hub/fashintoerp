@@ -1,7 +1,6 @@
 "use server";
 
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
-import { headers } from "next/headers";
 import type { ActionState } from "@/components/action-form";
 import { db } from "@/db";
 import {
@@ -16,6 +15,7 @@ import { audit } from "@/lib/audit";
 import { requireOwner } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
 import { isUuid } from "@/lib/format";
+import { ownAddress } from "@/lib/own-address";
 import { NEEDED_SCOPES, shopifyConfig } from "@/lib/shopify/config";
 import { ShopifyError, shopifyGraphql } from "@/lib/shopify/client";
 import { loadStoreVariants, type StoreLocation } from "@/lib/shopify/mapping";
@@ -263,7 +263,8 @@ export type PreviewOrder = {
   total: number;
   shopifyTotal: number;
   ref: string | null;
-  lines: { title: string; quantity: number; erpItem: string | null }[];
+  // (`print` is missing in a list saved before there were prints.)
+  lines: { title: string; quantity: number; erpItem: string | null; print?: string | null }[];
   blocks: string[];
   warnings: string[];
   already: string | null;
@@ -306,7 +307,7 @@ export async function previewOrders(_state: ActionState, form: FormData): Promis
         total: plan.total,
         shopifyTotal: plan.shopifyTotal,
         ref: plan.ref,
-        lines: plan.lines.map((line) => ({ title: line.title, quantity: line.quantity, erpItem: line.erpItem })),
+        lines: plan.lines.map((line) => ({ title: line.title, quantity: line.quantity, erpItem: line.erpItem, print: line.print })),
         blocks: plan.blocks,
         warnings: plan.warnings,
         already: linked.find((one) => one.id === order.id)?.state ?? null,
@@ -433,12 +434,9 @@ export async function sendAllStock(): Promise<ActionState> {
 // the store's notifications: no order, product or stock is changed.)
 export async function registerWebhooks(): Promise<ActionState> {
   const user = await requireOwner();
-  const head = await headers();
-  const host = head.get("x-forwarded-host") ?? head.get("host") ?? "";
-  const proto = head.get("x-forwarded-proto") ?? "https";
-  const local = /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host);
-  if (!host || (proto !== "https" && !local)) return { error: "Open the system at its https address to do this." };
-  const uri = `${local ? proto : "https"}://${host}/api/shopify/webhooks`;
+  const site = await ownAddress();
+  if (!site) return { error: "Open the system at its https address to do this." };
+  const uri = `${site}/api/shopify/webhooks`;
   try {
     const { data } = await shopifyGraphql<{ webhookSubscriptions: { nodes: { id: string; topic: string; uri: string }[] } }>(
       `query ErpHooks { webhookSubscriptions(first: 50) { nodes { id topic uri } } }`,

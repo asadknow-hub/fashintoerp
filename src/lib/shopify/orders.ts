@@ -7,6 +7,7 @@ import {
   orderItems,
   orderNotes,
   orders,
+  prints,
   products,
   shopifyOrderLinks,
   shopifyState,
@@ -55,6 +56,7 @@ export const ORDER_FIELDS = `
       variant { id }
       originalUnitPriceSet { shopMoney { amount } }
       discountAllocations { allocatedAmountSet { shopMoney { amount } } }
+      customAttributes { key value }
     }
   }
 `;
@@ -98,6 +100,9 @@ export type ShopifyOrder = {
       variant: { id: string } | null;
       originalUnitPriceSet: Money;
       discountAllocations: { allocatedAmountSet: Money }[];
+      // What the customer chose beside the size and color: the print.
+      // (Missing in older stand-ins.)
+      customAttributes?: { key: string; value: string | null }[];
     }[];
   };
 };
@@ -144,6 +149,12 @@ function knownArea(city: string, value: string) {
 }
 
 const AREA_MISSING = "The area could not be read from the address: set it on the order.";
+const PRINT_MISSING =
+  "The print is not known for all its pieces: ask the customer, then set it on the order with Edit items.";
+
+// The print the customer picked on the product page.
+const printPicked = (line: ShopifyOrder["lineItems"]["nodes"][number]) =>
+  words((line.customAttributes ?? []).find((one) => one.key.trim().toLowerCase() === "print")?.value).slice(0, 60);
 
 export type PlanLine = {
   title: string;
@@ -154,6 +165,8 @@ export type PlanLine = {
   shopifyVariantId: string | null;
   variantId: string | null;
   erpItem: string | null;
+  // The print, for a product that is printed to order.
+  print: string | null;
 };
 
 export type Plan = {
@@ -174,6 +187,7 @@ export type Plan = {
   // and no known area is in the street lines): the order comes in without
   // one, with a notice to set it.
   areaMissing: boolean;
+  printMissing: boolean;
   street: string;
   payment: "cod" | "prepaid";
   cod: number;
@@ -195,7 +209,7 @@ export type Plan = {
 
 type VariantMaps = Map<
   string,
-  { state: string; note: string | null; variantId: string | null; label: string | null; archived: boolean; offShopify: boolean; price: string | null }
+  { state: string; note: string | null; variantId: string | null; label: string | null; archived: boolean; offShopify: boolean; printed: boolean; price: string | null }
 >;
 
 // What is known of the store's variants, for the lines of some orders.
@@ -214,6 +228,7 @@ export async function variantMaps(shopifyVariantIds: string[]): Promise<VariantM
       price: variants.price,
       archived: products.archived,
       onShopify: products.onShopify,
+      printed: products.printed,
     })
     .from(shopifyVariantLinks)
     .leftJoin(variants, eq(variants.id, shopifyVariantLinks.variantId))
@@ -229,6 +244,7 @@ export async function variantMaps(shopifyVariantIds: string[]): Promise<VariantM
         label: row.name ? `${row.name} · ${variantLabel(row)} (${row.sku})` : null,
         archived: Boolean(row.archived),
         offShopify: row.onShopify === false,
+        printed: row.printed === true,
         price: row.price,
       },
     ]),
@@ -317,6 +333,8 @@ export async function planOrder(
     options.maps ??
     (await variantMaps(order.lineItems.nodes.map((line) => line.variant?.id).filter((id): id is string => Boolean(id))));
   const lines: PlanLine[] = [];
+  let printMissing = false;
+  const known = order.lineItems.nodes.some(printPicked) ? await db.select({ name: prints.name }).from(prints) : [];
   for (const line of order.lineItems.nodes) {
     if (line.currentQuantity <= 0) continue;
     const unitPrice = money(line.originalUnitPriceSet);
@@ -324,6 +342,16 @@ export async function planOrder(
     // A discount is for all the units first ordered; removed ones take their part with them.
     const discount = Math.round(((allocated * line.currentQuantity) / Math.max(1, line.quantity)) * 100) / 100;
     const map = line.variant ? maps.get(line.variant.id) : undefined;
+    // Which print, by the ERP's own list. A text that is not one of them (or
+    // none at all) never holds the order: it comes in with the print still
+    // to be asked for.
+    const picked = printPicked(line);
+    const print = map?.printed ? (known.find((one) => one.name.toLowerCase() === picked.toLowerCase())?.name ?? null) : null;
+    if (map?.printed && !print) {
+      if (picked) warnings.push(`"${picked}" on "${words(line.name)}" is not a print of the ERP.`);
+      if (!printMissing) warnings.push(PRINT_MISSING);
+      printMissing = true;
+    }
     lines.push({
       title: words(line.name),
       sku: line.sku,
@@ -333,6 +361,7 @@ export async function planOrder(
       shopifyVariantId: line.variant?.id ?? null,
       variantId: map?.variantId ?? null,
       erpItem: map?.variantId ? map.label : null,
+      print,
     });
     if (!line.variant) {
       blocks.push(`"${words(line.name)}" is not a product of the store (a custom item): it can't be mapped.`);
@@ -408,6 +437,7 @@ export async function planOrder(
     city,
     area,
     areaMissing,
+    printMissing,
     street,
     payment,
     cod: payment === "cod" ? outstanding : 0,
@@ -581,6 +611,7 @@ export async function importPlan(plan: Plan): Promise<{ orderId: string } | { he
             orderId: made.id,
             variantId: line.variantId!,
             quantity: line.quantity,
+            print: line.print,
             unitPrice: line.unitPrice.toFixed(2),
             discount: line.discount.toFixed(2),
             unitCost: Number(erp.cost) > 0 ? erp.cost : null,
@@ -603,17 +634,18 @@ export async function importPlan(plan: Plan): Promise<{ orderId: string } | { he
           short: true,
         });
       }
+      const toDo = [plan.areaMissing ? AREA_MISSING : "", plan.printMissing ? PRINT_MISSING : ""].filter(Boolean);
       await tx.insert(orderNotes).values({
         orderId: made.id,
         userName: SYSTEM,
         body:
           `From the online store: Shopify order ${plan.name}.` +
           (plan.note ? `\nCustomer's note: ${plan.note}` : "") +
-          (plan.areaMissing ? `\n${AREA_MISSING}` : ""),
+          toDo.map((one) => `\n${one}`).join(""),
       });
-      // An order that came in without its area is listed on the Shopify page
-      // for someone to look at, until they say it is dealt with.
-      const missing = plan.areaMissing ? { notice: AREA_MISSING, noticeAt: new Date() } : {};
+      // An order that came in without its area or a print is listed on the
+      // Shopify page for someone to look at, until they say it is dealt with.
+      const missing = toDo.length ? { notice: toDo.join(" "), noticeAt: new Date() } : {};
       await tx
         .insert(shopifyOrderLinks)
         .values({ shopifyOrderId: plan.shopifyId, orderId: made.id, state: "imported", ...linkValues(plan), ...missing })
@@ -659,6 +691,14 @@ export async function linkToExisting(order: ShopifyOrder, orderId: string, byNam
       .from(orders)
       .where(eq(orders.id, orderId));
     if (!erp) return { error: "That ERP order no longer exists." };
+    // (Only a print the ERP order does not have yet is taken from the store.)
+    for (const line of plan.lines) {
+      if (!line.print || !line.variantId || plan.lines.some((one) => one !== line && one.variantId === line.variantId)) continue;
+      await tx
+        .update(orderItems)
+        .set({ print: line.print })
+        .where(and(eq(orderItems.orderId, orderId), eq(orderItems.variantId, line.variantId), isNull(orderItems.print)));
+    }
     await tx
       .insert(shopifyOrderLinks)
       .values({ shopifyOrderId: order.id, orderId, state: "imported", ...linkValues(plan) })

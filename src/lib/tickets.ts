@@ -179,13 +179,14 @@ export async function ticketOrders(where: SQL | undefined, limit = 8): Promise<T
         product: products.name,
         size: variants.size,
         color: variants.color,
+        print: orderItems.print,
         quantity: sql<number>`sum(${orderItems.quantity})::int`,
       })
       .from(orderItems)
       .innerJoin(variants, eq(variants.id, orderItems.variantId))
       .innerJoin(products, eq(products.id, variants.productId))
       .where(and(inArray(orderItems.orderId, ids), sql`${orderItems.backState} is null`))
-      .groupBy(orderItems.orderId, products.name, variants.id)
+      .groupBy(orderItems.orderId, products.name, variants.id, orderItems.print)
       .orderBy(products.name, variants.color, variants.size),
     activeTickets(ids),
   ]);

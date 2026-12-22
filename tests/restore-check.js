@@ -159,7 +159,7 @@ const plain = (value) => {
       }
     }
     check(`restore: every row of every table is back as it was (${tables.length} tables, ${rows} rows)`, wrong.length === 0 && rows > 500, wrong.join(" ## "));
-    for (const table of ["orders", "order_items", "customers", "variants", "stock_movements", "audit_log", "rider_runs", "rider_handovers", "users"]) {
+    for (const table of ["orders", "order_items", "customers", "variants", "stock_movements", "audit_log", "rider_runs", "rider_handovers", "users", "prints"]) {
       const [{ n }] = await there.unsafe(`select count(*)::int as n from "${table}"`);
       check(`restore: ${table} came back with rows in it`, n > 0 && n === copy.tables[table].length, `${n} / ${copy.tables[table].length}`);
     }

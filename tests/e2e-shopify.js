@@ -57,6 +57,10 @@ const store = {
   badPhoto: null,
   remark: null,
   levels: new Map(),
+  // The prints: their pictures, and what each product was given.
+  files: [],
+  fields: new Map(),
+  templates: new Map(),
 };
 const cost = { requestedQueryCost: 10, actualQueryCost: 10, throttleStatus: { maximumAvailable: 2000, currentlyAvailable: 1990, restoreRate: 100 } };
 const ALL_SCOPES = [
@@ -230,6 +234,27 @@ function answer(op, vars, query) {
       for (const one of vars.variants) made.variants.find((v) => v.id === one.id).mediaId = one.mediaId;
       return { productVariantsBulkUpdate: { userErrors: [] } };
     }
+    case "ErpPrintFiles": {
+      const made = vars.files.map((f) => ({ id: gid("MediaImage"), source: f.originalSource, alt: f.alt, asked: 0 }));
+      store.files.push(...made);
+      return { fileCreate: { files: made.map(({ id }) => ({ id })), userErrors: [] } };
+    }
+    case "ErpPrintPictures":
+      // (A picture is worked on for a moment first.)
+      return {
+        nodes: vars.ids.map((id) => {
+          const file = store.files.find((f) => f.id === id);
+          return file ? { id, fileStatus: file.asked++ === 0 ? "PROCESSING" : "READY", image: file.asked > 1 ? { url: `https://cdn.shopify.com/${file.source.split("/").pop()}` } : null } : null;
+        }),
+      };
+    case "ErpPrints":
+      for (const one of vars.metafields) store.fields.set(one.ownerId, one);
+      return { metafieldsSet: { userErrors: [] } };
+    case "ErpTemplate":
+      return { product: { templateSuffix: store.templates.get(vars.id) ?? null } };
+    case "ErpProductTemplate":
+      store.templates.set(vars.product.id, vars.product.templateSuffix);
+      return { productUpdate: { userErrors: [] } };
     case "ErpHooks":
       return { webhookSubscriptions: { nodes: store.hooks } };
     case "ErpHook": {
@@ -300,13 +325,14 @@ const stamp = (at) => {
 const V = {}; // the store's variants by our own name
 function storeOrder(n, { name, createdAt, phone, area = "Al Barsha", lines, shipping = 15, paid = false }) {
   const id = `gid://shopify/Order/${R}${n}`;
-  const items = lines.map(([variant, quantity, price, discount = 0]) => ({
+  const items = lines.map(([variant, quantity, price, discount = 0, print]) => ({
     id: gid("LineItem"),
     name: variant ? variant.displayName : "Gift wrapping",
     sku: variant?.sku ?? null,
     quantity,
     currentQuantity: quantity,
     variant: variant ? { id: variant.id } : null,
+    customAttributes: print === undefined ? [] : [{ key: "Print", value: print }],
     originalUnitPriceSet: { shopMoney: { amount: price.toFixed(2) } },
     discountAllocations: discount ? [{ allocatedAmountSet: { shopMoney: { amount: discount.toFixed(2) } } }] : [],
   }));
@@ -417,6 +443,7 @@ const writes = () => store.calls.filter((c) => ["ErpSetStock", "ErpFulfil", "Erp
   sql("delete from shopify_order_links");
   sql("delete from shopify_variant_links");
   sql("delete from shopify_state");
+  sql("delete from order_items where variant_id in (select id from variants where sku like 'SHPN%')");
   sql("delete from stock_movements where variant_id in (select id from variants where sku like 'SHPN%')");
   sql("delete from products where name like 'Shopify New %'");
   sql("insert into products (name, sku, price_2) select 'Shopify Test Tee', 'SHPT', 180 where not exists (select 1 from products where sku = 'SHPT')");
@@ -882,7 +909,9 @@ const writes = () => store.calls.filter((c) => ["ErpSetStock", "ErpFulfil", "Erp
   const sA = madeSend(1);
   madeSend(2);
   madeSend(3, { sku: "SHPT-RED-M" });
-  madeSend(4);
+  const sD = madeSend(4);
+  // (Three of the first four are sent, any three: one with a print and one without are always among them.)
+  sql(`update order_items set print = 'SND' where order_id in ('${sA}', '${sD}')`);
   madeSend(5, { sku: "SHPT-DUP" });
   madeSend(6, { back: true });
   madeSend(7, { country: "Oman" });
@@ -938,6 +967,11 @@ const writes = () => store.calls.filter((c) => ["ErpSetStock", "ErpFulfil", "Erp
       orderInput.transactions[0].amountSet.shopMoney.amount === "114.00" && orderInput.transactions[0].gateway.includes("COD") &&
       orderInput.shippingAddress.countryCode === "AE" && orderInput.shippingAddress.provinceCode === "DU" && orderInput.shippingAddress.address1.startsWith("Villa "),
     JSON.stringify(orderInput).slice(0, 500));
+  const sentLines = sendCalls().map((c) => `${c.vars.order.tags.find((t) => t.startsWith("erp-FOSN"))}:${JSON.stringify(c.vars.order.lineItems[0].properties ?? null)}`);
+  const withPrint = [1, 4].map((n) => `erp-${sendRef(n)}:[{"name":"Print","value":"SND"}]`);
+  const without = [2, 3].map((n) => `erp-${sendRef(n)}:null`);
+  check("shopify send: the print of a piece goes with it, and only then",
+    sentLines.length === 3 && sentLines.every((one) => withPrint.includes(one) || without.includes(one)), sentLines.join(" "));
   check("shopify send: each sent order is kept once, with its Shopify number; its pieces are put in line so the store's stock follows the ERP",
     sql("select count(*) from shopify_exports where state = 'sent' and shopify_name like '#%'") === "3" &&
       sql(`select count(*) from shopify_jobs where kind = 'inventory' and subject_id = '${erp["SHPT-RED-S"]}' and created_at > now() - interval '5 minutes'`) !== "0");
@@ -1229,6 +1263,78 @@ const writes = () => store.calls.filter((c) => ["ErpSetStock", "ErpFulfil", "Erp
     const bagNote = await until(`select shopify_note from products where id = '${bag}'`, (x) => x !== "", 25);
     check("shopify new product: a photo Shopify can't use is said for a product with no colors too", bagNote.includes("could not use one photo"), bagNote);
     store.badPhoto = null;
+
+    /* A product whose customers choose a print. */
+    sql("update prints set shopify_file_id = null, shopify_url = null, active = true");
+    const printed = madeNew("Printed", "SHPNP", [["Black", "BLA"], ["Gray", "GRA"]], ["S", "M"], [["black.jpg", "Main photo", "Black"], ["gray.jpg", "Gallery", "Gray"]]);
+    sql(`update products set printed = true, price_2 = null where id = '${printed}'`);
+    const names = sql("select string_agg(name, ' ' order by position) from prints");
+    await show(printed);
+    const printNote = await plan.locator("[data-plan-notes]").innerText();
+    const printSaid = await make();
+    const printGid = sql(`select max(shopify_product_id) from shopify_variant_links l join variants v on v.id = l.variant_id where v.product_id = '${printed}'`);
+    await until(`select shopify_prints is not null from products where id = '${printed}'`, "t", 60);
+    const given = () => JSON.parse(store.fields.get(printGid)?.value ?? "{}");
+    const field = store.fields.get(printGid) ?? {};
+    check("shopify prints: created in Shopify, the product gets the prints with their pictures, how each color looks, and the page called print",
+      printNote.includes("Customers choose one of 10 prints") && printSaid.includes("as a draft") && field.namespace === "fashinto" && field.key === "prints" && field.type === "json" &&
+        given().prints.map((one) => one.name).join(" ") === names && given().prints.every((one) => one.image === `https://cdn.shopify.com/${one.name.toLowerCase()}.png`) &&
+        JSON.stringify(given().colors.Black) === '["#1a1a1b","#f4f2ec"]' && JSON.stringify(given().colors.Gray) === '["#a8abb1","#161616"]' &&
+        store.templates.get(printGid) === "print" && store.files.length === 10 && store.files.every((one) => one.source.startsWith(BASE + "/prints/")),
+      [printNote, printSaid, JSON.stringify(field), store.templates.get(printGid), store.files.length, sql(`select shopify_prints_note from products where id = '${printed}'`)].join(" / ").slice(0, 900));
+
+    // The list changes: the page says the store is behind, and one press puts it right.
+    const shopLine = main.locator("[data-prints-shop]");
+    const openPrinted = async (state) => {
+      await boss.goto(BASE + "/inventory/" + printed);
+      await main.locator(`[data-prints-shop="${state}"]`).waitFor();
+    };
+    await openPrinted("same");
+    sql("update prints set active = false where name = 'DNE'");
+    sql("update prints set position = 0 where name = 'KHR'");
+    await openPrinted("old");
+    const behind = (await shopLine.innerText()).replace(/\s+/g, " ");
+    const callsBefore = store.calls.filter((c) => c.op === "ErpPrints").length;
+    await main.locator("[data-prints-send]").click();
+    await main.locator('[data-prints-shop="same"]').waitFor({ timeout: 30_000 });
+    check("shopify prints: after a change of the list the page says the shop is behind; Send to the shop puts it right, without making the pictures again",
+      behind.includes("does not have the last changes") && callsBefore === 1 && given().prints.length === 9 && given().prints[0].name === "KHR" && !given().prints.some((one) => one.name === "DNE") && store.files.length === 10,
+      behind + " / " + JSON.stringify(given().prints));
+
+    // Orders with a print come in with it; without one it has to be asked.
+    const theirs = (sku) => store.variants.find((v) => v.sku === sku);
+    const shelf = () => sql("select string_agg(sku || ':' || stock, ' ' order by sku) from variants where sku like 'SHPNP-%'");
+    sql("update variants set stock = 10 where sku like 'SHPNP-%'");
+    sql("update shopify_state set orders_on = true");
+    const oP = storeOrder(31, { lines: [[theirs("SHPNP-BLA-S"), 1, 149, 0, "SND"], [theirs("SHPNP-BLA-S"), 1, 149, 0, " qmr "], [theirs("SHPNP-GRA-M"), 1, 149], [V.redS, 1, 99, 0, "SND"]] });
+    await webhook("orders/create", oP);
+    await until(`select state from shopify_order_links where shopify_order_id = '${oP.id}'`, "imported");
+    const idP = ercOrder(oP.id, "o.id");
+    const linesP = sql(`select string_agg(v.sku || ':' || i.quantity || ':' || coalesce(i.print, 'none'), ' ' order by v.sku, i.print) from order_items i join variants v on v.id = i.variant_id where i.order_id = '${idP}'`);
+    const noticeP = sql(`select coalesce(notice, '') from shopify_order_links where shopify_order_id = '${oP.id}'`);
+    check("shopify prints: an order brings the print of each piece along; one without a print is taken, and a notice says to ask the customer",
+      linesP === "SHPNP-BLA-S:1:QMR SHPNP-BLA-S:1:SND SHPNP-GRA-M:1:none SHPT-RED-S:1:none" && noticeP.includes("The print is not known") && shelf() === "SHPNP-BLA-M:10 SHPNP-BLA-S:8 SHPNP-GRA-M:9 SHPNP-GRA-S:10",
+      [linesP, noticeP, shelf()].join(" / "));
+
+    // The page an order comes from never decides the price or the pieces: a
+    // print the ERP does not know is said, not kept.
+    const oQ = storeOrder(32, { lines: [[theirs("SHPNP-BLA-M"), 1, 149, 0, "<b>NOPE</b>"]] });
+    await webhook("orders/create", oQ);
+    await until(`select state from shopify_order_links where shopify_order_id = '${oQ.id}'`, "imported");
+    check("shopify prints: a print the ERP does not have is not kept, and the order says it is still to choose",
+      sql(`select coalesce(i.print, 'none') from order_items i join shopify_order_links l on l.order_id = i.order_id where l.shopify_order_id = '${oQ.id}'`) === "none" &&
+        sql(`select coalesce(notice, '') from shopify_order_links where shopify_order_id = '${oQ.id}'`).includes("The print is not known"));
+
+    // No longer printed to order: taken away from the store too, once pressed.
+    sql(`update products set printed = false where id = '${printed}'`);
+    await openPrinted("old");
+    const still = (await shopLine.innerText()).replace(/\s+/g, " ");
+    await main.locator("[data-prints-send]").click();
+    await main.locator("[data-prints-shop]").waitFor({ state: "detached", timeout: 30_000 });
+    check("shopify prints: switched off, the shop is given no prints and its usual page back",
+      still.includes("still offers prints") && given().prints.length === 0 && store.templates.get(printGid) === "", still + JSON.stringify(given()));
+    sql("update prints set active = true");
+    sql("update prints set position = 7 where name = 'KHR'");
 
     // Staff have no such button.
     const worker = await signedIn("staff");

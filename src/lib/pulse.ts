@@ -29,7 +29,7 @@ export const riderPulse = (riderId: string) =>
             || (select count(*)::text from order_notes n where n.order_id = o.id and n.for_rider)
             || coalesce(o.city, '') || coalesce(o.area, '') || coalesce(o.street, '') || coalesce(o.phone2, '')
             || coalesce((select c.name || coalesce(c.phone, '') from customers c where c.id = o.customer_id), '')
-            || coalesce((select string_agg(i.variant_id::text || ':' || i.quantity::text, ';' order by i.id) from order_items i where i.order_id = o.id), ''),
+            || coalesce((select string_agg(i.variant_id::text || ':' || i.quantity::text || coalesce(i.print, ''), ';' order by i.id) from order_items i where i.order_id = o.id), ''),
           ',' order by o.id)
         from orders o
         where o.rider_id = ${riderId}
@@ -81,7 +81,7 @@ export const boardPulse = () =>
             || (o.starred_at is not null)::text
             || coalesce(o.city, '') || coalesce(o.area, '') || coalesce(o.street, '') || coalesce(o.phone2, '')
             || coalesce((select c.name || coalesce(c.phone, '') from customers c where c.id = o.customer_id), '')
-            || coalesce((select string_agg(i.variant_id::text || ':' || i.quantity::text, ';' order by i.id) from order_items i where i.order_id = o.id), ''),
+            || coalesce((select string_agg(i.variant_id::text || ':' || i.quantity::text || coalesce(i.print, ''), ';' order by i.id) from order_items i where i.order_id = o.id), ''),
           ',' order by o.id)
         from orders o
         where o.status in ('new', 'confirmed', 'packed', 'shipped')

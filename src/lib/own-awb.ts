@@ -163,6 +163,8 @@ export async function ownAwbLabels(orderIds: string[], timezone: string): Promis
         product: products.name,
         size: variants.size,
         color: variants.color,
+        print: orderItems.print,
+        printed: products.printed,
       })
       .from(orderItems)
       .innerJoin(variants, eq(variants.id, orderItems.variantId))

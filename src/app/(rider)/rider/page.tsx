@@ -149,6 +149,7 @@ export default async function RiderPage() {
           product: products.name,
           size: variants.size,
           color: variants.color,
+          print: orderItems.print,
         })
         .from(orderItems)
         .innerJoin(variants, eq(variants.id, orderItems.variantId))
