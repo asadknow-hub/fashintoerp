@@ -55,7 +55,7 @@ export async function createPayout(input: {
   purpose?: string;
   // For stock or salaries: the bills or the people it pays, with how much
   // for each; together they are the amount.
-  pays?: { key: string; amount: number; month?: string }[];
+  pays?: { key: string; amount: number; month?: string; was?: number; done?: boolean }[];
 }): Promise<ActionState> {
   const user = await requireOwner();
   const side = input?.side;
@@ -149,7 +149,11 @@ export async function createPayout(input: {
       };
     });
   } catch (err) {
-    if (err instanceof Refused || err instanceof PayRefused) return { error: err.message };
+    if (err instanceof Refused || err instanceof PayRefused) {
+      // (What is behind the form is drawn again, as it is now.)
+      pagesChanged();
+      return { error: err.message };
+    }
     throw err;
   }
   const done = made as Made | null;
@@ -177,7 +181,7 @@ export async function createPayout(input: {
 // thing, and not all of the money yet.
 export async function matchPayout(
   payoutId: string,
-  typed: { key: string; amount: number; month?: string }[],
+  typed: { key: string; amount: number; month?: string; was?: number; done?: boolean }[],
 ): Promise<ActionState> {
   const user = await requireOwner();
   if (!isUuid(String(payoutId))) return { error: "That payout no longer exists." };

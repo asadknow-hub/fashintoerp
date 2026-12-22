@@ -30,6 +30,11 @@ export function shortWhy(reason: string | null, note: string | null) {
 
 const cents = (value: number) => Math.round(value * 100) / 100;
 
+// What an Owner said the customer paid to the office another way.
+type Answered = { riderShortDecision: string | null; riderShortAmount: string | number | null };
+export const paidToOffice = (order: Answered) =>
+  order.riderShortDecision === "paid" ? Number(order.riderShortAmount ?? 0) : 0;
+
 // How much is missing on an order (0: nothing, or it is decided).
 export function missingCash(order: {
   payment: string;
@@ -40,8 +45,7 @@ export function missingCash(order: {
   riderShortAmount: string | number | null;
 }) {
   if (order.riderCash === null || (order.payment !== "cod" && order.exchangeOfId === null)) return 0;
-  const settled = order.riderShortDecision === "paid" ? Number(order.riderShortAmount ?? 0) : 0;
-  return Math.max(0, cents(Number(order.codAmount) - Number(order.riderCash) - settled));
+  return Math.max(0, cents(Number(order.codAmount) - Number(order.riderCash) - paidToOffice(order)));
 }
 
 // Nothing was decided yet (or the cash was changed since).
@@ -51,8 +55,28 @@ export const shortUndecided = {
   riderShortByName: null,
   riderShortAt: null,
 };
+// The cash of an order was corrected afterwards: what an Owner said was for
+// the old amount, so it is asked again. Only what the customer paid to the
+// office another way is still paid, as long as that much is still missing.
+export function shortAfterCash(order: Answered & { codAmount: string | number }, cash: string | number) {
+  const paid = paidToOffice(order);
+  return paid > 0 && cents(Number(order.codAmount) - Number(cash) - paid) >= 0 ? {} : shortUndecided;
+}
 // The delivery it was about is not this one any more.
 export const noShort = { ...shortUndecided, riderShortReason: null, riderShortNote: null };
+
+// Of the orders a rider owes cash for (the latest first), the ones behind
+// what they still hold from earlier trips: as many as make up that sum.
+export function owedFor<T extends { amount: string | null }>(orders: T[], held: number): T[] {
+  const picked: T[] = [];
+  let left = cents(held);
+  for (const one of orders) {
+    if (left < 0.01) break;
+    picked.push(one);
+    left = cents(left - Number(one.amount ?? 0));
+  }
+  return picked;
+}
 
 // What was decided, for the order's page and the rider.
 export function shortDecided(decision: string | null, amount: string | number | null, currency: string) {

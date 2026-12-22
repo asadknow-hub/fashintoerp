@@ -71,7 +71,8 @@ export default async function PayoutsPage() {
       .from(salaryPayments)
       .where(isNotNull(salaryPayments.payoutId))
       .orderBy(salaryPayments.number),
-    salaryPeople(todayIn(timezone)),
+    // (Also who left: their last salary is often paid as they go.)
+    salaryPeople(todayIn(timezone), db, { everyone: true }),
     typedSalaries(),
   ]);
   const stockOf = new Map(bills.filter((bill) => bill.kind === "stock").map((bill) => [bill.id, bill]));
@@ -91,9 +92,9 @@ export default async function PayoutsPage() {
     purpose: row.purpose,
     paid: [
       ...paidBy
-        .filter((one) => one.payoutId === row.id && one.stockId)
+        .filter((one) => one.payoutId === row.id)
         .map((one) => {
-          const bill = stockOf.get(one.stockId!);
+          const bill = one.stockId ? stockOf.get(one.stockId) : undefined;
           const part = bill && bill.total - Number(one.amount) >= 0.01 ? ` (${money(one.amount)} of ${money(bill.total)})` : "";
           return (bill?.name ?? "a stock bill").replace(/^Stock: /, "") + part;
         }),
@@ -101,7 +102,7 @@ export default async function PayoutsPage() {
         .filter((one) => one.payoutId === row.id)
         .map(
           (one) =>
-            `${one.name}, ${one.kind === "advance" ? "advance" : one.month ? monthLabel(one.month) : "salary"} (${payReference(one.kind, one.number)}, ${money(one.cash)})`,
+            `${one.name}, ${one.kind === "advance" ? "advance" : one.month ? monthLabel(one.month) : "salary"} (${payReference(one.kind, one.number)}, ${Number(one.cash) >= 0.01 ? money(one.cash) : "covered by an advance"})`,
         ),
     ],
     matched:
@@ -138,8 +139,9 @@ export default async function PayoutsPage() {
           // (An Owner pays Staff and riders, and themselves.)
           people: people
             .filter((one) => one.id === me.id || canManage(me.role, one.role))
-            .map(({ id, name, salary, payDay, paid, advances, month }) => ({ id, name, salary, payDay, paid, advances, month })),
+            .map(({ id, name, salary, payDay, paid, done, advances, gone, month }) => ({ id, name, salary, payDay, paid, done, advances, gone, month })),
           typed,
+          today: todayIn(timezone),
         }}
         ins={ins}
         holders={holders}

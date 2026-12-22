@@ -11,7 +11,7 @@ import { formatDateTime, formatMoney, isUuid, orderName, plainNumber, starWords,
 import { giftWords } from "@/lib/gift";
 import { paidOnFirstOrderIs, paidOnThisOrderWillBe } from "@/lib/held-pieces";
 import { cancelDelivered, cancelOpen, notInExport } from "@/lib/order-close";
-import { missingCash, noShort, type ShortDecision, shortUndecided } from "@/lib/rider-short";
+import { missingCash, noShort, shortAfterCash, type ShortDecision, shortUndecided } from "@/lib/rider-short";
 import { cameBackUnsettled, cents, endTrip, goingCommission, onGoingTrip, riderCash } from "@/lib/riders";
 import { manages } from "@/lib/roles";
 import { realDay } from "@/lib/salary";
@@ -208,6 +208,9 @@ export async function receiveCash(riderId: string, _state: ReceiveState, form: F
           dispatchedAt: orders.dispatchedAt,
           exchangeOfId: orders.exchangeOfId,
           cash: orders.riderCash,
+          codAmount: orders.codAmount,
+          riderShortDecision: orders.riderShortDecision,
+          riderShortAmount: orders.riderShortAmount,
           charge: orders.deliveryCharge,
           going: sql<boolean>`${onGoingTrip}`,
           back: sql<boolean>`${cameBackUnsettled}`,
@@ -258,7 +261,7 @@ export async function receiveCash(riderId: string, _state: ReceiveState, form: F
                   riderCash: cashNow.toFixed(2),
                   deliveryCharge: one.rate.toFixed(2),
                   // (What an Owner said about missing cash was for the old amount.)
-                  ...(Math.abs(cashNow - cashWas) > 0.004 ? shortUndecided : {}),
+                  ...(Math.abs(cashNow - cashWas) > 0.004 ? shortAfterCash(order, cashNow) : {}),
                 })
                 .where(eq(orders.id, order.id));
               line(
@@ -440,6 +443,9 @@ export async function decideShort(orderId: string, decision: ShortDecision, seen
         riderCash: orders.riderCash,
         riderShortDecision: orders.riderShortDecision,
         riderShortAmount: orders.riderShortAmount,
+        returnAmount: orders.returnAmount,
+        refundBase: orders.refundBase,
+        refundSentAt: orders.refundSentAt,
       })
       .from(orders)
       .where(eq(orders.id, orderId))
@@ -453,22 +459,46 @@ export async function decideShort(orderId: string, decision: ShortDecision, seen
     if (Math.abs(missing - Number(seen)) > 0.004) {
       return { error: `${formatMoney(missing)} is missing on ${name} now. Look again, then choose.` } as const;
     }
-    const answer = {
-      riderShortDecision: decision,
-      riderShortAmount: missing.toFixed(2),
-      riderShortByName: user.name,
-      riderShortAt: sql`now()`,
-    };
+    // (More went missing after an earlier answer, when the COD was raised. A
+    // part that was paid to the office, or that the rider owes, stays written
+    // down as that: the COD or the rider's cash follows the new answer.)
+    const before = order.riderShortDecision;
+    const answer =
+      before === "paid" || (before === "owes" && decision === "discount")
+        ? {}
+        : {
+            riderShortDecision: decision,
+            riderShortAmount: cents(missing + (before === "owes" ? Number(order.riderShortAmount ?? 0) : 0)).toFixed(2),
+            riderShortByName: user.name,
+            riderShortAt: sql`now()`,
+          };
     if (decision === "discount") {
-      // The customer owed less: the same as a COD that is corrected.
+      // The customer owed less: the same as a COD that is corrected. Money
+      // that was sent back to them already stays what it was.
       const cod = cents(Number(order.codAmount) - missing).toFixed(2);
-      await paidOnThisOrderWillBe(tx, orderId, cod);
-      await tx.update(orders).set({ ...answer, codAmount: cod }).where(eq(orders.id, orderId));
-      if (!order.exchangeOfId) await paidOnFirstOrderIs(tx, orderId, cod);
+      const sent = order.status === "returned" && order.refundSentAt !== null;
+      if (!sent) await paidOnThisOrderWillBe(tx, orderId, cod);
+      await tx
+        .update(orders)
+        .set({
+          ...answer,
+          codAmount: cod,
+          ...(sent && order.returnAmount === null ? { refundBase: order.refundBase ?? order.codAmount } : {}),
+        })
+        .where(eq(orders.id, orderId));
+      if (!order.exchangeOfId) await paidOnFirstOrderIs(tx, orderId, cod, true);
     } else if (decision === "paid") {
       // (With a part that was paid so before, all of it.)
       const all = cents(Number(order.codAmount) - Number(order.riderCash)).toFixed(2);
-      await tx.update(orders).set({ ...answer, riderShortAmount: all }).where(eq(orders.id, orderId));
+      await tx
+        .update(orders)
+        .set({
+          riderShortDecision: decision,
+          riderShortAmount: all,
+          riderShortByName: user.name,
+          riderShortAt: sql`now()`,
+        })
+        .where(eq(orders.id, orderId));
     } else {
       if (!order.riderId) {
         return { error: "The rider has no account any more, so this can't be put on their cash. Choose another answer." } as const;
@@ -496,6 +526,60 @@ export async function decideShort(orderId: string, decision: ShortDecision, seen
         : decision === "paid"
           ? "the customer paid it to the office another way"
           : `${done.rider} owes it, it counts as cash with them`),
+    orderId,
+  });
+  pagesChanged();
+  return { ok: "Saved." };
+}
+
+// "Ask again" on the order: the answer above was a mistake. The order is back
+// on "Cash missing", and a rider who was said to owe the rest does not any
+// more. (A discount is taken back by correcting the COD.)
+export async function askShortAgain(orderId: string, was: string): Promise<ActionState> {
+  const user = await requireOwner();
+  if (!isUuid(String(orderId))) return { error: "Order not found." };
+  const done = await db.transaction(async (tx) => {
+    const [order] = await tx
+      .select({
+        number: orders.number,
+        ref: orders.trackingNumber,
+        status: orders.status,
+        rider: orders.riderName,
+        riderCash: orders.riderCash,
+        decision: orders.riderShortDecision,
+        amount: orders.riderShortAmount,
+      })
+      .from(orders)
+      .where(eq(orders.id, orderId))
+      .for("update");
+    if (!order || order.riderCash === null || !["delivered", "returned"].includes(order.status)) {
+      return { error: "This order is not delivered any more." } as const;
+    }
+    if (order.decision !== was || (order.decision !== "paid" && order.decision !== "owes")) {
+      return { error: "What was said about its missing cash has changed. Look again." } as const;
+    }
+    const sum = Number(order.amount ?? 0);
+    await tx
+      .update(orders)
+      .set({
+        ...shortUndecided,
+        ...(order.decision === "owes" ? { riderCash: Math.max(cents(Number(order.riderCash) - sum), 0).toFixed(2) } : {}),
+      })
+      .where(eq(orders.id, orderId));
+    return { name: orderName(order.ref, order.number), sum, decision: order.decision, rider: order.rider ?? "the rider" } as const;
+  });
+  if ("error" in done) {
+    pagesChanged();
+    return { error: done.error };
+  }
+  await audit(user, {
+    area: "money",
+    action: "rider.short_reopened",
+    subject: `Order ${done.name}`,
+    summary:
+      `Took back what was said about ${formatMoney(done.sum)} that the rider ${done.rider} did not collect (` +
+      (done.decision === "owes" ? `${done.rider} owes it: it no longer counts as cash with them` : "paid to the office another way") +
+      "): it is asked again under Cash missing",
     orderId,
   });
   pagesChanged();

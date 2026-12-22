@@ -76,7 +76,7 @@ export default async function EditStaffPage({ params }: PageProps<"/staff/[id]">
       .from(salaryPayments)
       .where(and(eq(salaryPayments.userId, id))),
     // What was paid for each month, and the month to pay next.
-    salaryPeople(today, db, id),
+    salaryPeople(today, db, { only: id }),
     // Payouts For Salaries with no name on them yet: maybe theirs.
     openPayouts(timezone),
     db
@@ -129,13 +129,16 @@ export default async function EditStaffPage({ params }: PageProps<"/staff/[id]">
           salary: person.salary,
           payDay: person.payDay,
           paid: person.paid,
+          done: person.done,
           advances: person.advances,
+          gone: person.gone,
           month: person.month,
         }}
         loose={loose.filter((one) => one.purpose === "salaries").map(({ number, left }) => ({ number, left }))}
         summary={{
           lastPaid: lastSalary ? { amount: Number(lastSalary.amount), day: lastSalary.day } : null,
-          nextPay: person ? nextPayDay(person) : null,
+          // (Nobody who left is waiting for a next one.)
+          nextPay: person.gone ? null : nextPayDay(person),
           paidThisYear: Number(totals.paidThisYear),
           paidInAll: Number(totals.paidInAll),
           outstanding: Number(totals.outstanding),

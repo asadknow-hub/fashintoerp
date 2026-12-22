@@ -927,6 +927,9 @@ function PayoutForm({
                   : purpose === "marketing"
                     ? "This pays for ads. What the ads cost is typed on Marketing Spend: the payout is not counted on top of it."
                     : `Counted at once as spent on ${spendKind(purpose).label} on Accounts.`}
+              {purpose === "stock" && " Packaging and supplies: choose For Miscellaneous."}
+              {(purpose === "subscriptions" || purpose === "misc") &&
+                " Is it for a bill or a monthly cost that is listed on Accounts? Choose To hold instead and press Pay on that bill, or it counts twice."}
             </span>
           )}
         </label>
@@ -1450,7 +1453,9 @@ export function Payouts({
     setError(null);
     const sure = await confirmBox(
       `Remove Payout ${payout.number}?\n\n${money(payout.amount)} from ${SIDE_NAME[payout.side]}: "${payout.note}"\n\nIts amount goes back on that side, as if the payout had not been made.` +
-        (payout.matched >= 0.01 ? `\n\nWhat it paid is to pay again: ${payout.paid.join(", ")}.` : ""),
+        (payout.matched >= 0.01
+          ? `\n\nIt paid: ${payout.paid.join(", ")}. That is to pay again.${payout.purpose === "salaries" ? " A salary typed on the Staff page stays there as paid, and then counts by itself." : ""}`
+          : ""),
       { title: `Remove Payout ${payout.number}`, yes: "Remove payout", danger: true },
     );
     if (!sure) return;

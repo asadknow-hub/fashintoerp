@@ -4293,6 +4293,13 @@
           "primaryKey": false,
           "notNull": false
         },
+        "month_done": {
+          "name": "month_done",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "note": {
           "name": "note",
           "type": "text",

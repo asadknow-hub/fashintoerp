@@ -321,7 +321,10 @@ async function main() {
         await tx.unsafe(`
           with was as (
             select s.marketing_total - coalesce((select sum(m.amount) from marketing_spend m), 0) as rest,
-              (now() at time zone s.timezone)::date as today
+              coalesce(
+                (select (max(a.at) at time zone s.timezone)::date from audit_log a where a.action = 'payout.marketing'),
+                (now() at time zone s.timezone)::date
+              ) as day
             from settings s where s.marketing_total > 0 limit 1
           ), made as (
             insert into marketing_spend (product_id, amount, updated_by_name)
@@ -330,8 +333,24 @@ async function main() {
             returning id, amount
           )
           insert into marketing_spend_log (spend_id, day, before, after, user_name)
-          select made.id, was.today, 0, made.amount, 'Typed on Payouts' from made, was`);
+          select made.id, was.day, 0, made.amount, 'Typed on Payouts' from made, was`);
         await tx.unsafe("update settings set marketing_total = 0 where marketing_total <> 0");
+      }
+      // …and one from before a salary was for a month gets the months the
+      // same way.
+      if (tables.includes("salary_payments") && tables.includes("users")) {
+        await tx.unsafe(`
+          update salary_payments s set month = one.month,
+            month_done = one.month < one.now or coalesce(s.amount >= one.salary, true)
+          from (
+            select x.id, u.salary, to_char(
+              case when extract(day from x.day) <= 10 and (u.pay_day >= 20 or u.pay_day <= 10)
+                and (u.start_date is null or u.start_date < date_trunc('month', x.day))
+              then x.day - interval '1 month' else x.day end, 'YYYY-MM') as month,
+              to_char(now() at time zone coalesce((select t.timezone from settings t limit 1), 'UTC'), 'YYYY-MM') as now
+            from salary_payments x left join users u on u.id = x.user_id
+          ) one
+          where one.id = s.id and s.kind = 'salary' and s.month is null`);
       }
     });
 

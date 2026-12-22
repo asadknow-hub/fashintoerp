@@ -40,7 +40,8 @@ import {
 import { getDesk, requireUser } from "@/lib/auth";
 import { colorDot } from "@/lib/colors";
 import { formatDateTime, formatMoney, isUuid, orderName, starWords } from "@/lib/format";
-import { missingCash, shortDecided, shortWhy } from "@/lib/rider-short";
+import { missingCash, paidToOffice, shortDecided, shortWhy } from "@/lib/rider-short";
+import { manages } from "@/lib/roles";
 import { getPrefs } from "@/lib/settings";
 import { waitingForStock } from "@/lib/shelf";
 import { kindLabel, reasonLabel, statusLabel, ticketName } from "@/lib/ticket-words";
@@ -52,6 +53,7 @@ import { PinLocation } from "../pin-edit";
 import { BackToOrders } from "../list-place";
 import type { OrderCard } from "../order-actions";
 import {
+  AskShortAgain,
   type BackItem,
   type EditorProduct,
   EditOrder,
@@ -336,8 +338,20 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
   const refund = Math.max(paidBack - covered, 0);
   const firstTrip = Number(order.deliveryCharge ?? 0);
   const tripBack = Number(order.returnCharge ?? 0);
-  // The same sum Reports makes for this order.
-  const result = paidHere - firstTrip - tripBack - refund;
+  // The same sum Reports makes for this order. (Cash that is missing, and
+  // nobody said yet what it is, is taken off there too.)
+  const result = paidHere - missingNow - firstTrip - tripBack - refund;
+  // The refund is what was to be paid. When the rider took less, what the
+  // customer really paid is looked at before it is sent. (On an exchange the
+  // refund comes from the first order.)
+  const refundNote =
+    isReturn && order.refundBase === null && order.refundSentAt === null
+      ? missingNow >= 0.01
+        ? `The rider took ${money(order.riderCash)} of ${money(cod)} from the customer. An Owner says on Riders what the rest is, then the refund can be sent.`
+        : order.riderShortDecision === "owes" && shortNote
+          ? `${shortNote}. Check what the customer really paid before you send the refund.`
+          : null
+      : null;
 
   /* ---------- Steps ---------- */
 
@@ -373,6 +387,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
     riderCash: order.riderCash === null ? null : Number(order.riderCash),
     riderNote: order.riderFailedAt ? order.riderNote || "no reason given" : null,
     codDue: prepaid ? 0 : cod,
+    paidToOffice: paidToOffice(order),
     portalAt: when(order.portalAt),
     dispatchedAt: when(order.dispatchedAt),
     deliveredAt: when(order.deliveredAt),
@@ -1273,12 +1288,20 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                 </div>
               </dl>
               {shortNote && (
-                <p
-                  className={"-mt-2 px-4 pb-4 text-xs " + (missingNow >= 0.01 ? "font-semibold text-rose-700" : "text-stone-600")}
-                  data-order-short
-                >
-                  {shortNote}
-                </p>
+                <div className={"-mt-2 px-4 pb-4 text-xs " + (missingNow >= 0.01 ? "font-semibold text-rose-700" : "text-stone-600")}>
+                  <span data-order-short>{shortNote}</span>
+                  {manages(user.role) &&
+                    missingNow < 0.01 &&
+                    (order.riderShortDecision === "paid" || order.riderShortDecision === "owes") && (
+                      <AskShortAgain
+                        orderId={order.id}
+                        name={name}
+                        rider={order.riderName ?? "The rider"}
+                        amount={money(order.riderShortAmount)}
+                        was={order.riderShortDecision}
+                      />
+                    )}
+                </div>
               )}
             </section>
           )}
@@ -1334,6 +1357,11 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                   </dt>
                   <dd className="shrink-0 pl-3 whitespace-nowrap">− {money(covered)}</dd>
                 </div>
+                {refundNote && (
+                  <p className="pt-2 text-xs font-semibold text-rose-700" data-refund-short>
+                    {refundNote}
+                  </p>
+                )}
                 <div className="mt-1 rounded-lg bg-brand-100 px-3 py-2.5 text-brand-700">
                   <div className="flex items-center justify-between text-base font-extrabold">
                     <dt>Refund by bank transfer</dt>
@@ -1353,6 +1381,12 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                   <dt>{prepaid ? "Paid before delivery" : "COD collected"}</dt>
                   <dd>+ {money(paidHere)}</dd>
                 </div>
+                {missingNow >= 0.01 && (
+                  <div className="flex justify-between border-b border-stone-100 py-2" data-result-missing>
+                    <dt>Cash missing, not decided yet</dt>
+                    <dd>− {money(missingNow)}</dd>
+                  </div>
+                )}
                 <div className="flex justify-between border-b border-stone-100 py-2">
                   <dt>Delivery charge (to the customer)</dt>
                   <dd>− {money(firstTrip)}</dd>

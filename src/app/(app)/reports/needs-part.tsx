@@ -113,7 +113,7 @@ export async function NeedsPart({ currency, timezone }: { currency: string; time
     {
       key: "salary-payouts",
       n: salariesLoose.n,
-      text: `${show(salariesLoose.left)} taken for salaries on ${few(salariesLoose.n, "payout", "payouts")}: say whose salary it was, or it still shows as to pay`,
+      text: `${show(salariesLoose.left)} taken for salaries on ${few(salariesLoose.n, "payout", "payouts")}: say whose salary it was, or it is counted or paid twice`,
       href: "/accounts/payouts#made",
     },
     { key: "check", n: claims.to_check, text: few(claims.to_check, "statement", "statements") + " to check and accept", href: "/accounts/receipts" },

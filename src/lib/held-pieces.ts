@@ -211,8 +211,9 @@ export async function undoExchange(tx: Tx, exchangeId: string, replacedId: strin
 // corrected): that is what a return of an exchange made for it gives back,
 // all the way down the chain. Where only some pieces were returned, the
 // pieces kept still cost what they cost, so what comes back moves by the
-// same amount as what was paid.
-export async function paidOnFirstOrderIs(tx: Tx, firstOrderId: string, paid: string | number) {
+// same amount as what was paid. (`keepSent`: money that was sent back to the
+// customer already stays what it was.)
+export async function paidOnFirstOrderIs(tx: Tx, firstOrderId: string, paid: string | number, keepSent = false) {
   await tx.execute(sql`
     with recursive chain as (
       select x.id from orders x where x.exchange_of_id = ${firstOrderId}
@@ -228,7 +229,8 @@ export async function paidOnFirstOrderIs(tx: Tx, firstOrderId: string, paid: str
           )
         else return_amount end,
       refund_base = ${paid}::numeric
-    where id in (select id from chain)`);
+    where id in (select id from chain)
+      ${keepSent ? sql`and not (status = 'returned' and refund_sent_at is not null)` : sql``}`);
 }
 
 // The same for an order that was itself returned in part: to be run BEFORE

@@ -3,7 +3,7 @@ import { sql } from "drizzle-orm";
 import { db } from "@/db";
 import { GENERAL_ADS } from "@/lib/marketing";
 import type { Role } from "@/lib/roles";
-import { dueDay, leftToPay, monthToPay, type PayPerson, restOf } from "@/lib/salary";
+import { advanceOff, beforeTheyStarted, dueDay, leftToPay, monthToPay, type PayPerson } from "@/lib/salary";
 
 // What the columns of Transactions show besides the payments themselves:
 // the salaries due in a month (from the staff profiles), the marketing
@@ -25,12 +25,13 @@ export type SalaryDue = {
 
 // Who can be paid a salary: everyone who works here (not "left"), with what
 // was paid for each month, the advances still to take off, and the month to
-// pay next. The people who can sign in, by name; or only the one asked for,
-// whether they still work here or not.
+// pay next. The people who can sign in, by name; with "everyone", also those
+// who left and were ever paid here (their last salary is often paid as they
+// go); or only the one asked for, whether they still work here or not.
 export async function salaryPeople(
   today: string,
   tx: Pick<typeof db, "execute"> = db,
-  only?: string,
+  who: { only?: string; everyone?: boolean } = {},
 ): Promise<(PayPerson & { role: Role; startDate: string | null })[]> {
   const rows = await tx.execute<{
     id: string;
@@ -39,22 +40,36 @@ export async function salaryPeople(
     salary: string | null;
     pay_day: number | null;
     start_date: string | null;
+    gone: boolean;
     paid: Record<string, number> | null;
+    done: string[] | null;
     advances: string;
   }>(sql`
     select u.id, u.name, u.role, u.salary, u.pay_day, u.start_date::text as start_date,
+      (u.employment = 'left' or not u.active) as gone,
       (
         select jsonb_object_agg(m.month, m.paid) from (
           select coalesce(s.month, to_char(s.day, 'YYYY-MM')) as month, sum(s.amount) as paid
           from salary_payments s where s.user_id = u.id and s.kind = 'salary' group by 1
         ) m
       ) as paid,
+      (
+        select jsonb_agg(distinct coalesce(s.month, to_char(s.day, 'YYYY-MM')))
+        from salary_payments s where s.user_id = u.id and s.kind = 'salary' and s.month_done
+      ) as done,
       coalesce((
         select sum(s.amount) from salary_payments s
         where s.user_id = u.id and s.kind = 'advance' and s.settled_by_id is null
       ), 0) as advances
     from users u
-    where ${only ? sql`u.id = ${only}` : sql`u.employment <> 'left' and u.active`}
+    where ${
+      who.only
+        ? sql`u.id = ${who.only}`
+        : who.everyone
+          ? sql`(u.employment <> 'left' and u.active) or u.salary > 0
+              or exists (select 1 from salary_payments s where s.user_id = u.id)`
+          : sql`u.employment <> 'left' and u.active`
+    }
     order by u.name`);
   return rows.map((row) => {
     const one = {
@@ -64,6 +79,8 @@ export async function salaryPeople(
       salary: row.salary !== null && Number(row.salary) > 0 ? Number(row.salary) : null,
       payDay: row.pay_day,
       startDate: row.start_date,
+      gone: row.gone,
+      done: row.done ?? [],
       paid: Object.fromEntries(Object.entries(row.paid ?? {}).map(([month, paid]) => [month, Number(paid)])),
       advances: Number(row.advances),
     };
@@ -72,15 +89,15 @@ export async function salaryPeople(
 }
 
 // Everyone with a salary and a pay day on their profile who had started by
-// the end of that month: their salary for the month, what was paid of it
+// that month's pay day: their salary for the month, what was paid of it
 // (whatever day it was paid on), and what is left.
 export async function salariesDue(month: string, today: string): Promise<SalaryDue[]> {
   const people = await salaryPeople(today);
   return people.flatMap((one) => {
     if (one.salary === null || one.payDay === null) return [];
     if (one.startDate !== null && one.startDate.slice(0, 7) > month) return [];
+    if (beforeTheyStarted(one.payDay, one.startDate, month) && !one.paid[month]) return [];
     const due = dueDay(one.payDay, month);
-    const rest = restOf(one, month) ?? 0;
     const left = leftToPay(one, month) ?? 0;
     return [
       {
@@ -89,7 +106,7 @@ export async function salariesDue(month: string, today: string): Promise<SalaryD
         salary: one.salary,
         due,
         paid: one.paid[month] ?? 0,
-        advance: Math.round((rest - left) * 100) / 100,
+        advance: advanceOff(one, month),
         left,
         state: left < 0.01 ? ("paid" as const) : due < today ? ("late" as const) : ("due" as const),
       },

@@ -20,6 +20,8 @@ database. Run them before every change goes live.
   the salaries and stock bills they paid, salaries by month, the owners' own
   money, and cash a rider did not collect. It brings its own made-up data and
   takes it out again.
+- `e2e-money-riders.js` — cash a rider did not collect, all the way: the refund
+  of a returned order, a wrong answer taken back, and what counts as received.
 - `e2e-tickets.js` — Tickets (stock problems, complaints, requests,
   queries): making one, the duplicate warning, notes, photos, done and off
   hold, who can. It brings its own made-up orders and takes them out again.

@@ -6,7 +6,7 @@
 export const SPEND_KINDS = [
   { key: "salaries", label: "Salaries", hint: "Staff salaries and advances" },
   { key: "marketing", label: "Marketing", hint: "Ads and campaigns" },
-  { key: "stock", label: "Stock", hint: "Stock purchases and supplies" },
+  { key: "stock", label: "Stock", hint: "Goods you sell" },
   { key: "subscriptions", label: "Subscriptions", hint: "Software and subscriptions" },
   { key: "personal", label: "Personal", hint: "The owners' own use" },
   { key: "misc", label: "Miscellaneous", hint: "Everything else" },

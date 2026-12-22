@@ -43,6 +43,7 @@ import {
 import { giftWords } from "@/lib/gift";
 import { cityCode } from "@/lib/locations";
 import { dayLabel, realDay } from "@/lib/salary";
+import { paidToOffice } from "@/lib/rider-short";
 import { getPrefs } from "@/lib/settings";
 import { waitingForStock } from "@/lib/shelf";
 import { kindLabel, statusLabel, ticketName } from "@/lib/ticket-words";
@@ -391,6 +392,8 @@ export default async function OrdersPage({
         outWay: orders.outWay,
         riderName: orders.riderName,
         riderCash: orders.riderCash,
+        riderShortDecision: orders.riderShortDecision,
+        riderShortAmount: orders.riderShortAmount,
         // What the rider said when they could not deliver it.
         riderNote: sql<string | null>`case when ${orders.riderFailedAt} is not null then coalesce(nullif(${orders.riderNote}, ''), 'no reason given') end`,
         // Put on another day by the rider ("Dec 8"), while that day is to come.
@@ -697,6 +700,7 @@ export default async function OrdersPage({
     riderNote: row.riderNote,
     riderLater: row.riderLater,
     codDue: row.payment === "cod" || row.exchangeOfId ? Number(row.codAmount) : 0,
+    paidToOffice: paidToOffice(row),
     portalAt: when(row.portalAt),
     dispatchedAt: when(row.dispatchedAt),
     deliveredAt: when(row.deliveredAt),

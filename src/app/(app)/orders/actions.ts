@@ -19,7 +19,7 @@ import {
   variants,
 } from "@/db/schema";
 import { audit, orderSubject } from "@/lib/audit";
-import { noShort, shortUndecided } from "@/lib/rider-short";
+import { missingCash, noShort, shortAfterCash } from "@/lib/rider-short";
 import { riderColours, ridersToChoose } from "@/lib/riders";
 import { requireDesk, requireUser } from "@/lib/auth";
 import { manages } from "@/lib/roles";
@@ -631,6 +631,12 @@ const secondPhone = (typed: string) => {
   const clean = cleanPhone(typed);
   return /^(\+|00)/.test(clean) ? clean : localPhone(clean);
 };
+// Nothing to collect on delivery means an order was paid already. Not an
+// exchange, and not one that was cash on delivery with nothing to collect
+// before this edit too: there the whole COD was given as a discount.
+const stillCod = (order: { payment: string; codAmount: string; exchangeOfId: string | null }, cod: string | null) =>
+  Number(cod) > 0 || order.exchangeOfId !== null || (order.payment === "cod" && Number(order.codAmount) < 0.005);
+
 // What the customer owes at the door: the COD (nothing when it was paid
 // beforehand).
 const codDue = (order: { payment: string; codAmount: string; exchangeOfId: string | null }) =>
@@ -725,6 +731,7 @@ export async function editOrder(
           city: orders.city,
           area: orders.area,
           street: orders.street,
+          payment: orders.payment,
           codAmount: orders.codAmount,
           shippingFee: orders.shippingFee,
           instruction: orders.instruction,
@@ -804,9 +811,7 @@ export async function editOrder(
           street,
           shippingAddress: [street, area, city, country].filter(Boolean).join(", "),
           codAmount,
-          // Nothing to collect on delivery means it was paid already.
-          payment:
-            Number(codAmount) > 0 || order.exchangeOfId ? ("cod" as const) : ("prepaid" as const),
+          payment: stillCod(order, codAmount) ? ("cod" as const) : ("prepaid" as const),
           shippingFee,
           total: (Number(items.net) + Number(shippingFee)).toFixed(2),
           instruction: upTo(300, text(form, "instruction")) || null,
@@ -814,10 +819,7 @@ export async function editOrder(
           ...(pin && pin.pinLocation !== order.pinLocation ? pin : {}),
           ...(gift ? { giftNote: gift.note, giftSize: gift.size } : {}),
         };
-        paidNow =
-          Number(codAmount) > 0 || order.exchangeOfId
-            ? codAmount
-            : (Number(items.net) + Number(shippingFee)).toFixed(2);
+        paidNow = stillCod(order, codAmount) ? codAmount : (Number(items.net) + Number(shippingFee)).toFixed(2);
       }
 
       // (An order returned in part: what comes back follows what was paid.)
@@ -1746,6 +1748,8 @@ export async function setOrderProgress(
           payment: orders.payment,
           codAmount: orders.codAmount,
           exchangeOfId: orders.exchangeOfId,
+          riderShortDecision: orders.riderShortDecision,
+          riderShortAmount: orders.riderShortAmount,
           packedAt: orders.packedAt,
           packHoldAt: orders.packHoldAt,
           companyId: orders.deliveryCompanyId,
@@ -1852,7 +1856,7 @@ export async function setOrderProgress(
           ...(!sameRider || order.status !== "delivered" || cash === null
             ? noShort
             : Number(order.riderCash ?? NaN) !== Number(cash)
-              ? shortUndecided
+              ? shortAfterCash(order, cash)
               : {}),
           // What a rider reported about a try that failed is past once the
           // order is delivered, goes another way, or goes back a step.
@@ -2182,12 +2186,41 @@ export async function customerHolds(
 export async function markRefund(orderId: string, sent: boolean): Promise<ActionState> {
   const user = await requireUser();
   if (!isUuid(orderId)) return { error: "Order not found." };
-  const [order] = await db
-    .update(orders)
-    .set({ refundSentAt: sent ? sql`now()` : null })
-    .where(and(eq(orders.id, orderId), eq(orders.status, "returned")))
-    .returning({ id: orders.id });
-  if (!order) return { error: "Only a returned order has a refund." };
+  const refused = await db.transaction(async (tx) => {
+    const [order] = await tx
+      .select({
+        payment: orders.payment,
+        exchangeOfId: orders.exchangeOfId,
+        refundBase: orders.refundBase,
+        codAmount: orders.codAmount,
+        riderCash: orders.riderCash,
+        riderShortDecision: orders.riderShortDecision,
+        riderShortAmount: orders.riderShortAmount,
+      })
+      .from(orders)
+      .where(and(eq(orders.id, orderId), eq(orders.status, "returned")))
+      .for("update");
+    if (!order) return "Only a returned order has a refund.";
+    // The rider took less than the COD: what the customer really paid must be
+    // known first. (An exchange gives back what was paid on the first order.)
+    if (sent && order.refundBase === null && missingCash(order) >= 0.01) {
+      return `The rider collected ${formatMoney(order.riderCash)} of ${formatMoney(order.codAmount)}. An Owner says on Riders, under Cash missing, what the rest is first.`;
+    }
+    await tx
+      .update(orders)
+      .set({
+        refundSentAt: sent ? sql`now()` : null,
+        // (What had been sent back is kept on an order whose COD was lowered
+        // afterwards. Not sent after all: it follows the COD again.)
+        ...(!sent && order.exchangeOfId === null ? { refundBase: null } : {}),
+      })
+      .where(eq(orders.id, orderId));
+    return null;
+  });
+  if (refused) {
+    pagesChanged();
+    return { error: refused };
+  }
   await audit(user, {
     area: "orders",
     action: "order.refund",
@@ -2725,7 +2758,9 @@ export async function correctJourney(
           returnCharge,
           ...(staysReturned ? {} : { returnAmount: null }),
           // A refund already sent stays sent while the order stays returned.
-          ...(target === "returned" && order.status === "returned" ? {} : { refundSentAt: null }),
+          ...(target === "returned" && order.status === "returned"
+            ? {}
+            : { refundSentAt: null, ...(order.exchangeOfId === null ? { refundBase: null } : {}) }),
           cancelledAt: target === "cancelled" ? dated(orders.cancelledAt, days.cancelledOn) : null,
           cancelFee,
           // (An order that is no longer cancelled has no reason for it.)
@@ -2835,6 +2870,7 @@ export async function editOrderItems(
           number: orders.number,
           ref: orders.trackingNumber,
           shippingFee: orders.shippingFee,
+          payment: orders.payment,
           codAmount: orders.codAmount,
           exchangeOfId: orders.exchangeOfId,
         })
@@ -2965,14 +3001,13 @@ export async function editOrderItems(
         .set({
           total: (subtotal + Number(order.shippingFee)).toFixed(2),
           codAmount,
-          payment: Number(codAmount) > 0 || order.exchangeOfId ? "cod" : "prepaid",
+          payment: stillCod(order, codAmount) ? "cod" : "prepaid",
         })
         .where(eq(orders.id, orderId));
       // What the customer paid here is what a return of the order that
       // replaced it (and of any further exchange) gives back.
       if (!order.exchangeOfId) {
-        const paid =
-          Number(codAmount) > 0 ? codAmount : (subtotal + Number(order.shippingFee)).toFixed(2);
+        const paid = stillCod(order, codAmount) ? codAmount : (subtotal + Number(order.shippingFee)).toFixed(2);
         await paidOnFirstOrderIs(tx, orderId, paid);
       }
 

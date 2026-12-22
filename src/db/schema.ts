@@ -1003,6 +1003,9 @@ export const marketingSpendLog = pgTable(
 //
 // A salary is for a month ("2026-12"), whatever day it was paid on. (Empty
 // on an advance; on a salary from an old backup, the month of its day.)
+// monthDone: that month is finished with this payment, because it reached the
+// salary of that day or an Owner said that was all for it (unpaid days, a
+// first half month). A raise later does not open it again.
 //
 // Paid from a payout "For Salaries", it is the same money as that payout and
 // counts once: payoutId says which. payoutMade: the payout wrote it down
@@ -1026,6 +1029,7 @@ export const salaryPayments = pgTable(
     // The day it was paid (a calendar day, no time of day).
     day: date("day", { mode: "string" }).notNull(),
     month: text("month"),
+    monthDone: boolean("month_done").notNull().default(false),
     note: text("note"),
     payoutId: uuid("payout_id").references((): AnyPgColumn => payoutDraws.id, { onDelete: "set null" }),
     payoutMade: boolean("payout_made").notNull().default(false),

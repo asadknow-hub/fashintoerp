@@ -18,6 +18,7 @@ import { useRouter } from "next/navigation";
 import { useActionState, useEffect, useRef, useState, useTransition } from "react";
 import { Modal } from "@/components/modal";
 import { pieceCost } from "@/lib/offer";
+import { askShortAgain } from "../../riders/actions";
 import { deleteOrder, editOrder, editOrderItems, markRefund, settleItem } from "../actions";
 import { GIFT_SIZES } from "@/lib/gift";
 import { returnToOrders } from "../list-place";
@@ -715,6 +716,58 @@ export function EditOrder({
             </footer>
           </form>
         </Modal>
+      )}
+    </>
+  );
+}
+
+// Beside what an Owner said about cash a rider did not collect ("paid to the
+// office", "the rider owes it"): to take a wrong answer back.
+export function AskShortAgain({
+  orderId,
+  name,
+  rider,
+  amount,
+  was,
+}: {
+  orderId: string;
+  name: string;
+  rider: string;
+  amount: string;
+  was: "paid" | "owes";
+}) {
+  const [working, startWork] = useTransition();
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <>
+      {" "}
+      <button
+        type="button"
+        disabled={working}
+        data-short-again
+        onClick={async () => {
+          const sure = await confirmBox(
+            was === "owes"
+              ? `${rider} no longer owes the ${amount} of ${name}: it comes off their cash.\n\nIt is back under Cash missing on Riders, to say again what it is.`
+              : `The ${amount} of ${name} no longer counts as paid to the office.\n\nIt is back under Cash missing on Riders, to say again what it is.`,
+            { title: "Ask again?", yes: "Ask again" },
+          );
+          if (!sure) return;
+          startWork(async () => {
+            const result = await askShortAgain(orderId, was).catch(() => ({
+              error: "It could not be saved. Check the connection and try again.",
+            }));
+            setError(result?.error ?? null);
+          });
+        }}
+        className="cursor-pointer font-semibold text-brand hover:underline"
+      >
+        Ask again
+      </button>
+      {error && (
+        <span role="alert" className="block font-semibold text-rose-700">
+          {error}
+        </span>
       )}
     </>
   );

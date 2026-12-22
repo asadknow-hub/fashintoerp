@@ -967,7 +967,7 @@ export default async function AccountsPage({
                                       }
                                     >
                                       {one.state === "paid"
-                                        ? one.paid + 0.01 < one.salary
+                                        ? one.advance >= 0.01
                                           ? "Covered by advances"
                                           : "Paid"
                                         : `${one.state === "late" ? "Late · was due" : "Due"} ${dayLabel(one.due)}`}
@@ -981,7 +981,7 @@ export default async function AccountsPage({
                                   </span>
                                   <b className="shrink-0 text-stone-900 tabular-nums">
                                     {formatMoney(
-                                      one.state === "paid" ? one.salary : one.left,
+                                      one.state === "paid" ? one.paid + one.advance : one.left,
                                       currency,
                                     )}
                                   </b>

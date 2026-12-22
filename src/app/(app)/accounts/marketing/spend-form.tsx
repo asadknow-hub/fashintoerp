@@ -266,8 +266,15 @@ export function SpendButton({
                     ) {
                       return;
                     }
+                    const back =
+                      !line.general &&
+                      line.amount >= 0.005 &&
+                      (await confirmBox(
+                        `Was this ${money(line.amount, currency)} really spent on ads, only not on ${line.product}?\n\nThen it goes to General ads, and the marketing total stays the same.`,
+                        { title: "Where does the money go?", yes: "Yes, put it in General ads", no: "No, it was not spent" },
+                      ));
                     startRemove(async () => {
-                      const outcome = await deleteMarketingSpend(line.id);
+                      const outcome = await deleteMarketingSpend(line.id, back);
                       if (outcome?.error) setGone(outcome.error);
                       else setOpen(false);
                     });

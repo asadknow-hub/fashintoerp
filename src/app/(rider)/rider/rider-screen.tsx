@@ -111,6 +111,9 @@ type Change = {
 type Moved = { order: string[] };
 export type Day = { value: string; label: string; words: string };
 type Act = (change: Change | null, id: string, action: () => Promise<{ error?: string } | null>) => void;
+// What the rider typed about a delivery (the cash, and why it was less): kept
+// until it is saved, so it is still there when the saving failed.
+type Typed = { cash: string | null; reason: string; note: string };
 
 export type Handover = { id: string; amount: string; to: string; day: string; confirmed: boolean; paid: boolean };
 
@@ -131,6 +134,8 @@ function RiderOrder({
   currency,
   days,
   error,
+  typed,
+  onType,
   act,
 }: {
   order: RiderOrderCard;
@@ -139,30 +144,35 @@ function RiderOrder({
   days: Day[];
   // What the office answered when the last tap could not be saved.
   error: string | null;
+  // What was typed for a delivery that is not saved yet. (The card moves to
+  // another list ahead of the saving, and is a new one when it comes back.)
+  typed: Typed | null;
+  onType: (typed: Typed | null) => void;
   act: Act;
 }) {
   const working = order.saving === true;
   // Which question is open under the buttons.
-  const [asking, setAsking] = useState<"delivered" | "failed" | "later" | null>(null);
+  const [asking, setAsking] = useState<"delivered" | "failed" | "later" | null>(typed ? "delivered" : null);
   // WhatsApp opened from this screen just now (the office hears of it too).
   const [written, setWritten] = useState({ first: false, second: false });
   const messaged = order.messaged || written.first;
   const messaged2 = order.messaged2 || written.second;
   // Starts as what the order asks for at the door, and follows it while the
   // rider has not typed (the office may correct the COD meanwhile).
-  const [cashTyped, setCash] = useState<string | null>(null);
+  const [cashTyped, setCash] = useState<string | null>(typed?.cash ?? null);
   const cash = cashTyped ?? order.due.toFixed(2);
   const [reason, setReason] = useState("");
   // Less than the COD was typed: the rider says why before it is saved.
   const typedCash = Number(plainNumber(cash.trim()) || NaN);
   const less =
     Number.isFinite(typedCash) && typedCash >= 0 ? Math.max(Math.round((order.due - typedCash) * 100) / 100, 0) : 0;
-  const [shortReason, setShortReason] = useState("");
-  const [shortNote, setShortNote] = useState("");
+  const [shortReason, setShortReason] = useState(typed?.reason ?? "");
+  const [shortNote, setShortNote] = useState(typed?.note ?? "");
   const [shortAsk, setShortAsk] = useState<string | null>(null);
   // The card changes at once; the saving goes on behind it.
   const run = (change: Change | null, action: () => Promise<{ error?: string } | null>) => {
     setAsking(null);
+    onType(null);
     act(change, order.id, action);
   };
 
@@ -423,9 +433,17 @@ function RiderOrder({
                 cash.trim() !== "" && Number.isFinite(sum) && sum >= 0
                   ? { id: order.id, state: "delivered", cash: sum }
                   : null,
-                () =>
-                  riderDelivered(order.id, cash, less >= 0.01 ? { reason: shortReason, note: shortNote } : undefined),
+                async () => {
+                  const answer = await riderDelivered(
+                    order.id,
+                    cash,
+                    less >= 0.01 ? { reason: shortReason, note: shortNote } : undefined,
+                  );
+                  if (!answer?.error) onType(null);
+                  return answer;
+                },
               );
+              onType({ cash: cashTyped, reason: shortReason, note: shortNote });
             }}
           >
             <label className="block">
@@ -851,6 +869,7 @@ export function RiderHome({
 }) {
   const [, start] = useTransition();
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [typed, setTyped] = useState<Record<string, Typed>>({});
   // The pop-up that reads a parcel's barcode with the camera.
   const [scanning, setScanning] = useState(false);
   const [now, show] = useOptimistic({ cards, extra: 0 }, (was, one: Change | Moved) => {
@@ -882,6 +901,13 @@ export function RiderHome({
     setErrors((was) => {
       const next = { ...was };
       if (message) next[id] = message;
+      else delete next[id];
+      return next;
+    });
+  const keep = (id: string, what: Typed | null) =>
+    setTyped((was) => {
+      const next = { ...was };
+      if (what) next[id] = what;
       else delete next[id];
       return next;
     });
@@ -1006,6 +1032,8 @@ export function RiderHome({
                     currency={currency}
                     days={days}
                     error={errors[one.id] ?? null}
+                    typed={typed[one.id] ?? null}
+                    onType={(what) => keep(one.id, what)}
                     act={act}
                   />
                 ))}

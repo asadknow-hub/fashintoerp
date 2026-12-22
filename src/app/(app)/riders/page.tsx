@@ -169,6 +169,7 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
         missing: riderShort,
         why: orders.riderShortReason,
         whyNote: orders.riderShortNote,
+        owes: sql<string>`case when ${orders.riderShortDecision} = 'owes' then coalesce(${orders.riderShortAmount}, 0) else 0 end`,
         fee: orders.deliveryCharge,
         city: orders.city,
         area: orders.area,
@@ -249,6 +250,7 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
     paid: string | null;
     refund: string;
     refunded: boolean;
+    missing: string;
   }>(sql`
     with back as (${parcelsBack})
     select orders.id, orders.number, orders.tracking_number as ref, orders.rider_name as rider, c.name as customer,
@@ -256,7 +258,8 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
       coalesce(orders.returned_at, orders.cancelled_at) as at,
       coalesce(b.awaited, 0) as awaited, coalesce(b.got, 0) as got, coalesce(b.lost, 0) as lost,
       ${cameBackUnsettled} as unsettled, orders.rider_cancel_pay as paid,
-      ${customerRefund} as refund, orders.refund_sent_at is not null as refunded
+      ${customerRefund} as refund, orders.refund_sent_at is not null as refunded,
+      case when orders.refund_base is null then ${riderShort} else 0 end as missing
     from orders
     join customers c on c.id = orders.customer_id
     left join back b on b.home = orders.id
@@ -519,6 +522,7 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
                           fixed: one.status !== "delivered",
                           missing: Number(one.missing),
                           why: shortWhy(one.why, one.whyNote),
+                          owes: Number(one.owes),
                         }))}
                         inHand={withRiders
                           .filter((one) => one.riderId === row.id)
@@ -797,9 +801,16 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
                             : (
                               <>
                                 {step(false, `${formatMoney(refund, currency)} to send back`, "refund")}
-                                <Link href={`/orders/${row.id}`} className="text-xs font-semibold text-brand hover:underline">
-                                  Mark it sent on the order →
-                                </Link>
+                                {Number(row.missing) >= 0.01 ? (
+                                  <span className="block text-xs font-semibold text-rose-700" data-finish-missing>
+                                    First, under Cash missing: what is the {formatMoney(row.missing, currency)} the rider did
+                                    not collect?
+                                  </span>
+                                ) : (
+                                  <Link href={`/orders/${row.id}`} className="text-xs font-semibold text-brand hover:underline">
+                                    Mark it sent on the order →
+                                  </Link>
+                                )}
                               </>
                             )}
                       </td>

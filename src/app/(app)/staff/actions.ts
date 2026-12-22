@@ -297,14 +297,18 @@ export async function paySalary(
   const month = kind === "salary" ? text(form, "month") : null;
   if (month !== null && !isMonth(month)) return { error: "Choose the month this salary is for." };
   const sure = form.get("sure") === "on";
+  // "That is all for December": less than the salary, and still finished.
+  const all = form.get("all") === "on";
 
   const paid = await db.transaction(async (tx) => {
     // (One salary of a person at a time, so two can't both pay what is left.)
     await tx.select({ id: users.id }).from(users).where(eq(users.id, staffId)).for("update");
-    if (month !== null && !sure) {
-      const [person] = await salaryPeople(todayIn(timezone), tx, staffId);
+    let monthDone = false;
+    if (month !== null) {
+      const [person] = await salaryPeople(todayIn(timezone), tx, { only: staffId });
       const rest = person ? restOf(person, month) : null;
-      if (rest !== null && Number(sum) > rest + 0.005) {
+      monthDone = all || rest === null || Number(sum) > rest - 0.005;
+      if (!sure && rest !== null && Number(sum) > rest + 0.005) {
         return {
           error:
             rest >= 0.01
@@ -344,6 +348,7 @@ export async function paySalary(
         method,
         day,
         month,
+        monthDone,
         note,
         createdBy: me.id,
         createdByName: me.name,

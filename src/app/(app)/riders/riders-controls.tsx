@@ -83,6 +83,8 @@ export type SettleDelivery = {
   // what it is.
   missing: number;
   why: string | null;
+  // Of the cash: what he did not collect, and an Owner said he owes.
+  owes: number;
 };
 export type SettleCancelled = { id: string; name: string; customer: string; when: string };
 // An order that is still with the rider: where it stands, whether it left
@@ -123,6 +125,8 @@ type Line = {
   // why less was taken.
   due: number;
   why: string | null;
+  // The part of the cash he did not collect but owes.
+  owes: number;
 };
 // A number typed into a box: null when it is not one.
 const typedNumber = (typed: string) => {
@@ -187,6 +191,7 @@ export function ReceiveCash({
         fixed: one.fixed === true,
         due: cents(one.cash + one.missing),
         why: one.why,
+        owes: one.owes,
       }),
     ),
     ...inHand.map(
@@ -202,6 +207,7 @@ export function ReceiveCash({
         fixed: false,
         due: one.due,
         why: null,
+        owes: 0,
       }),
     ),
     ...cancelled.map(
@@ -217,6 +223,7 @@ export function ReceiveCash({
         fixed: false,
         due: 0,
         why: null,
+        owes: 0,
       }),
     ),
   ];
@@ -364,6 +371,12 @@ export function ReceiveCash({
                             <span className="col-span-2 min-w-0 sm:col-span-1">
                               <b>{line.name}</b> <span className="text-stone-600">{line.customer}</span>
                               <span className="block text-xs text-stone-500">{line.note}</span>
+                              {row.to === "delivered" && line.owes >= 0.01 && (
+                                <span className="block text-xs font-semibold text-amber-800" data-settle-owes>
+                                  {money(line.owes)} of it was not collected: an Owner said he owes it. Leave the{" "}
+                                  {money(line.cash)} as it is, and type below the cash he really gives.
+                                </span>
+                              )}
                               {row.short >= 0.01 && (
                                 <span className="block text-xs font-semibold text-rose-700" data-settle-short-of>
                                   {money(row.short)} less than the COD{line.why ? `: ${line.why}` : ""}

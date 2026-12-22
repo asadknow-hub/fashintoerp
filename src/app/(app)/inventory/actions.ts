@@ -15,6 +15,7 @@ import {
   stockMovements,
   stockPurchaseLines,
   stockPurchases,
+  transactions,
   variants,
 } from "@/db/schema";
 import { audit, productSubject } from "@/lib/audit";
@@ -1408,6 +1409,11 @@ export async function deletePurchase(purchaseId: string): Promise<ActionState> {
         userId: user.id,
       });
     }
+    // What a payout paid on it goes with it: the payout can then be put on
+    // the batch that is typed in its place.
+    await tx
+      .delete(transactions)
+      .where(and(eq(transactions.stockPurchaseId, batch.id), isNotNull(transactions.payoutId)));
     await tx.delete(stockPurchases).where(eq(stockPurchases.id, batch.id));
     await recost(tx, batch.productId);
     removed = {

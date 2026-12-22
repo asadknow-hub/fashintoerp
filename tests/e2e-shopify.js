@@ -863,8 +863,10 @@ const writes = () => store.calls.filter((c) => ["ErpSetStock", "ErpFulfil", "Erp
       /^\+971\d{9}$/.test(firstCall.order.phone) && firstCall.order.customer === undefined && /^\+971\d{9}$/.test(firstCall.order.shippingAddress.phone),
     said + " / " + JSON.stringify(firstCall?.order).slice(0, 400));
   const orderInput = firstCall.order;
+  // (The three go out in any order; the third holds another size.)
+  const sentSize = orderInput.tags.includes(`erp-${sendRef(3)}`) ? V.redM : V.redS;
   check("shopify send: the order's items, delivery fee, address and payment are right",
-    orderInput.lineItems.length === 1 && orderInput.lineItems[0].variantId === V.redS.id && orderInput.lineItems[0].quantity === 1 &&
+    orderInput.lineItems.length === 1 && orderInput.lineItems[0].variantId === sentSize.id && orderInput.lineItems[0].quantity === 1 &&
       orderInput.lineItems[0].priceSet.shopMoney.amount === "99.00" && orderInput.shippingLines[0].priceSet.shopMoney.amount === "15.00" &&
       orderInput.transactions[0].amountSet.shopMoney.amount === "114.00" && orderInput.transactions[0].gateway.includes("COD") &&
       orderInput.shippingAddress.countryCode === "AE" && orderInput.shippingAddress.provinceCode === "DU" && orderInput.shippingAddress.address1.startsWith("Villa "),

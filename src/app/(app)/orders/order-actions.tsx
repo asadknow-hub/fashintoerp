@@ -102,6 +102,9 @@ export type OrderCard = {
   riderLater?: string | null;
   // What the customer owes at the door (nothing when paid beforehand).
   codDue?: number;
+  // Of cash the rider did not collect: what the customer paid to the office
+  // another way (an Owner said so).
+  paidToOffice?: number;
   // When each step was done; null if not yet.
   portalAt: string | null;
   dispatchedAt: string | null;
@@ -386,6 +389,11 @@ export function StepsModal({
   const rider = riderList.find((one) => one.id === riderChosen);
   const usual = viaRider ? (rider ? rider.fee.toFixed(2) : "0.00") : company ? company.rate.toFixed(2) : "";
   const cashShown = cash ?? (order.codDue ?? 0).toFixed(2);
+  // What an Owner is asked about once this is saved: what is less than the
+  // COD, without the part the customer paid to the office another way.
+  const cashLess = (order.codDue ?? 0) - Number(plainNumber(cashShown) || 0);
+  const settledPart = order.paidToOffice ?? 0;
+  const cashMissing = cashLess - settledPart > -0.005 ? cashLess - settledPart : cashLess;
   const chargeShown = charge ?? usual;
   const returnFeeShown = returnFee ?? usual;
   const returnChargeShown = returnCharge ?? usual;
@@ -1035,7 +1043,7 @@ export function StepsModal({
                   <span className="mt-1 block text-xs text-stone-500">
                     It is with {rider ? rider.name : "the rider"} until they hand it over.
                   </span>
-                  {(order.codDue ?? 0) - Number(plainNumber(cashShown) || 0) >= 0.01 && (
+                  {cashMissing >= 0.01 && (
                     <span className="mt-1 block text-xs font-semibold text-rose-700" data-cash-short>
                       Less than the COD of {formatMoney(order.codDue ?? 0, currency)}: it goes on the list &quot;Cash
                       missing&quot; on Riders, for an Owner to say what the rest is.

@@ -165,6 +165,20 @@ const cents = (value) => Math.round(value * 100) / 100;
     const refused = await flat(bank.locator("[data-marketing-error]"));
     check("ads: Payouts shows the same total and its parts, and is not set under what the products cost", num(shown) === 1100 && parts.includes("AED 400.00 on 1 product") && parts.includes("AED 700.00 general ads") && refused.includes("already add up to AED 400.00"), [shown, parts, refused].join(" | "));
   }
+  {
+    // Deleted, though it was spent: it goes back to the general ads.
+    await boss.goto(BASE + "/accounts/marketing");
+    const shirt = spend.locator('tr[data-spend="Montest Shirt"]');
+    await shirt.locator('button:has-text("Update")').click();
+    await spendBox.waitFor();
+    await boss.locator('button:has-text("Delete")').click();
+    await boss.locator('[data-ask-text]:has-text("off the marketing spend list")').waitFor();
+    await boss.locator("[data-ask-yes]").click();
+    await boss.locator('[data-ask-text]:has-text("really spent on ads")').waitFor();
+    await boss.locator("[data-ask-yes]").click();
+    await spendBox.waitFor({ state: "detached" });
+    check("ads: a product's line that is deleted can go back to the general ads: the total stays", lines() === "general=1100.00", lines());
+  }
   const afterAds = await report();
   check("ads: Reports takes the one total off once", same(steps(start, afterAds), { marketing: -1100, net: -1100, ...(near(start["owners-out"] + start["owners-in"], 0) ? {} : { kept: -1100 }) }), JSON.stringify(steps(start, afterAds)));
 
@@ -307,6 +321,107 @@ const cents = (value) => Math.round(value * 100) / 100;
     check("salaries: removing that payout takes the payments it made with it", asked.includes("to pay again") && sql("select count(*) from salary_payments where staff_name like 'Montest%'") === "0", asked);
   }
 
+  {
+    // The month of a salary: what finishes it, and what does not open it again.
+    const months = (by) => sql(`select to_char((now() at time zone '${zone}')::date + interval '${by} month', 'YYYY-MM')`);
+    const next = months(1);
+    const rows = (who) => sql(`select coalesce(string_agg(month || '=' || amount || '-' || deducted || case when month_done then ' done' else '' end, ' ' order by month, amount), 'none') from salary_payments where staff_name = '${who}' and kind = 'salary'`);
+    const clear = () => sql("delete from salary_payments where staff_name like 'Montest%'");
+    const openForm = async () => {
+      await payouts();
+      await bank.locator('[data-create-payout="company"]').click();
+      await form.waitFor();
+      await form.locator("[data-payout-what]").selectOption("salaries");
+    };
+    const savePayout = async (note) => {
+      await form.locator("[data-payout-note]").fill(note);
+      await form.locator("[data-payout-save]").click();
+    };
+    const removePay = async (note) => {
+      await payouts();
+      await rowOf(note).locator("[data-payout-remove]").click();
+      await boss.locator("[data-ask-yes]").click();
+      await rowOf(note).waitFor({ state: "detached" });
+    };
+    const person = (name) => form.locator(`[data-payout-person="${name}"]`);
+
+    // Paid by someone else while the form was open: refused, not paid twice.
+    await openForm();
+    await person("Montest One").locator("input").check();
+    sql(`insert into salary_payments (user_id, staff_name, kind, amount, method, day, month, month_done, created_by_name) select id, name, 'salary', 3000, 'bank', current_date, '${month}', true, 'Test' from users where id = '${one}'`);
+    await savePayout("MONTEST late form");
+    const refused = await flat(form.locator("[data-payout-error]"));
+    check("salaries: paid by someone else while the payout was being typed: refused, not paid a second time", refused.includes("has changed since it was opened") && rows("Montest One") === `${month}=3000.00-0.00 done` && sql("select count(*) from payout_draws where note = 'MONTEST late form'") === "0", refused + rows("Montest One"));
+
+    // A raise does not open a month that was paid in full.
+    sql(`update users set salary = 3500 where id = '${one}'`);
+    await boss.goto(BASE + "/staff/" + one);
+    const afterRaise = await flat(main.locator("[data-next-for]"));
+    check("salaries: a raise does not open a month that was paid", !afterRaise.includes(monthText) && /Paid AED 3,000\.00$/.test(await dueText("Montest One")), afterRaise + (await dueText("Montest One")));
+    sql(`update users set salary = 3000 where id = '${one}'`);
+    clear();
+
+    // A month that was not worked in full: "that is all".
+    await boss.goto(BASE + "/staff/" + one);
+    await main.locator('button:has-text("Pay Salary")').click();
+    await staffPay.waitFor();
+    const plain = await staffPay.locator("[data-pay-all]").count();
+    await staffPay.locator("[name=amount]").fill("1200");
+    const all = await flat(staffPay.locator("[data-pay-all]"));
+    await staffPay.locator("[data-pay-all] input").check();
+    await staffPay.locator('button:has-text("Record salary payment")').click();
+    await staffPay.waitFor({ state: "detached" });
+    const afterAll = await flat(main.locator("[data-next-for]"));
+    check("salaries: less than the salary can be all for the month: nothing of it stays to pay", plain === 0 && all.includes("AED 1,800 of it stays to pay") && rows("Montest One") === `${month}=1200.00-0.00 done` && !afterAll.includes(monthText) && /Paid AED 1,200\.00$/.test(await dueText("Montest One")), [plain, all, rows("Montest One"), afterAll, await dueText("Montest One")].join(" | "));
+    clear();
+
+    // An advance of a whole salary: this month is covered, the next is paid.
+    sql(`insert into salary_payments (user_id, staff_name, kind, amount, method, day, created_by_name) select id, name, 'advance', 3000, 'cash', current_date, 'Test' from users where id = '${one}'`);
+    await openForm();
+    const offered = await flat(person("Montest One"));
+    await person("Montest One").locator("input").check();
+    const filled = await form.locator("[data-pays-amount]").inputValue();
+    await savePayout("MONTEST after advance");
+    await form.waitFor({ state: "detached" });
+    check("salaries: an advance that covers a whole month closes it, and the next one is paid in full", offered.includes("AED 3,000.00") && !offered.includes(monthText) && filled === "3000.00" && rows("Montest One") === `${month}=3000.00-3000.00 done ${next}=3000.00-0.00 done` && sql("select settled_by_id is not null from salary_payments where staff_name = 'Montest One' and kind = 'advance'") === "t", [offered, filled, rows("Montest One")].join(" | "));
+    await removePay("MONTEST after advance");
+    check("salaries: taking that payout out again leaves the advance open", rows("Montest One") === "none" && sql("select settled_by_id is null from salary_payments where staff_name = 'Montest One'") === "t");
+    clear();
+
+    // Someone who left still gets a last salary, a part of one.
+    sql(`update users set employment = 'left' where id = '${one}'`);
+    await openForm();
+    const gone = await flat(person("Montest One"));
+    await person("Montest One").locator("input").check();
+    const empty = await form.locator("[data-pays-amount]").inputValue();
+    await form.locator("[data-pays-amount]").fill("900");
+    await form.locator('[data-pays-done="Montest One"] input').check();
+    await savePayout("MONTEST last salary");
+    await form.waitFor({ state: "detached" });
+    check("salaries: someone who left can be paid from a payout, and is not late for the next one", gone.includes("Montest One · left") && empty === "" && rows("Montest One") === `${month}=900.00-0.00 done`, [gone, empty, rows("Montest One")].join(" | "));
+    await boss.goto(BASE + "/staff/" + one);
+    check("salaries: the page of someone who left names no next pay day", (await flat(main.locator("[data-staff-details]"))).includes("Next Pay Date —"));
+    await removePay("MONTEST last salary");
+    sql(`update users set employment = 'active' where id = '${one}'`);
+
+    // A salary typed on the Staff page that two payouts paid.
+    sql(`insert into salary_payments (user_id, staff_name, kind, amount, method, day, month, month_done, created_by_name) select id, name, 'salary', 2000, 'bank', current_date, '${month}', true, 'Test' from users where email = 'montest.two@example.com'`);
+    const typedOnly = await report();
+    await payouts();
+    await make("salaries", 800, "MONTEST half");
+    await rowOf("MONTEST half").locator("[data-payout-match]").click();
+    await match.waitFor();
+    const typedRow = match.locator("[data-typed-salary]").filter({ hasText: "Montest Two" });
+    await typedRow.locator("input").check();
+    const part = await flat(typedRow.locator("[data-typed-amount]"));
+    await match.locator("[data-match-save]").click();
+    await match.waitFor({ state: "detached" });
+    const once = await report();
+    check("salaries: a payout that paid a part of a salary typed on the Staff page counts once", part === "AED 800.00 of AED 2,000.00" && rows("Montest Two") === `${month}=800.00-0.00 done ${month}=1200.00-0.00 done` && same(steps(typedOnly, once), {}) && sql("select string_agg(amount || '|' || (payout_id is not null) || '|' || payout_made, ' ' order by amount) from salary_payments where staff_name = 'Montest Two'") === "800.00|true|false 1200.00|false|false", [part, rows("Montest Two"), JSON.stringify(steps(typedOnly, once))].join(" | "));
+    await removePay("MONTEST half");
+    clear();
+  }
+
   /* ---------- Stock bills ---------- */
   {
     const was = await report();
@@ -335,6 +450,27 @@ const cents = (value) => Math.round(value * 100) / 100;
     await main.locator("[data-spend-frame]").waitFor();
     const bills = await main.locator('[data-bill*="MONTEST bill"]').evaluateAll((all) => all.map((one) => `${one.getAttribute("data-bill")} ${one.querySelector("[data-bill-left]")?.textContent}`).join(" | "));
     check("stock: only the rest of the bill is still to pay", !bills.includes("MONTEST bill A") && /MONTEST bill B.* AED 300\.00/.test(bills) && (await main.locator('[data-loose-payouts="stock"]').count()) === Number(sql("select count(*) > 0 from payout_draws d where d.purpose = 'stock' and d.amount - coalesce((select sum(amount) from transactions x where x.payout_id = d.id), 0) >= 0.01") === "t"), bills);
+  }
+
+  {
+    // A batch that was typed wrong: deleted, its payout can pay the new one.
+    const was = await report();
+    sql("insert into stock_purchases (product_id, units, total_cost, note) select id, 7, 700, 'MONTEST bill C' from products where name = 'Montest Shirt'");
+    await payouts();
+    await make("stock", null, "MONTEST wrong batch", () => form.locator("[data-payout-bill]").filter({ hasText: "MONTEST bill C" }).locator("input").check());
+    await rowOf("MONTEST wrong batch").waitFor();
+    await boss.goto(BASE + "/inventory/" + sql("select id from products where name = 'Montest Shirt'"));
+    const batch = main.locator("tr, li, div").filter({ hasText: "MONTEST bill C" }).filter({ has: boss.locator('button[aria-label="Delete batch"]') }).last();
+    await batch.locator('button[aria-label="Delete batch"]').click();
+    await boss.locator("[data-ask-yes]").click();
+    for (let i = 0; i < 40 && sql("select count(*) from stock_purchases where note = 'MONTEST bill C'") !== "0"; i++) await boss.waitForTimeout(100);
+    await payouts();
+    const open = await flat(rowOf("MONTEST wrong batch").locator("[data-payout-unmatched]"));
+    check("stock: a batch that a payout paid is deleted: the money is to match again, and is no expense", open.startsWith("AED 700.00 is not matched to a stock bill.") && same(steps(was, await report()), {}), open + JSON.stringify(steps(was, await report())));
+    await payouts();
+    await rowOf("MONTEST wrong batch").locator("[data-payout-remove]").click();
+    await boss.locator("[data-ask-yes]").click();
+    await rowOf("MONTEST wrong batch").waitFor({ state: "detached" });
   }
 
   /* ---------- The owners' own money ---------- */

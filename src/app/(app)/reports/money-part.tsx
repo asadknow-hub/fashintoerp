@@ -6,7 +6,7 @@ import { formatMoney } from "@/lib/format";
 import { dayWithin, orderAmount, periodMoney, riderShort, within } from "@/lib/order-amount";
 import { marketingTotals } from "@/lib/marketing";
 import { matchedOf } from "@/lib/payout-match";
-import { paidOrderIds } from "@/lib/payouts";
+import { owedStill, paidOrderIds } from "@/lib/payouts";
 import type { ReportRange } from "@/lib/report-range";
 import { type SpendKind, spendKind } from "@/lib/spend-kinds";
 import { few, How, Part, SumLine } from "./report-ui";
@@ -39,9 +39,11 @@ export async function MoneyPart({ range, currency, timezone }: { range: ReportRa
         shortOrders: money.shortOrders,
         charges: money.charges,
         refunds: money.refunds,
-        // …and how much of the sales has reached the business by now.
-        paid: sql<string>`coalesce(sum(${orderAmount} - ${riderShort}) filter (where ${money.delivered} and (
-          (${orders.payment} = 'prepaid' and ${orders.exchangeOfId} is null) or ${orders.id} in (${paidOrderIds}))), 0)`,
+        // …and how much of the sales has reached the business by now. (Not
+        // the cash a rider owes for one of them and has not given yet.)
+        paid: sql<string>`(coalesce(sum(${orderAmount} - ${riderShort}) filter (where ${money.delivered} and (
+          (${orders.payment} = 'prepaid' and ${orders.exchangeOfId} is null) or ${orders.id} in (${paidOrderIds}))), 0)
+          - ${owedStill(money.delivered)})`,
       })
       .from(orders)
       .where(money.touched),
@@ -168,7 +170,13 @@ export async function MoneyPart({ range, currency, timezone }: { range: ReportRa
               <SumLine name="owners-out" label="The owners took out" sub="Personal: not a cost of the business" sign="−" value={show(ownersOut)} />
             )}
             {ownersIn >= 0.005 && <SumLine name="owners-in" label="The owners put in" sign="+" value={show(ownersIn)} />}
-            <SumLine name="kept" label="Left in the business" total value={signed(net - ownersOut + ownersIn)} />
+            <SumLine
+              name="kept"
+              label="Profit after the owners' money"
+              sub="Not cash in hand: stock you bought is not taken off. What you can take is on Payouts."
+              total
+              value={signed(net - ownersOut + ownersIn)}
+            />
           </div>
         )}
       </dl>

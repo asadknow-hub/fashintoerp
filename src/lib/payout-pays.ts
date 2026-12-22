@@ -7,20 +7,24 @@ import { formatMoney, isUuid } from "@/lib/format";
 import { matchedOf } from "@/lib/payout-match";
 import type { MatchPurpose } from "@/lib/payout-math";
 import { canManage, type Role } from "@/lib/roles";
-import { isMonth, monthLabel, payReference, restOf } from "@/lib/salary";
+import { advanceOff, isMonth, leftToPay, monthLabel, payReference, restOf, stepMonth } from "@/lib/salary";
 
 // What a payout For Stock or For Salaries paid: said when it is made, or
 // later. A stock bill gets a payment (all that is left on it, or a part), a
 // member of staff a salary payment, both marked with the payout, so the
 // money counts once and the bill or the salary no longer shows as due. A
 // salary that was typed on the Staff page already is not written down again:
-// it is only marked as this payout's money.
+// it is only marked as this payout's money (when the payout paid a part of
+// it, that part becomes a line of its own).
 
 const cents = (value: number) => Math.round(value * 100) / 100;
 
 // One thing a payout paid: "stock:<purchase>", "staff:<person>" for a month's
 // salary, or "typed:<payment>" for a salary or advance on the Staff page.
-export type Pay = { key: string; amount: number; month?: string };
+// A month's salary comes with what the browser showed as paid for that month
+// already (`was`: when it is no longer that, somebody paid in the meantime)
+// and whether this is all for the month, though it is less than the salary.
+export type Pay = { key: string; amount: number; month?: string; was?: number; done?: boolean };
 
 export class PayRefused extends Error {}
 const CHANGED = "The list has changed since it was opened. Close this and open it again.";
@@ -39,8 +43,10 @@ export function readPays(input: unknown): Pay[] | null {
     if (!Number.isFinite(amount) || amount < 0.01 || amount > 99_999_999) return null;
     const month = one?.month === undefined ? undefined : String(one.month);
     if (kind === "staff" && (month === undefined || !isMonth(month))) return null;
+    const was = cents(Number(one?.was ?? 0));
+    if (!Number.isFinite(was)) return null;
     seen.add(key);
-    pays.push({ key, amount, month });
+    pays.push({ key, amount, month, was, done: one?.done === true });
   }
   return pays;
 }
@@ -64,6 +70,14 @@ export async function payFromPayout(
   // The stock bills: still there, with at least that much left on each.
   const stock = of("stock");
   if (stock.length > 0) {
+    // (Held first, and what was paid on them read after that: a payment that
+    // was being made on Accounts at the same moment is in the sum.)
+    await tx
+      .select({ id: stockPurchases.id })
+      .from(stockPurchases)
+      .where(inArray(stockPurchases.id, stock.map(idOf)))
+      .orderBy(stockPurchases.id)
+      .for("update");
     const found = await tx
       .select({
         id: stockPurchases.id,
@@ -75,9 +89,7 @@ export async function payFromPayout(
       })
       .from(stockPurchases)
       .innerJoin(products, eq(products.id, stockPurchases.productId))
-      .where(inArray(stockPurchases.id, stock.map(idOf)))
-      .orderBy(stockPurchases.id)
-      .for("update", { of: stockPurchases });
+      .where(inArray(stockPurchases.id, stock.map(idOf)));
     for (const pay of stock) {
       const bill = found.find((one) => one.id === idOf(pay));
       const left = bill ? cents(Number(bill.total ?? 0) - Number(bill.paid)) : 0;
@@ -104,28 +116,46 @@ export async function payFromPayout(
   const typed = of("typed");
   if (typed.length > 0) {
     const found = await tx
-      .select({
-        id: salaryPayments.id,
-        number: salaryPayments.number,
-        kind: salaryPayments.kind,
-        name: salaryPayments.staffName,
-        cash: sql<string>`${salaryPayments.amount} - ${salaryPayments.deducted}`,
-        payoutId: salaryPayments.payoutId,
-      })
+      .select()
       .from(salaryPayments)
       .where(inArray(salaryPayments.id, typed.map(idOf)))
       .orderBy(salaryPayments.id)
       .for("update");
     for (const pay of typed) {
       const line = found.find((one) => one.id === idOf(pay));
-      if (!line || line.payoutId !== null || Math.abs(Number(line.cash) - pay.amount) > 0.005) {
-        throw new PayRefused(CHANGED);
+      const cash = line ? cents(Number(line.amount) - Number(line.deducted)) : 0;
+      if (!line || line.payoutId !== null || pay.amount > cash + 0.005) throw new PayRefused(CHANGED);
+      if (cash - pay.amount < 0.01) {
+        await tx
+          .update(salaryPayments)
+          .set({ payoutId: payout.id, payoutMade: false })
+          .where(eq(salaryPayments.id, line.id));
+      } else {
+        // The payout paid a part of it: that part, on a line of its own.
+        await tx
+          .update(salaryPayments)
+          .set({ amount: cents(Number(line.amount) - pay.amount).toFixed(2) })
+          .where(eq(salaryPayments.id, line.id));
+        await tx.insert(salaryPayments).values({
+          userId: line.userId,
+          staffName: line.staffName,
+          kind: line.kind,
+          amount: pay.amount.toFixed(2),
+          settledById: line.settledById,
+          method: line.method,
+          day: line.day,
+          month: line.month,
+          monthDone: line.monthDone,
+          note: `Part of ${payReference(line.kind, line.number)}`,
+          payoutId: payout.id,
+          createdBy: line.createdBy,
+          createdByName: line.createdByName,
+          createdAt: line.createdAt,
+        });
       }
-      await tx
-        .update(salaryPayments)
-        .set({ payoutId: payout.id, payoutMade: false })
-        .where(eq(salaryPayments.id, line.id));
-      said.push(`${payReference(line.kind, line.number)} of ${line.name} (${formatMoney(pay.amount)}, already on the Staff page)`);
+      said.push(
+        `${cash - pay.amount < 0.01 ? "" : "a part of "}${payReference(line.kind, line.number)} of ${line.staffName} (${formatMoney(pay.amount)}, already on the Staff page)`,
+      );
     }
   }
 
@@ -139,7 +169,7 @@ export async function payFromPayout(
       .where(inArray(users.id, staff.map(idOf)))
       .orderBy(users.id)
       .for("update");
-    const people = await salaryPeople(today, tx);
+    const people = await salaryPeople(today, tx, { everyone: true });
     for (const pay of staff) {
       const person = people.find((one) => one.id === idOf(pay));
       if (!person) throw new PayRefused(CHANGED);
@@ -147,30 +177,43 @@ export async function payFromPayout(
         throw new PayRefused(`Only the System Admin can pay ${person.name}.`);
       }
       const month = pay.month!;
+      if (Math.abs((person.paid[month] ?? 0) - (pay.was ?? 0)) > 0.005) throw new PayRefused(CHANGED);
       // When it is what is left of the month after the advances, those
-      // advances are settled with it.
+      // advances are settled with it. A month before it that they covered is
+      // written down as paid with them: no money moved for that one now.
       const rest = restOf(person, month);
       const settles =
         person.advances >= 0.01 &&
-        month === person.month &&
-        rest !== null &&
-        Math.abs(rest - person.advances - pay.amount) < 0.005;
+        month >= person.month &&
+        Math.abs((leftToPay(person, month) ?? 0) - pay.amount) < 0.005;
+      const off = settles ? advanceOff(person, month) : 0;
+      const same = {
+        userId: person.id,
+        staffName: person.name,
+        kind: "salary" as const,
+        method: payout.side === "riders" ? ("cash" as const) : ("bank" as const),
+        day: payout.day,
+        note: `From Payout ${payout.number}`,
+        payoutId: payout.id,
+        payoutMade: true,
+        createdBy: me.id,
+        createdByName: me.name,
+      };
+      for (let at = person.month; settles && at < month; at = stepMonth(at, 1)) {
+        const covered = advanceOff(person, at).toFixed(2);
+        if (Number(covered) >= 0.01) {
+          await tx.insert(salaryPayments).values({ ...same, amount: covered, deducted: covered, month: at, monthDone: true });
+        }
+      }
+      const amount = cents(pay.amount + off);
       const [made] = await tx
         .insert(salaryPayments)
         .values({
-          userId: person.id,
-          staffName: person.name,
-          kind: "salary",
-          amount: (settles ? cents(pay.amount + person.advances) : pay.amount).toFixed(2),
-          deducted: settles ? person.advances.toFixed(2) : "0",
-          method: payout.side === "riders" ? "cash" : "bank",
-          day: payout.day,
+          ...same,
+          amount: amount.toFixed(2),
+          deducted: off.toFixed(2),
           month,
-          note: `From Payout ${payout.number}`,
-          payoutId: payout.id,
-          payoutMade: true,
-          createdBy: me.id,
-          createdByName: me.name,
+          monthDone: pay.done || rest === null || amount > rest - 0.005,
         })
         .returning({ id: salaryPayments.id });
       if (settles) {

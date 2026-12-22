@@ -1,5 +1,5 @@
 import "server-only";
-import { sql } from "drizzle-orm";
+import { type SQL, sql } from "drizzle-orm";
 import { db, type Tx } from "@/db";
 import { customers, orders } from "@/db/schema";
 import { orderName } from "@/lib/format";
@@ -54,8 +54,10 @@ const owedPart = sql`(case when x.rider_short_decision = 'owes'
 //   - a rider's delivered orders, the oldest first, as far as the cash they
 //     handed over covers them (less their fee for each one). What a rider
 //     owes for cash they did not collect ("owed", part of rider_cash) comes
-//     after all of that: the order counts with the cash it had, and with the
-//     rest once that is handed over too.
+//     after the trips that were handed over, and before what they delivered
+//     since ("going"): the order counts with the cash it had, and with the
+//     rest once that is given too. (So what they give for it is not taken
+//     for the cash of a new delivery, which is still with them.)
 const countedOrders = sql`
   with paid as (
     select l.order_id,
@@ -73,16 +75,25 @@ const countedOrders = sql`
       coalesce(o.delivery_charge, 0) as charge
     from (
       select y.*,
-        sum(greatest(y.own - coalesce(y.delivery_charge, 0), 0))
-          over (partition by y.rider_id order by y.delivered_at, y.number) as upto,
-        sum(greatest(y.own - coalesce(y.delivery_charge, 0), 0)) over (partition by y.rider_id)
-          + sum(y.owed) over (partition by y.rider_id order by y.delivered_at, y.number) as owed_upto
+        sum(y.net) over in_order
+          + case when y.going then coalesce(sum(y.owed) filter (where not y.going) over of_rider, 0) else 0 end as upto,
+        case when y.going then sum(y.net) over of_rider else sum(y.net) filter (where not y.going) over of_rider end
+          + sum(y.owed) over in_order as owed_upto
       from (
-        select x.id, x.number, x.delivered_at, x.rider_id, x.rider_name, x.delivery_charge,
-          coalesce(x.rider_cash, 0) - ${owedPart} as own, ${owedPart} as owed
-        from orders x
-        where x.rider_id is not null and x.delivered_at is not null and x.status in ('delivered', 'returned')
+        select z.*, greatest(z.own - coalesce(z.delivery_charge, 0), 0) as net,
+          not bool_or(z.given) over (partition by z.rider_id order by z.delivered_at desc, z.number desc) as going
+        from (
+          select x.id, x.number, x.delivered_at, x.rider_id, x.rider_name, x.delivery_charge,
+            coalesce(x.rider_cash, 0) - ${owedPart} as own, ${owedPart} as owed,
+            exists (
+              select 1 from rider_handovers g where g.id = x.rider_handover_id and g.confirmed_at is not null
+            ) as given
+          from orders x
+          where x.rider_id is not null and x.delivered_at is not null and x.status in ('delivered', 'returned')
+        ) z
       ) y
+      window of_rider as (partition by y.rider_id),
+        in_order as (partition by y.rider_id order by y.delivered_at, y.number)
     ) o
     left join (
       -- A handover settled with the rider's pay says what they kept
@@ -169,6 +180,16 @@ const countedOrders = sql`
 // The ids of the delivered orders whose money came in (a paid statement,
 // or a rider's cash handed over): a query of one column, order_id.
 export const paidOrderIds = sql`${countedOrders} select order_id from counted`;
+
+// Of those orders, the cash a rider still owes for them (they did not collect
+// it, and have not given it since). `which`: a condition on the orders.
+export const owedStill = (which: SQL) => sql`(
+  ${countedOrders}
+  select coalesce(sum(greatest(orders.rider_cash - n.cod, 0)), 0)
+  from counted n
+  join orders on orders.id = n.order_id
+  where n.side = 'riders' and orders.rider_short_decision = 'owes' and ${which}
+)`;
 
 // Money sent back to a customer counts on the side the order went out by.
 const refundSide = sql<Side>`case when ${orders.riderId} is not null then 'riders' else 'company' end`;

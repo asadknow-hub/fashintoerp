@@ -52,7 +52,7 @@ function MissingLine({ one, currency, decides }: { one: Missing; currency: strin
       decision === "discount"
         ? `Was ${money(one.missing)} less agreed with ${one.customer}?\n\nThe COD of ${one.name} becomes ${money(one.cash)}, and the sale counts as that.`
         : decision === "paid"
-          ? `Did ${one.customer} pay the ${money(one.missing)} to the office another way?\n\nThe sale of ${one.name} counts in full, and ${one.rider} owes nothing.`
+          ? `Did ${one.customer} pay the ${money(one.missing)} to the office another way?\n\nThe sale of ${one.name} counts in full, and ${one.rider} owes nothing. It is in the profit already: don't type it on Transactions as money received as well.`
           : `Does ${one.rider} owe the ${money(one.missing)} of ${one.name}?\n\nIt counts as cash with ${one.rider}, and comes with the next cash they give.`,
       { title: `${one.name}: ${money(one.missing)} missing`, yes: "Yes" },
     );

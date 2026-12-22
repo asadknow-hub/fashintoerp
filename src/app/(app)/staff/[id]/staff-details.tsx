@@ -40,7 +40,7 @@ import { BackButton } from "@/components/back-button";
 import { Modal } from "@/components/modal";
 import { plainNumber } from "@/lib/format";
 import { type Role, roleName } from "@/lib/roles";
-import { dayLabel, methodLabel, monthLabel, type PayMethod, type PayPerson, restOf, stepMonth } from "@/lib/salary";
+import { dayLabel, methodLabel, monthChoices, monthLabel, type PayMethod, type PayPerson, restOf, stepMonth } from "@/lib/salary";
 import { changeSalaryMonth, deleteSalaryPayment, deleteStaff, paySalary, updateStaff } from "../actions";
 import { StaffFields, type StaffJob } from "../staff-fields";
 import type { WorkTile } from "@/lib/staff-stats";
@@ -585,6 +585,8 @@ function PaySalary({
   const tooMuch = kind === "salary" && deduct && outstanding > sum;
   // More than what is left of the month's salary: paid twice, or meant.
   const over = kind === "salary" && rest !== null && sum > rest + 0.005;
+  // Less than that: a part, or all there is for this month.
+  const under = kind === "salary" && rest !== null && sum >= 0.01 && rest - sum >= 0.01;
   const choice = (on: boolean) =>
     "flex-1 cursor-pointer rounded-lg border px-3 py-2 text-center text-sm font-semibold transition " +
     (on
@@ -638,13 +640,14 @@ function PaySalary({
                 value={month}
                 onChange={(event) => {
                   // (An amount that was typed stays.)
-                  if (amount === openOf(month) || amount === "") setAmount(openOf(event.target.value));
-                  setMonth(event.target.value);
+                  const next = event.target.value;
+                  if (amount === openOf(month) || amount === "") setAmount(openOf(next));
+                  setDeduct(outstanding > 0 && (restOf(person, next) ?? 0) >= outstanding);
+                  setMonth(next);
                 }}
                 className="input"
               >
-                {[-3, -2, -1, 0, 1, 2].map((by) => {
-                  const one = stepMonth(person.month, by);
+                {monthChoices(person.month, today).map((one) => {
                   const left = restOf(person, one);
                   const paid = person.paid[one] ?? 0;
                   return (
@@ -707,6 +710,18 @@ function PaySalary({
                     : `The salary for ${monthLabel(month)} is paid already.`}
                 </b>{" "}
                 Tick this if you want to pay {money(Math.round((sum - rest!) * 100) / 100, currency)} more than the salary.
+              </span>
+            </label>
+          )}
+          {under && (
+            <label
+              data-pay-all
+              className="flex cursor-pointer items-start gap-2 rounded-lg border border-stone-200 bg-stone-50 px-3 py-2 text-stone-700"
+            >
+              <input key={month} type="checkbox" name="all" className="mt-0.5 size-4 accent-[#5b4fd9]" />
+              <span>
+                <b>That is all for {monthLabel(month)}.</b> Tick this for a month that was not worked in full. Otherwise{" "}
+                {money(Math.round((rest! - sum) * 100) / 100, currency)} of it stays to pay.
               </span>
             </label>
           )}

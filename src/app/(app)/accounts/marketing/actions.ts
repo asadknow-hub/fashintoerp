@@ -162,21 +162,38 @@ export async function saveMarketingSpend(
 
 // Takes a product off the marketing list, with its history: its spending
 // then no longer counts anywhere.
-export async function deleteMarketingSpend(spendId: string): Promise<ActionState> {
+// `back`: the money was spent, only not on this product: it goes (back) to
+// the general ads.
+export async function deleteMarketingSpend(spendId: string, back = false): Promise<ActionState> {
   const me = await requireOwner();
   if (!isUuid(spendId)) return { error: "That line no longer exists." };
-  const [line] = await db
-    .select({ amount: marketingSpend.amount, name: sql<string>`coalesce(${products.name}, ${GENERAL_ADS})` })
-    .from(marketingSpend)
-    .leftJoin(products, eq(products.id, marketingSpend.productId))
-    .where(eq(marketingSpend.id, spendId));
+  const { timezone } = await getPrefs();
+  const line = await db.transaction(async (tx) => {
+    await tx.execute(marketingOneAtATime);
+    const [one] = await tx
+      .select({
+        amount: marketingSpend.amount,
+        productId: marketingSpend.productId,
+        name: sql<string>`coalesce(${products.name}, ${GENERAL_ADS})`,
+      })
+      .from(marketingSpend)
+      .leftJoin(products, eq(products.id, marketingSpend.productId))
+      .where(eq(marketingSpend.id, spendId));
+    if (!one) return null;
+    const moved = back === true && one.productId !== null;
+    if (moved) {
+      const { general } = await marketingTotals(tx);
+      await setGeneralAds(tx, general + Number(one.amount), me, todayIn(timezone));
+    }
+    await tx.delete(marketingSpend).where(eq(marketingSpend.id, spendId));
+    return { ...one, moved };
+  });
   if (!line) return { error: "That line no longer exists." };
-  await db.delete(marketingSpend).where(eq(marketingSpend.id, spendId));
   await audit(me, {
     area: "money",
     action: "marketing.deleted",
     subject: line.name,
-    summary: `Took ${line.name} off the marketing spend list (it stood at ${formatMoney(line.amount)})`,
+    summary: `Took ${line.name} off the marketing spend list (it stood at ${formatMoney(line.amount)}${line.moved ? `, now in ${GENERAL_ADS}` : ""})`,
   });
   pagesChanged();
   return { ok: "Deleted." };
