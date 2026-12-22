@@ -312,6 +312,27 @@ async function main() {
         if (n !== meant) throw new Stop(`"${table}" holds ${n} rows where the copy has ${meant}. Nothing was kept.`);
         if (meant > 0) counts.push(`${table} ${meant}`);
       }
+
+      // A copy from before Marketing Spend held the whole marketing total
+      // still has the one that was typed on Payouts: what it has beyond the
+      // products goes to the line of general ads, as it did when the system
+      // itself moved to that (drizzle/0079_money_once.sql).
+      if (tables.includes("settings") && tables.includes("marketing_spend")) {
+        await tx.unsafe(`
+          with was as (
+            select s.marketing_total - coalesce((select sum(m.amount) from marketing_spend m), 0) as rest,
+              (now() at time zone s.timezone)::date as today
+            from settings s where s.marketing_total > 0 limit 1
+          ), made as (
+            insert into marketing_spend (product_id, amount, updated_by_name)
+            select null, rest, 'Typed on Payouts' from was where rest >= 0.01
+            on conflict do nothing
+            returning id, amount
+          )
+          insert into marketing_spend_log (spend_id, day, before, after, user_name)
+          select made.id, was.today, 0, made.amount, 'Typed on Payouts' from made, was`);
+        await tx.unsafe("update settings set marketing_total = 0 where marketing_total <> 0");
+      }
     });
 
     const rows = tables.reduce((sum, table) => sum + copy.tables[table].length, 0);

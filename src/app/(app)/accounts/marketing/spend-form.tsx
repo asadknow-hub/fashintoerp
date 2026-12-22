@@ -4,11 +4,14 @@ import { History, Pencil, Plus, Trash2 } from "lucide-react";
 import { startTransition, useActionState, useEffect, useRef, useState, useTransition } from "react";
 import { confirmBox } from "@/components/ask";
 import { Modal } from "@/components/modal";
+import { plainNumber } from "@/lib/format";
 import { dayLabel } from "@/lib/salary";
 import { deleteMarketingSpend, saveMarketingSpend } from "./actions";
 
 export type SpendLine = {
   id: string;
+  // The line of general ads: for no product in particular.
+  general?: boolean;
   product: string;
   amount: number;
   since: string | null;
@@ -19,18 +22,61 @@ export type SpendLine = {
 const money = (value: number, currency: string) =>
   `${currency} ${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+// A product's figure goes up while there are general ads: is that new
+// spending, or a part of the general ads being given to the product?
+export function NewOrGeneral({
+  general,
+  currency,
+  value,
+  onChange,
+}: {
+  general: number;
+  currency: string;
+  value: string;
+  onChange: (value: "new" | "general") => void;
+}) {
+  return (
+    <fieldset className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-amber-950" data-new-or-general>
+      <legend className="sr-only">Where this spending comes from</legend>
+      <p className="font-semibold">Is this new, or already counted in General ads ({money(general, currency)})?</p>
+      {(
+        [
+          ["new", "New spending: add it to the total"],
+          ["general", "Already in General ads: take it out of there, so it counts once"],
+        ] as const
+      ).map(([key, label]) => (
+        <label key={key} className="mt-1 flex cursor-pointer items-start gap-2">
+          <input
+            type="radio"
+            name="from"
+            value={key}
+            required
+            checked={value === key}
+            onChange={() => onChange(key)}
+            className="mt-0.5 size-4 shrink-0 accent-[#5b4fd9]"
+          />
+          <span>{label}</span>
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
 // The "New" button, and the pencil on a line: what has been spent on
 // advertising a product so far. Editing sets the new running figure; the
 // pop-up shows every change made to it before.
 export function SpendButton({
   line,
   products,
+  general,
   currency,
   today,
 }: {
   line?: SpendLine;
   // The products that are not on the list yet (for "New").
   products: { id: string; name: string }[];
+  // What the general ads come to so far.
+  general: number;
   currency: string;
   today: string;
 }) {
@@ -47,14 +93,21 @@ export function SpendButton({
   const [removing, startRemove] = useTransition();
   const [gone, setGone] = useState<string | null>(null);
   const [amount, setAmount] = useState("");
+  const [productId, setProductId] = useState("");
+  const [from, setFrom] = useState("");
   const start = () => {
     setAmount(line ? String(line.amount) : "");
+    setProductId("");
+    setFrom("");
     setGone(null);
     // (An old refusal is not shown when the pop-up is opened again.)
     setAtOpen(result);
     setOpen(true);
   };
-  const typed = Number(amount);
+  // (Read the way the server reads it: "1,200" is 1200.)
+  const typed = Number(plainNumber(amount));
+  const raised = amount.trim() !== "" && Number.isFinite(typed) && typed - (line?.amount ?? 0) >= 0.005;
+  const asks = raised && general >= 0.005 && (line ? !line.general : productId !== "" && productId !== "general");
   const step = line && amount.trim() !== "" && Number.isFinite(typed) ? typed - line.amount : 0;
 
   return (
@@ -99,10 +152,17 @@ export function SpendButton({
               {!line && (
                 <label className="block">
                   <span className="label">Product</span>
-                  <select name="productId" required defaultValue="" className="input">
+                  <select
+                    name="productId"
+                    required
+                    value={productId}
+                    onChange={(event) => setProductId(event.target.value)}
+                    className="input"
+                  >
                     <option value="" disabled>
                       Choose the product…
                     </option>
+                    {general < 0.005 && <option value="general">General ads (not for one product)</option>}
                     {products.map((product) => (
                       <option key={product.id} value={product.id}>
                         {product.name}
@@ -142,7 +202,7 @@ export function SpendButton({
                     </span>
                   )}
                 </label>
-                <label className="block">
+                <label className={line?.general || productId === "general" ? "hidden" : "block"}>
                   <span className="label">Count orders from (optional)</span>
                   <input
                     name="since"
@@ -156,6 +216,8 @@ export function SpendButton({
                   </span>
                 </label>
               </div>
+
+              {asks && <NewOrGeneral general={general} currency={currency} value={from} onChange={setFrom} />}
 
               {line && (
                 <div data-spend-log>

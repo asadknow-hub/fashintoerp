@@ -4,6 +4,7 @@ import { ClipboardList, FileUp } from "lucide-react";
 import { useState, useTransition } from "react";
 import { Modal } from "@/components/modal";
 import { type ListLine, marketingFromList } from "./actions";
+import { NewOrGeneral } from "./spend-form";
 
 const money = (value: number, currency: string) =>
   `${currency} ${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -11,14 +12,19 @@ const money = (value: number, currency: string) =>
 // "Paste a list": many products at once. Each line is a product's SKU (or
 // name) and the total spent on advertising it so far, typed, pasted from a
 // sheet, or read from a small CSV file. It is checked first, then saved.
-export function ListPaste({ currency }: { currency: string }) {
+export function ListPaste({ general, currency }: { general: number; currency: string }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const [lines, setLines] = useState<ListLine[] | null>(null);
   const [said, setSaid] = useState<string | null>(null);
+  const [from, setFrom] = useState("");
   const [busy, start] = useTransition();
   const good = (lines ?? []).filter((line) => !line.problem);
   const changed = good.filter((line) => Math.abs((line.after ?? 0) - (line.before ?? 0)) >= 0.005);
+  // More on the products in all, while there are general ads: new, or a part
+  // of those?
+  const raised = changed.reduce((sum, line) => sum + (line.after ?? 0) - (line.before ?? 0), 0);
+  const asks = general >= 0.005 && raised >= 0.005;
 
   const check = (value = text) =>
     start(async () => {
@@ -29,7 +35,7 @@ export function ListPaste({ currency }: { currency: string }) {
     });
   const save = () =>
     start(async () => {
-      const result = await marketingFromList(text, true);
+      const result = await marketingFromList(text, true, from);
       if (result.error) {
         setLines(result.lines);
         setSaid(result.error);
@@ -47,6 +53,7 @@ export function ListPaste({ currency }: { currency: string }) {
           setText("");
           setLines(null);
           setSaid(null);
+          setFrom("");
           setOpen(true);
         }}
         data-list-paste
@@ -129,6 +136,9 @@ export function ListPaste({ currency }: { currency: string }) {
                 ))}
               </ul>
             )}
+            {asks && lines !== null && !said && (
+              <NewOrGeneral general={general} currency={currency} value={from} onChange={setFrom} />
+            )}
             <div className="flex justify-end gap-2">
               <button type="button" className="btn-secondary" onClick={() => setOpen(false)}>
                 Cancel
@@ -147,7 +157,7 @@ export function ListPaste({ currency }: { currency: string }) {
                 <button
                   type="button"
                   className="btn-primary"
-                  disabled={busy || changed.length === 0}
+                  disabled={busy || changed.length === 0 || (asks && from === "")}
                   onClick={save}
                   data-list-save
                 >

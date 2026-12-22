@@ -44,8 +44,9 @@ export const settings = pgTable("settings", {
   // printed on them as the shipper's.
   shipperPhone: text("shipper_phone"),
   shipperAddress: text("shipper_address"),
-  // Payouts: the total spent on marketing until now, as typed there. It is
-  // shared between the two sides by the money each one received.
+  // The total spent on marketing until now, as it used to be typed on
+  // Payouts. Marketing Spend holds that total now (marketingSpend below), and
+  // this is 0. (An old backup still has one: see scripts/restore.ts.)
   marketingTotal: money("marketing_total").notNull().default("0"),
   createdAt: createdAt(),
 }).enableRLS();
@@ -426,6 +427,17 @@ export const orders = pgTable(
     riderId: uuid("rider_id").references(() => users.id, { onDelete: "set null" }),
     riderName: text("rider_name"),
     riderCash: money("rider_cash"),
+    // The rider took less than the order's COD ("short"): why, in their own
+    // choice (src/lib/rider-short.ts) and words. It waits for an Owner while
+    // rider_cash is under the COD: "discount" (it was agreed: the COD
+    // becomes what was collected) or "owes" (the rider owes the rest: it
+    // counts as cash with them). What the Owner chose, for how much, stays.
+    riderShortReason: text("rider_short_reason"),
+    riderShortNote: text("rider_short_note"),
+    riderShortDecision: text("rider_short_decision"),
+    riderShortAmount: money("rider_short_amount"),
+    riderShortByName: text("rider_short_by_name"),
+    riderShortAt: timestamp("rider_short_at", { withTimezone: true }),
     riderFailedAt: timestamp("rider_failed_at", { withTimezone: true }),
     riderNote: text("rider_note"),
     // The rider asked the office for help with it ("Escalate": the customer
@@ -574,6 +586,10 @@ export const orders = pgTable(
     ),
     check("orders_out_way_known", sql`${t.outWay} IS NULL OR ${t.outWay} IN ('rider', 'company')`),
     check("orders_rider_cash_not_negative", sql`${t.riderCash} IS NULL OR ${t.riderCash} >= 0`),
+    check(
+      "orders_rider_short_known",
+      sql`${t.riderShortDecision} IS NULL OR ${t.riderShortDecision} IN ('discount', 'owes')`,
+    ),
     check(
       "orders_cancel_reason_known",
       sql`${t.cancelReason} IS NULL OR ${t.cancelReason} IN ('changed_mind', 'no_stock', 'defective', 'other')`,
@@ -926,12 +942,13 @@ export const transactions = pgTable(
 // as the spending goes on. Every change of the figure is kept in the log
 // below, with its day, so a report can count each rise on the day it was
 // entered, and so the cost of winning one order (the CPA) can be shown.
+// One line has no product: general ads, that were not for one product. All
+// the lines together are the marketing total of the business, everywhere.
 export const marketingSpend = pgTable(
   "marketing_spend",
   {
     id: id(),
     productId: uuid("product_id")
-      .notNull()
       .unique()
       .references(() => products.id, { onDelete: "cascade" }),
     amount: money("amount").notNull(),
@@ -942,7 +959,13 @@ export const marketingSpend = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     createdAt: createdAt(),
   },
-  (t) => [check("marketing_spend_not_negative", sql`${t.amount} >= 0`)],
+  (t) => [
+    // One line of general ads.
+    uniqueIndex("marketing_spend_general_idx")
+      .on(sql`(${t.productId} IS NULL)`)
+      .where(sql`${t.productId} IS NULL`),
+    check("marketing_spend_not_negative", sql`${t.amount} >= 0`),
+  ],
 ).enableRLS();
 
 export const marketingSpendLog = pgTable(
@@ -976,6 +999,14 @@ export const marketingSpendLog = pgTable(
 //
 // Each one shows in the accounts book by itself. The name is
 // kept as well, so the line still says who if that account is deleted.
+//
+// A salary is for a month ("2026-12"), whatever day it was paid on. (Empty
+// on an advance; on a salary from an old backup, the month of its day.)
+//
+// Paid from a payout "For Salaries", it is the same money as that payout and
+// counts once: payoutId says which. payoutMade: the payout wrote it down
+// itself, so it goes when that payout is removed; one typed on the Staff
+// page before stays, and is only no longer part of the payout.
 export const salaryPayments = pgTable(
   "salary_payments",
   {
@@ -993,13 +1024,18 @@ export const salaryPayments = pgTable(
     method: text("method", { enum: ["bank", "cash"] }).notNull().default("bank"),
     // The day it was paid (a calendar day, no time of day).
     day: date("day", { mode: "string" }).notNull(),
+    month: text("month"),
     note: text("note"),
+    payoutId: uuid("payout_id").references((): AnyPgColumn => payoutDraws.id, { onDelete: "set null" }),
+    payoutMade: boolean("payout_made").notNull().default(false),
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
     createdByName: text("created_by_name").notNull(),
     createdAt: createdAt(),
   },
   (t) => [
     index("salary_payments_user_idx").on(t.userId, t.day),
+    index("salary_payments_payout_idx").on(t.payoutId).where(sql`${t.payoutId} IS NOT NULL`),
+    check("salary_payments_month_known", sql`${t.month} IS NULL OR ${t.month} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'`),
     index("salary_payments_day_idx").on(t.day),
     check("salary_payments_kind_known", sql`${t.kind} IN ('salary', 'advance')`),
     check("salary_payments_method_known", sql`${t.method} IN ('bank', 'cash')`),

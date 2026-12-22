@@ -168,6 +168,17 @@ export const orderIncome = sql<string>`(
   - ${customerRefund}
 )`;
 
+// Cash that is missing on an order one of our riders delivered: they took
+// less than its COD, and no Owner has said yet whether that was a discount
+// or the rider owes it. (Once said, the COD and the cash are the same again:
+// see src/lib/rider-short.ts.)
+export const riderShort = sql<string>`(
+  case when ${orders.riderCash} is not null and ${orders.deliveredAt} is not null
+    and ${orders.status} in ('delivered', 'returned')
+    and (${orders.payment} = 'cod' or ${orders.exchangeOfId} is not null)
+    then greatest(${orders.codAmount} - ${orders.riderCash}, 0) else 0 end
+)`;
+
 /* ---------- A period of time ---------- */
 
 // Where "the last N days" starts: at midnight, in the business's own time
@@ -253,12 +264,18 @@ export function periodMoney(since: SQL | null, until: SQL | null = null) {
   )`;
   // What went back to customers by bank transfer.
   const refunds = sql<string>`coalesce(sum(${customerRefund}) filter (where ${returned}), 0)`;
+  // What our riders did not collect of it.
+  const short = sql<string>`coalesce(sum(${riderShort}) filter (where ${delivered}), 0)`;
+  const shortOrders = sql<number>`(count(*) filter (where ${delivered} and ${riderShort} >= 0.01))::int`;
   // What the business earned: money in for delivered orders, less the
   // delivery company's charges, less refunds.
   const income = sql<string>`(
-    coalesce(sum(${orderAmount}) filter (where ${delivered}), 0) - ${charges} - ${refunds}
+    coalesce(sum(${orderAmount}) filter (where ${delivered}), 0) - ${short} - ${charges} - ${refunds}
   )`;
-  const deliveredOrders = sql<number>`(count(*) filter (where ${delivered} and ${orders.status} = 'delivered'))::int`;
+  // The orders `sales` is the money of, and how many of them were returned
+  // since.
+  const deliveredOrders = sql<number>`(count(*) filter (where ${delivered}))::int`;
+  const returnedSince = sql<number>`(count(*) filter (where ${delivered} and ${orders.status} = 'returned'))::int`;
   // Orders with anything at all in the period.
   const touched = sql`(${delivered} or ${returned} or ${cancelled})`;
   return {
@@ -269,8 +286,11 @@ export function periodMoney(since: SQL | null, until: SQL | null = null) {
     collected,
     charges,
     refunds,
+    short,
+    shortOrders,
     income,
     deliveredOrders,
+    returnedSince,
     touched,
   };
 }

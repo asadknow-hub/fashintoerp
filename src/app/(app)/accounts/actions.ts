@@ -49,7 +49,7 @@ export async function savePayment(
 
   const what = text(form, "pay");
   const [kind, ref = ""] = what.split(":");
-  if (!["bill", "stock", "other", "in"].includes(kind) || ((kind === "bill" || kind === "stock") && !isUuid(ref))) {
+  if (!["bill", "stock", "other", "in", "owner"].includes(kind) || ((kind === "bill" || kind === "stock") && !isUuid(ref))) {
     return { error: "Choose what you pay." };
   }
   const day = text(form, "day");
@@ -58,8 +58,11 @@ export async function savePayment(
   const typed = text(form, "amount");
   const sum = amount(form, "amount");
   if (typed === "" || sum === null || Number(sum) <= 0) return { error: "Enter the amount, more than 0." };
+  // Money that came in: of the business, or an owner's own (kind "personal":
+  // it is no income, see Reports).
+  const incoming = kind === "in" || kind === "owner";
   const typedPurpose = text(form, "purpose").slice(0, 200);
-  if ((kind === "other" || kind === "in") && !typedPurpose) return { error: "Say what it was for." };
+  if ((kind === "other" || incoming) && !typedPurpose) return { error: "Say what it was for." };
   const typedKind = text(form, "kind");
   if (kind === "other" && !isPayKind(typedKind)) return { error: "Choose what kind of spending it is." };
 
@@ -87,7 +90,13 @@ export async function savePayment(
       if (!by) throw new Refused("Choose an Owner: only they hold the money.");
 
       let purpose = typedPurpose;
-      let category: SpendKind = kind === "other" && isPayKind(typedKind) ? typedKind : kind === "stock" ? "stock" : "misc";
+      let category: SpendKind = kind === "other" && isPayKind(typedKind)
+          ? typedKind
+          : kind === "stock"
+            ? "stock"
+            : kind === "owner"
+              ? "personal"
+              : "misc";
       let total: number | null = null;
       let left: number | null = null;
       if (kind === "bill" || kind === "stock") {
@@ -136,7 +145,7 @@ export async function savePayment(
 
       const values = {
         day,
-        direction: kind === "in" ? "in" : "out",
+        direction: incoming ? "in" : "out",
         amount: sum,
         purpose,
         byUserId: by.id,
@@ -164,8 +173,8 @@ export async function savePayment(
     subject: saved.purpose,
     summary:
       `${lineId ? "Changed a line in the accounts" : "Added to the accounts"}: ` +
-      (kind === "in"
-        ? `money in ${formatMoney(sum)} for ${saved.purpose}`
+      (incoming
+        ? `${kind === "owner" ? "an owner's own money in" : "money in"} ${formatMoney(sum)} for ${saved.purpose}`
         : `paid ${formatMoney(sum)} for ${saved.purpose}`) +
       (saved.total !== null
         ? ` (${saved.left && saved.left > 0 ? `${formatMoney(saved.left)} left of ${formatMoney(saved.total)}` : "paid in full"})`

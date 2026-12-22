@@ -3,13 +3,15 @@
 import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { ActionState } from "@/components/action-form";
 import { db } from "@/db";
-import { deliveryReceipts, payoutDraws, products, riderHandovers, settings, stockPurchases, transactions } from "@/db/schema";
+import { deliveryReceipts, payoutDraws, products, riderHandovers, stockPurchases, transactions } from "@/db/schema";
+import { todayIn } from "@/lib/account-period";
 import { audit } from "@/lib/audit";
 import { requireOwner } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
 import { formatMoney, isUuid, plainNumber } from "@/lib/format";
 import { type Breakdown, SIDE_NAME, type Side, dayLabel, worked } from "@/lib/payout-math";
 import { moneyHolders, moneyPeople } from "@/lib/in-hand";
+import { marketingOneAtATime, marketingTotals, setGeneralAds } from "@/lib/marketing";
 import { getPrefs } from "@/lib/settings";
 import { isPayoutPurpose, PAYOUT_PURPOSES } from "@/lib/spend-kinds";
 import { bankNow, riderTrips, sideBreakdown } from "@/lib/payouts";
@@ -69,12 +71,7 @@ export async function createPayout(input: {
   if (billIds.length > 0 && purpose !== "stock") return { error: BILLS_CHANGED };
   if (billIds.length > 0 && picked.length > 0) return { error: "Tick the trips or the stock bills, not both." };
   const { timezone } = await getPrefs();
-  const today = new Intl.DateTimeFormat("en-CA", {
-    timeZone: timezone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
+  const today = todayIn(timezone);
 
   const takerId = input?.takenBy ? String(input.takenBy) : user.id;
   if (!isUuid(takerId)) return { error: "Choose the owner who takes the money." };
@@ -286,21 +283,33 @@ export async function changePayoutPurpose(
   return { ok: "Saved." };
 }
 
-// The total spent on marketing until now. It is shared between the two
-// sides by the money each one received.
+// The total spent on marketing until now, typed on Payouts. It is kept on
+// Marketing Spend with the rest: what is typed beyond what the products
+// there add up to is general ads.
 export async function saveMarketing(typed: string): Promise<ActionState> {
   const user = await requireOwner();
   const total = typedAmount(typed);
   if (total === null) return { error: "Enter the total spent on marketing until now (0 if nothing was spent)." };
-  const [before] = await db.select({ id: settings.id, total: settings.marketingTotal }).from(settings).limit(1);
-  if (!before) return { error: "The business is not set up yet (Settings)." };
-  if (Math.abs(Number(before.total) - total) < 0.005) return { ok: "Saved." };
-  await db.update(settings).set({ marketingTotal: total.toFixed(2) }).where(eq(settings.id, before.id));
+  const { timezone } = await getPrefs();
+  const done = await db.transaction(async (tx) => {
+    await tx.execute(marketingOneAtATime);
+    const now = await marketingTotals(tx);
+    if (Math.abs(now.total - total) < 0.005) return { same: true } as const;
+    if (total < now.products - 0.004) {
+      return {
+        error: `The products on Marketing Spend already add up to ${formatMoney(now.products)}. If that is too much, lower them there first.`,
+      } as const;
+    }
+    await setGeneralAds(tx, total - now.products, user, todayIn(timezone));
+    return { before: now.total } as const;
+  });
+  if ("error" in done) return { error: done.error };
+  if ("same" in done) return { ok: "Saved." };
   await audit(user, {
     area: "money",
     action: "payout.marketing",
     subject: "Marketing spend",
-    summary: `Marketing spent until now: ${formatMoney(before.total)} → ${formatMoney(total)}`,
+    summary: `Marketing spent until now: ${formatMoney(done.before)} → ${formatMoney(total)}`,
   });
   pagesChanged();
   return { ok: "Saved." };

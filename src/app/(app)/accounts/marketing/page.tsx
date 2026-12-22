@@ -1,4 +1,4 @@
-import { asc, desc, eq, sql } from "drizzle-orm";
+import { asc, desc, eq, isNull, sql } from "drizzle-orm";
 import { Megaphone } from "lucide-react";
 import { Fresh } from "@/components/fresh";
 import { IntentLink as Link } from "@/components/intent-link";
@@ -19,6 +19,9 @@ import { SpendButton, type SpendLine } from "./spend-form";
 //
 //   - One running figure per product. It is updated as the spending goes on
 //     ("1,000 until today", "1,200" tomorrow); every change is kept.
+//   - One line more for general ads, that were not for one product. All the
+//     lines together are the marketing total of the business: Payouts,
+//     Transactions and Reports take it from here (src/lib/marketing.ts).
 //   - CPA = spent so far ÷ the orders taken for that product.
 //   - Next to it, the same per order that was delivered and kept, since an
 //     order that is cancelled or returned brought nothing in.
@@ -45,7 +48,7 @@ export default async function MarketingPage() {
     orders.status = 'delivered'
     or (orders.status = 'returned' and orders.return_amount is not null and i.back_state = 'kept')
   )`;
-  const [lines, logs, counts, [overall], earned, all] = await Promise.all([
+  const [lines, logs, counts, [overall], earned, all, [ads]] = await Promise.all([
     db
       .select({
         id: marketingSpend.id,
@@ -126,15 +129,16 @@ export default async function MarketingPage() {
       .from(products)
       .where(eq(products.archived, false))
       .orderBy(asc(products.name)),
+    // The general ads.
+    db
+      .select({ id: marketingSpend.id, amount: marketingSpend.amount })
+      .from(marketingSpend)
+      .where(isNull(marketingSpend.productId)),
   ]);
-
-  const rows = lines.map((line) => {
-    const count = counts.find((one) => one.id === line.id);
-    const spent = Number(line.amount);
-    const taken = count?.taken ?? 0;
-    const kept = count?.kept ?? 0;
-    const log: SpendLine["log"] = logs
-      .filter((entry) => entry.spendId === line.id)
+  const general = Number(ads?.amount ?? 0);
+  const logOf = (id: string): SpendLine["log"] =>
+    logs
+      .filter((entry) => entry.spendId === id)
       .map((entry) => ({
         id: entry.id,
         day: entry.day,
@@ -142,6 +146,13 @@ export default async function MarketingPage() {
         after: Number(entry.after),
         by: entry.userName,
       }));
+
+  const rows = lines.map((line) => {
+    const count = counts.find((one) => one.id === line.id);
+    const spent = Number(line.amount);
+    const taken = count?.taken ?? 0;
+    const kept = count?.kept ?? 0;
+    const log = logOf(line.id);
     const money = earned.find((one) => one.id === line.id);
     const sale = Number(money?.sale ?? 0);
     const delivery = Number(money?.delivery ?? 0);
@@ -181,8 +192,8 @@ export default async function MarketingPage() {
           subtitle="What has been spent on advertising each product so far, and what one order has cost."
         />
         <div className="flex flex-wrap items-center gap-2">
-          <ListPaste currency={currency} />
-          <SpendButton products={free} currency={currency} today={today} />
+          <ListPaste general={general} currency={currency} />
+          <SpendButton products={free} general={general} currency={currency} today={today} />
         </div>
       </div>
 
@@ -191,7 +202,7 @@ export default async function MarketingPage() {
         className="card mb-3 grid grid-cols-2 gap-px overflow-hidden bg-stone-200 text-sm lg:grid-cols-5"
       >
         {[
-          ["Spent so far", formatMoney(totalSpent, currency), ""],
+          ["Spent so far", formatMoney(totalSpent + general, currency), ""],
           ["Orders taken", String(totalTaken), ""],
           ["CPA (cost per order)", per(totalSpent, totalTaken), ""],
           ["Cost per delivered order", per(totalSpent, totalKept), ""],
@@ -207,8 +218,15 @@ export default async function MarketingPage() {
           </div>
         ))}
       </dl>
+      {general >= 0.005 && (
+        <p className="card mb-3 border-brand-100 bg-brand-50 px-3 py-2 text-sm" data-general-note>
+          {formatMoney(general, currency)} of this is <b>General ads</b>: spending that was not put on one product. It
+          counts in Payouts and Reports, but not in the cost per order here. Give it to the products to see what an
+          order of each one really costs.
+        </p>
+      )}
 
-      {rows.length === 0 ? (
+      {rows.length === 0 && general < 0.005 ? (
         <Empty title="No marketing spend yet">
           Use New to pick a product and say what has been spent on advertising it so far.
         </Empty>
@@ -314,6 +332,7 @@ export default async function MarketingPage() {
                           log: row.log,
                         }}
                         products={[]}
+                        general={general}
                         currency={currency}
                         today={today}
                       />
@@ -321,6 +340,36 @@ export default async function MarketingPage() {
                   </tr>
                 );
               })}
+              {ads && general >= 0.005 && (
+                <tr data-spend="General ads" className="bg-stone-50/70 hover:bg-stone-50">
+                  <td data-main className="td">
+                    <span className="flex items-center gap-2 font-semibold">
+                      <Megaphone className="size-4 shrink-0 text-stone-500" /> General ads
+                    </span>
+                    <span className="block pl-6 text-xs text-stone-500">not for one product</span>
+                  </td>
+                  <td data-label="Spent so far" className="td text-right font-bold whitespace-nowrap" data-spent>
+                    {formatMoney(general, currency)}
+                  </td>
+                  <td colSpan={6} className="td max-sm:hidden" />
+                  <td className="td text-right">
+                    <SpendButton
+                      line={{
+                        id: ads.id,
+                        general: true,
+                        product: "General ads",
+                        amount: general,
+                        since: null,
+                        log: logOf(ads.id),
+                      }}
+                      products={[]}
+                      general={general}
+                      currency={currency}
+                      today={today}
+                    />
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
@@ -331,8 +380,9 @@ export default async function MarketingPage() {
         not counted as a new order). “Per delivered order” divides it by the orders that were
         delivered and kept instead. Profit per order is for those delivered orders: what the
         customer paid for the product, less the delivery charge, less what the pieces cost, less the
-        marketing per delivered order (the ads behind cancelled orders had to be paid too). Each time an amount is raised, the rise counts as an expense in
-        the P&amp;L on that day, so don&apos;t type the same advertising again under Transactions.
+        marketing per delivered order (the ads behind cancelled orders had to be paid too). This is the one place for what
+        ads cost: each time an amount is raised, the rise counts as marketing in Reports on that day. Paying for the ads
+        (a payout For Marketing, or a payment on Transactions) is not counted a second time.
       </p>
     </>
   );

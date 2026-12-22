@@ -1117,9 +1117,20 @@ function PayoutForm({
 
 /* ---------- Marketing ---------- */
 
-// One total for the business, typed in and saved. (Drawn afresh when the
-// saved total changes, so the box always starts from it.)
-function Marketing({ saved, currency }: { saved: number; currency: string }) {
+// One total for the business, the one of Marketing Spend: typed in here, what
+// is more than its products add up to goes to its general ads. (Drawn afresh
+// when the total changes, so the box always starts from it.)
+function Marketing({
+  saved,
+  general,
+  products,
+  currency,
+}: {
+  saved: number;
+  general: number;
+  products: number;
+  currency: string;
+}) {
   const [typed, setTyped] = useState(saved > 0 ? saved.toFixed(2) : "");
   const [error, setError] = useState<string | null>(null);
   const [saving, work] = useTransition();
@@ -1152,6 +1163,27 @@ function Marketing({ saved, currency }: { saved: number; currency: string }) {
         <span className="block text-xs text-stone-500">
           Type the total spent on marketing until now. It is shared between the two sides by the money each one
           received.
+        </span>
+        <span className="block text-xs text-stone-500" data-marketing-parts>
+          {saved < 0.005 ? (
+            <>
+              Or type it for each product on{" "}
+              <Link href="/accounts/marketing" className="font-semibold text-brand hover:underline">
+                Marketing Spend
+              </Link>
+              : it is the same total.
+            </>
+          ) : (
+            <>
+              {products > 0 && `${formatMoney(cents(saved - general), currency)} on ${few(products, "product")}`}
+              {products > 0 && general >= 0.005 && ", "}
+              {general >= 0.005 && `${formatMoney(general, currency)} general ads`}. The same total as on{" "}
+              <Link href="/accounts/marketing" className="font-semibold text-brand hover:underline">
+                Marketing Spend
+              </Link>
+              .
+            </>
+          )}
         </span>
         {error && (
           <span role="alert" className="mt-0.5 block text-xs font-semibold text-rose-700" data-marketing-error>
@@ -1296,7 +1328,13 @@ export function Payouts({
         )}
 
         <div className="mx-3 mb-4 space-y-3 rounded-2xl border border-brand-100 bg-brand-50/40 p-3 sm:mx-4 sm:p-4">
-          <Marketing key={bank.marketingTotal} saved={bank.marketingTotal} currency={currency} />
+          <Marketing
+            key={bank.marketingTotal}
+            saved={bank.marketingTotal}
+            general={bank.marketingGeneral}
+            products={bank.marketingProducts}
+            currency={currency}
+          />
 
           {/* Delivery companies on one side, our own riders on the other. */}
           <div className="grid gap-y-5 lg:grid-cols-2 lg:divide-x lg:divide-brand-200">
@@ -1400,7 +1438,16 @@ export function Payouts({
                       <span className={tileIcon + (one.profit < 0 ? " border-rose-200 text-rose-700" : "")}>
                         <TrendingUp className="size-5" />
                       </span>
-                      <dt className="min-w-0 flex-1 font-bold">{one.profit < 0 ? "Loss" : "Profit"}</dt>
+                      <dt className="min-w-0 flex-1 leading-tight font-bold">
+                        {one.profit < 0 ? "Loss" : "Profit"}
+                        <span className="block text-xs font-normal text-stone-600" data-profit-before>
+                          Before salaries, monthly costs and other expenses. The net profit is on{" "}
+                          <Link href="/reports" className="font-semibold text-brand hover:underline">
+                            Reports
+                          </Link>
+                          .
+                        </span>
+                      </dt>
                       <dd
                         className={
                           "shrink-0 text-xl font-extrabold tabular-nums " +

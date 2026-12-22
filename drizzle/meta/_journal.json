@@ -554,6 +554,13 @@
       "when": 1797893166097,
       "tag": "0078_money_holder",
       "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1797907989053,
+      "tag": "0079_money_once",
+      "breakpoints": true
     }
   ]
 }

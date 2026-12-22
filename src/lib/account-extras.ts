@@ -2,6 +2,7 @@ import "server-only";
 import { sql } from "drizzle-orm";
 import { db } from "@/db";
 import { pad } from "@/lib/account-period";
+import { GENERAL_ADS } from "@/lib/marketing";
 
 // What the columns of Transactions show besides the payments themselves:
 // the salaries due in a month (from the staff profiles), the marketing
@@ -55,14 +56,15 @@ export async function salariesDue(year: number, month: number, today: string): P
   });
 }
 
-export type MarketingLine = { productId: string; product: string; sku: string | null; amount: number };
+// (The line of general ads has no product.)
+export type MarketingLine = { productId: string | null; product: string; sku: string | null; amount: number };
 
 // What has been spent on advertising each product so far (Marketing Spend),
 // the most first.
 export async function marketingSoFar(): Promise<MarketingLine[]> {
-  const rows = await db.execute<{ product_id: string; product: string; sku: string | null; amount: string }>(sql`
-    select m.product_id, p.name as product, p.sku, m.amount
-    from marketing_spend m join products p on p.id = m.product_id
+  const rows = await db.execute<{ product_id: string | null; product: string; sku: string | null; amount: string }>(sql`
+    select m.product_id, coalesce(p.name, ${GENERAL_ADS}) as product, p.sku, m.amount
+    from marketing_spend m left join products p on p.id = m.product_id
     where m.amount > 0
     order by m.amount desc, p.name`);
   return rows.map((row) => ({

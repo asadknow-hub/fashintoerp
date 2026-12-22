@@ -17,8 +17,8 @@ export type Line = {
   purpose: string;
   byUserId: string | null;
   byName: string;
-  // What it paid: "bill:<id>", "stock:<id>", "other", or "in" for money
-  // received.
+  // What it paid: "bill:<id>", "stock:<id>", "other"; or "in" for money
+  // received, "owner" when an owner put in their own.
   pay: string;
   // The kind of spending (src/lib/spend-kinds.ts).
   category: string;
@@ -117,7 +117,7 @@ export function TransactionButton({
   const typedAmount = plain === "" ? NaN : Number(plain);
   const left = picked ? leftOf(picked) : 0;
   const after = picked && Number.isFinite(typedAmount) ? cents(left - typedAmount) : null;
-  const incoming = what === "in";
+  const incoming = what === "in" || what === "owner";
   const stockBills = bills.filter((one) => one.key.startsWith("stock:"));
   const ownBills = bills.filter((one) => one.key.startsWith("bill:"));
   const option = (bill: PayBill) => (
@@ -198,6 +198,7 @@ export function TransactionButton({
                   <optgroup label="Other">
                     <option value="other">Something else (say what for)</option>
                     <option value="in">Money received (not from an order)</option>
+                    <option value="owner">An owner put in their own money</option>
                   </optgroup>
                 </select>
               </label>
@@ -246,7 +247,12 @@ export function TransactionButton({
                       : `A part payment: ${money(after)} will still be left to pay.`}
                 </p>
               )}
-              {(what === "other" || what === "in") && (
+              {what === "owner" && (
+                <p className="rounded-lg bg-brand-50 px-3 py-2 text-xs text-stone-700" data-pay-owner-hint>
+                  It is in the hand of who received it, but it is not profit: Reports shows it under the profit.
+                </p>
+              )}
+              {(what === "other" || incoming) && (
                 <label className="block">
                   <span className="label">{incoming ? "Where it came from" : "What it was for"}</span>
                   <input
@@ -254,8 +260,14 @@ export function TransactionButton({
                     required
                     maxLength={200}
                     list="transaction-purposes"
-                    defaultValue={line && (line.pay === "other" || line.pay === "in") ? line.purpose : ""}
-                    placeholder={incoming ? "For example: sold old shelves" : "For example: packaging"}
+                    defaultValue={line && ["other", "in", "owner"].includes(line.pay) ? line.purpose : ""}
+                    placeholder={
+                      what === "owner"
+                        ? "For example: for new stock"
+                        : incoming
+                          ? "For example: sold old shelves"
+                          : "For example: packaging"
+                    }
                     autoComplete="off"
                     className="input"
                   />

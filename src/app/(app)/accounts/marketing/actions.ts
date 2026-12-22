@@ -2,22 +2,35 @@
 
 import { eq, sql } from "drizzle-orm";
 import type { ActionState } from "@/components/action-form";
-import { db } from "@/db";
+import { db, type Tx } from "@/db";
 import { marketingSpend, marketingSpendLog, products } from "@/db/schema";
+import { todayIn } from "@/lib/account-period";
 import { audit } from "@/lib/audit";
 import { requireOwner } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
 import { amount, formatMoney, isUuid, text } from "@/lib/format";
+import { GENERAL_ADS, marketingOneAtATime, marketingTotals, setGeneralAds } from "@/lib/marketing";
 import { realDay } from "@/lib/salary";
 import { getPrefs } from "@/lib/settings";
 
-const todayIn = (timezone: string) =>
-  new Intl.DateTimeFormat("en-CA", {
-    timeZone: timezone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
+// A product's figure went up while there are general ads: is that new
+// spending, or money that was counted in the general ads until now (the
+// total typed on Payouts, being shared out over the products)? Only the
+// person typing it knows, so it has to be said.
+const NEW_OR_GENERAL = "Say whether this is new spending, or was already counted in General ads.";
+async function outOfGeneral(tx: Tx, raised: number, from: string, me: { id: string; name: string }, today: string) {
+  if (raised < 0.005) return { taken: 0 } as const;
+  const { general } = await marketingTotals(tx);
+  if (general < 0.005) return { taken: 0 } as const;
+  if (from === "new") return { taken: 0 } as const;
+  if (from !== "general") return { error: NEW_OR_GENERAL } as const;
+  const taken = Math.min(raised, general);
+  await setGeneralAds(tx, general - taken, me, today);
+  return { taken } as const;
+}
+
+// Refused after something was already written: everything is taken back.
+class Refused extends Error {}
 
 // Sets what has been spent on advertising a product so far: a new product
 // on the list, or the running figure of one that is there already ("it was
@@ -40,7 +53,16 @@ export async function saveMarketingSpend(
   if (since && !realDay(since)) return { error: "Choose a real date." };
   if (since && since > today) return { error: "The date can't be in the future." };
 
+  const from = text(form, "from");
   const done = await db.transaction(async (tx) => {
+    await tx.execute(marketingOneAtATime);
+    if (spendId === null && text(form, "productId") === "general") {
+      if (Number(sum) <= 0) return { error: "Enter the amount spent so far, more than 0." } as const;
+      const { general } = await marketingTotals(tx);
+      if (general >= 0.005) return { error: `${GENERAL_ADS} are on the list already. Edit the amount there.` } as const;
+      await setGeneralAds(tx, Number(sum), me, today);
+      return { name: GENERAL_ADS, before: 0, after: Number(sum), fresh: true, taken: 0 } as const;
+    }
     if (spendId === null) {
       const productId = text(form, "productId");
       if (!isUuid(productId)) return { error: "Choose the product." } as const;
@@ -50,16 +72,14 @@ export async function saveMarketingSpend(
         .from(products)
         .where(eq(products.id, productId));
       if (!product) return { error: "That product no longer exists." } as const;
+      const moved = await outOfGeneral(tx, Number(sum), from, me, today);
+      if ("error" in moved) return { error: moved.error } as const;
       const [made] = await tx
         .insert(marketingSpend)
         .values({ productId, amount: sum, since, updatedByName: me.name })
         .onConflictDoNothing({ target: marketingSpend.productId })
         .returning({ id: marketingSpend.id });
-      if (!made) {
-        return {
-          error: `${product.name} is on the list already. Edit its amount there.`,
-        } as const;
-      }
+      if (!made) throw new Refused(`${product.name} is on the list already. Edit its amount there.`);
       await tx.insert(marketingSpendLog).values({
         spendId: made.id,
         day: today,
@@ -68,7 +88,7 @@ export async function saveMarketingSpend(
         userId: me.id,
         userName: me.name,
       });
-      return { name: product.name, before: 0, after: Number(sum), fresh: true } as const;
+      return { name: product.name, before: 0, after: Number(sum), fresh: true, taken: moved.taken } as const;
     }
 
     const [line] = await tx
@@ -76,22 +96,27 @@ export async function saveMarketingSpend(
         id: marketingSpend.id,
         amount: marketingSpend.amount,
         since: marketingSpend.since,
-        name: products.name,
+        productId: marketingSpend.productId,
+        name: sql<string>`coalesce(${products.name}, ${GENERAL_ADS})`,
       })
       .from(marketingSpend)
-      .innerJoin(products, eq(products.id, marketingSpend.productId))
+      .leftJoin(products, eq(products.id, marketingSpend.productId))
       .where(eq(marketingSpend.id, spendId))
       .for("update", { of: marketingSpend });
     if (!line) return { error: "That line no longer exists." } as const;
     const moved = Number(line.amount) !== Number(sum);
     if (!moved && line.since === since) {
-      return { name: line.name, before: Number(sum), after: Number(sum), fresh: false } as const;
+      return { name: line.name, before: Number(sum), after: Number(sum), fresh: false, taken: 0 } as const;
     }
+    const outOf = line.productId
+      ? await outOfGeneral(tx, Number(sum) - Number(line.amount), from, me, today)
+      : ({ taken: 0 } as const);
+    if ("error" in outOf) return { error: outOf.error } as const;
     await tx
       .update(marketingSpend)
       .set({
         amount: sum,
-        since,
+        since: line.productId ? since : null,
         ...(moved && { updatedByName: me.name, updatedAt: new Date() }),
       })
       .where(eq(marketingSpend.id, spendId));
@@ -105,7 +130,16 @@ export async function saveMarketingSpend(
         userName: me.name,
       });
     }
-    return { name: line.name, before: Number(line.amount), after: Number(sum), fresh: false } as const;
+    return {
+      name: line.name,
+      before: Number(line.amount),
+      after: Number(sum),
+      fresh: false,
+      taken: outOf.taken,
+    } as const;
+  }).catch((err) => {
+    if (err instanceof Refused) return { error: err.message } as const;
+    throw err;
   });
   if ("error" in done) return { error: done.error };
 
@@ -115,9 +149,11 @@ export async function saveMarketingSpend(
       area: "money",
       action: done.fresh ? "marketing.added" : "marketing.updated",
       subject: done.name,
-      summary: done.fresh
-        ? `Marketing spend on ${done.name} set to ${formatMoney(done.after)}`
-        : `Marketing spend on ${done.name}: ${formatMoney(done.before)} → ${formatMoney(done.after)} (${step > 0 ? "+" : "−"}${formatMoney(Math.abs(step))})`,
+      summary:
+        (done.fresh
+          ? `Marketing spend on ${done.name} set to ${formatMoney(done.after)}`
+          : `Marketing spend on ${done.name}: ${formatMoney(done.before)} → ${formatMoney(done.after)} (${step > 0 ? "+" : "−"}${formatMoney(Math.abs(step))})`) +
+        (done.taken >= 0.005 ? `; ${formatMoney(done.taken)} of it taken out of ${GENERAL_ADS}` : ""),
     });
   }
   pagesChanged();
@@ -130,9 +166,9 @@ export async function deleteMarketingSpend(spendId: string): Promise<ActionState
   const me = await requireOwner();
   if (!isUuid(spendId)) return { error: "That line no longer exists." };
   const [line] = await db
-    .select({ amount: marketingSpend.amount, name: products.name })
+    .select({ amount: marketingSpend.amount, name: sql<string>`coalesce(${products.name}, ${GENERAL_ADS})` })
     .from(marketingSpend)
-    .innerJoin(products, eq(products.id, marketingSpend.productId))
+    .leftJoin(products, eq(products.id, marketingSpend.productId))
     .where(eq(marketingSpend.id, spendId));
   if (!line) return { error: "That line no longer exists." };
   await db.delete(marketingSpend).where(eq(marketingSpend.id, spendId));
@@ -162,10 +198,12 @@ const LINE = /^(.+?)(?:\s*[\t,;:|]\s*|\s+)(?:AED\s*)?([0-9][0-9,]*(?:\.[0-9]+)?)
 // A whole list of products at once: what has been spent on each so far.
 // `save` false only checks it (which product each line is, and how its
 // figure changes); true saves every line that was understood, each change
-// in the product's history like one typed in by hand.
+// in the product's history like one typed in by hand. With general ads on
+// the list, `from` says where the rises come from, as for one product.
 export async function marketingFromList(
   typed: string,
   save: boolean,
+  from = "",
 ): Promise<{ lines: ListLine[]; saved?: number; error?: string }> {
   const me = await requireOwner();
   const raw = String(typed ?? "")
@@ -217,7 +255,17 @@ export async function marketingFromList(
   const { timezone } = await getPrefs();
   const today = todayIn(timezone);
   const changes: string[] = [];
-  await db.transaction(async (tx) => {
+  const outcome = await db.transaction(async (tx) => {
+    await tx.execute(marketingOneAtATime);
+    const nowRows = await tx
+      .select({ productId: marketingSpend.productId, amount: marketingSpend.amount })
+      .from(marketingSpend);
+    const now = new Map(nowRows.map((one) => [one.productId, Number(one.amount)]));
+    // What the list adds in all (a product that goes down gives back).
+    const raised = found.reduce((sum, one) => sum + one.after - (now.get(one.id) ?? 0), 0);
+    const outOf = await outOfGeneral(tx, raised, from, me, today);
+    if ("error" in outOf) return { error: outOf.error } as const;
+    if (outOf.taken >= 0.005) changes.push(`${formatMoney(outOf.taken)} out of ${GENERAL_ADS}`);
     for (const one of found) {
       const [line] = await tx
         .select({ id: marketingSpend.id, amount: marketingSpend.amount })
@@ -245,15 +293,18 @@ export async function marketingFromList(
         changes.push(`${one.name} ${formatMoney(line.amount)} → ${formatMoney(one.after)}`);
       }
     }
+    return { taken: outOf.taken } as const;
   });
+  if ("error" in outcome) return { lines, error: outcome.error };
+  const saved = changes.length - (outcome.taken >= 0.005 ? 1 : 0);
   if (changes.length > 0) {
     await audit(me, {
       area: "money",
       action: "marketing.list",
-      subject: `${changes.length} ${changes.length === 1 ? "product" : "products"}`,
+      subject: `${saved} ${saved === 1 ? "product" : "products"}`,
       summary: `Marketing spend from a list: ${changes.join("; ")}`.slice(0, 2000),
     });
   }
   pagesChanged();
-  return { lines, saved: changes.length };
+  return { lines, saved };
 }

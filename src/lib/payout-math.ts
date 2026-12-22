@@ -8,8 +8,11 @@
 //   profit   = money received − refunds − stock used − its share of marketing
 //   balance  = money received − refunds − the payouts drawn from it
 //
-// Marketing is one total for the business. It is shared between the two
-// sides by the money each one received.
+// Marketing is one total for the business (Marketing Spend). It is shared
+// between the two sides by the money each one received.
+//
+// The profit is before salaries, monthly costs and other expenses: those are
+// not of one side. Reports takes them off.
 
 export type Side = "company" | "riders";
 export const SIDES: Side[] = ["company", "riders"];
@@ -39,7 +42,13 @@ export type SideSums = {
   draws: number;
 };
 
-export type Bank = { marketingTotal: number } & Record<Side, SideSums>;
+export type Bank = {
+  // The marketing total (src/lib/marketing.ts), and what of it was for no
+  // product in particular, and for how many products the rest was.
+  marketingTotal: number;
+  marketingGeneral: number;
+  marketingProducts: number;
+} & Record<Side, SideSums>;
 
 export type MoneyLine = {
   id: string;

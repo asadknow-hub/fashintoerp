@@ -1,8 +1,9 @@
 import "server-only";
 import { sql } from "drizzle-orm";
 import { db, type Tx } from "@/db";
-import { customers, orders, settings } from "@/db/schema";
+import { customers, orders } from "@/db/schema";
 import { orderName } from "@/lib/format";
+import { marketingTotals } from "@/lib/marketing";
 import { customerRefund } from "@/lib/order-amount";
 import {
   type Bank,
@@ -174,7 +175,7 @@ const nothing = (): SideSums => ({
 
 // The bank as it stands: both sides, and the marketing total.
 export async function bankNow(tx: Tx | typeof db = db): Promise<Bank> {
-  const [moneyRows, stockRows, refundRows, drawRows, [business]] = await Promise.all([
+  const [moneyRows, stockRows, refundRows, drawRows, marketing] = await Promise.all([
     tx.execute<{ payments: number; amount: string }>(sql`
       select count(*)::int as payments, coalesce(sum(coalesce(r.received_amount, r.stated_total)), 0) as amount
       from delivery_receipts r
@@ -215,10 +216,12 @@ export async function bankNow(tx: Tx | typeof db = db): Promise<Bank> {
     tx.execute<{ side: Side; draws: number; amount: string }>(sql`
       select side, count(*)::int as draws, coalesce(sum(amount), 0) as amount
       from payout_draws group by side`),
-    tx.select({ marketingTotal: settings.marketingTotal }).from(settings).limit(1),
+    marketingTotals(tx),
   ]);
   const bank: Bank = {
-    marketingTotal: Number(business?.marketingTotal ?? 0),
+    marketingTotal: marketing.total,
+    marketingGeneral: marketing.general,
+    marketingProducts: marketing.lines,
     company: nothing(),
     riders: nothing(),
   };

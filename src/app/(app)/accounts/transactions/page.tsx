@@ -47,7 +47,7 @@ type Row = {
   by_user_id: string | null;
   product_id: string | null;
   staff_id: string | null;
-  // What a line paid: "bill:<id>", "stock:<id>", "other" or "in".
+  // What a line paid: "bill:<id>", "stock:<id>", "other", "in" or "owner".
   pay: string | null;
   // The kind of spending, for money out.
   category: SpendKind | null;
@@ -154,7 +154,8 @@ export default async function AccountsPage({
       sp.product_id, null::uuid as staff_id, t.created_at,
       case when t.bill_id is not null then 'bill:' || t.bill_id
         when t.stock_purchase_id is not null then 'stock:' || t.stock_purchase_id
-        when t.direction = 'in' then 'in' else 'other' end as pay,
+        when t.direction = 'in' then case when t.category = 'personal' then 'owner' else 'in' end
+        else 'other' end as pay,
       case when t.direction = 'out' then t.category end as category,
       t.payout_id is not null as from_payout
     from transactions t
@@ -835,7 +836,7 @@ export default async function AccountsPage({
                           {formatMoney(adsTotal, currency)}
                         </p>
                         <p className="text-xs text-stone-500">
-                          Spent so far, all products together
+                          Spent so far in all, as on Marketing Spend
                         </p>
                         <p className="mt-1 text-xs text-stone-500">
                           Paid in{" "}
@@ -980,7 +981,7 @@ export default async function AccountsPage({
                           <ul className="max-h-60 space-y-1 overflow-y-auto">
                             {adsSoFar.map((one) => (
                               <li
-                                key={one.productId}
+                                key={one.productId ?? "general"}
                                 className="rounded-lg bg-white/70 px-2 py-1.5 text-xs"
                                 data-ads-line={one.product}
                               >
