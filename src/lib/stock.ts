@@ -82,10 +82,11 @@ export async function changeStock(
 // found again, or of a batch that is no longer there. The last ones taken off
 // go back first, each at what it was written off for, so that in the reports
 // nothing of the loss is left. Returns how many there were to put back (at
-// most `pieces`); more than was ever taken off is not put back.
+// most `pieces`); more than was ever taken off is not put back, and `keep`
+// of them stay written off.
 export async function putBackDamaged(
   tx: Tx,
-  input: { variantId: string; pieces: number; note?: string | null; userId?: string | null },
+  input: { variantId: string; pieces: number; keep?: number; note?: string | null; userId?: string | null },
 ) {
   if (input.pieces <= 0) return 0;
   const rows = await tx
@@ -109,8 +110,9 @@ export async function putBackDamaged(
     if (row.change < 0) gone.push({ pieces: -row.change, cost: row.cost });
     else takeLast(row.change);
   }
+  const there = -rows.reduce((sum, row) => sum + row.change, 0) - (input.keep ?? 0);
   const back = new Map<string | null, number>();
-  takeLast(input.pieces, (pieces, cost) => back.set(cost, (back.get(cost) ?? 0) + pieces));
+  takeLast(Math.min(input.pieces, there), (pieces, cost) => back.set(cost, (back.get(cost) ?? 0) + pieces));
   let total = 0;
   for (const [unitCost, pieces] of back) {
     await changeStock(tx, {

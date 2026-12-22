@@ -1047,6 +1047,18 @@ async function recost(tx: Tx, productId: string) {
     .where(and(eq(stockPurchases.productId, productId), isNotNull(stockPurchases.totalCost)));
   if (!paid?.units || paid.total === null) return;
   const cost = (Number(paid.total) / paid.units).toFixed(2);
+  // (Damaged or lost pieces no cost was kept for: what was known until now,
+  // typed by hand say, is theirs, not what this stock costs.)
+  await tx
+    .update(stockMovements)
+    .set({ unitCost: sql`(select v.cost from variants v where v.id = ${stockMovements.variantId})` })
+    .where(
+      and(
+        eq(stockMovements.reason, "damage"),
+        isNull(stockMovements.unitCost),
+        sql`${stockMovements.variantId} in (select id from variants where product_id = ${productId} and cost > 0)`,
+      ),
+    );
   await tx.update(variants).set({ cost }).where(eq(variants.productId, productId));
   // Pieces sold while the product had no cost yet (an order taken before its
   // first stock was bought) take this cost, instead of staying "cost unknown".
@@ -1424,6 +1436,9 @@ async function batchRemoval(
         // More is taken out than there is.
         short: plain < 0 && plain < item.stock,
         dropped: after - plain,
+        // Pieces that came in with other stock and did not go out on orders:
+        // as many written-off ones can be of those.
+        still: Math.max(0, otherIn - out),
         // Sold pieces this leaves with no stock behind them.
         pending: below(after) - below(item.stock),
         // Of those, the ones on orders that have not been sent out.
@@ -1434,15 +1449,22 @@ async function batchRemoval(
 }
 
 // The written-off pieces a batch takes with it (`dropped`) are no loss any
-// more: the damaged or lost ones are put back as such, the rest as a
-// correction.
+// more. The damaged or lost ones are put back as such, but only as far as
+// they can't be of the stock that stays on record: a count can have taken
+// pieces off too, that never came. The rest is a correction.
 async function dropWrittenOff(
   tx: Tx,
-  line: { variantId: string; dropped: number },
+  line: { variantId: string; dropped: number; still: number },
   note: string,
   userId: string,
 ) {
-  const back = await putBackDamaged(tx, { variantId: line.variantId, pieces: line.dropped, note, userId });
+  const back = await putBackDamaged(tx, {
+    variantId: line.variantId,
+    pieces: line.dropped,
+    keep: line.still,
+    note,
+    userId,
+  });
   await changeStock(tx, {
     variantId: line.variantId,
     change: line.dropped - back,

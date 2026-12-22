@@ -48,9 +48,10 @@ module.exports = async function reportChecks({ page, BASE, check, sql, label }) 
   const maybe = async (name) => ((await main.locator(`[data-sum="${name}"]`).count()) ? sumLine(name) : 0);
   bridge.otherIn = await maybe("other-in");
   bridge.short = await maybe("short");
+  bridge.lost = await maybe("lost");
   say("overview: sales less what riders did not collect, charges and refunds is the income", near(bridge.sales + bridge.short + bridge.charges + bridge.refunds, bridge.income) && near(bridge.income, overview.income), JSON.stringify(bridge) + cards);
   say("overview: income less the cost of the goods is the profit on the goods", near(bridge.income + bridge.goods, bridge.gross) && near(bridge.gross, overview.profit), JSON.stringify(bridge) + cards);
-  say("overview: profit less marketing, salaries and expenses is the net", near(bridge.gross + bridge.marketing + bridge.salaries + bridge.expenses + bridge.otherIn, bridge.net), JSON.stringify(bridge));
+  say("overview: profit less lost goods, marketing, salaries and expenses is the net", near(bridge.gross + bridge.lost + bridge.marketing + bridge.salaries + bridge.expenses + bridge.otherIn, bridge.net), JSON.stringify(bridge));
   const delivered = n("select coalesce(sum(case when payment = 'cod' or exchange_of_id is not null then cod_amount else total end), 0) from orders where delivered_at is not null and status in ('delivered', 'returned')");
   say("overview: what delivered orders brought in is what the database holds", near(bridge.sales, delivered), `${bridge.sales} / ${delivered}`);
   // (Marketing follows the history of what was typed in, day by day, as the P&L page does.)

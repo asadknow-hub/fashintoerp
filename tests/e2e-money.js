@@ -676,6 +676,18 @@ const cents = (value) => Math.round(value * 100) / 100;
     check("damaged: nine typed by mistake are put back, and no loss of them is left", back === "stock 24" && near(lossBack, lossWas - 25), [back, lossBack].join(" / "));
     const tooMany = await typeIn(4, true);
     check("damaged: no more can be put back than was taken off", tooMany.includes("Only 3 of") && sql("select stock from variants where sku = 'MONTEST-1'") === "24", tooMany);
+    // That batch was typed twice: a count finds nothing of it, and it is deleted.
+    // The damaged ones came with other stock, which stays on record: still a loss.
+    sql(`with v as (update variants set stock = 0 where sku = 'MONTEST-1' returning id)
+      insert into stock_movements (variant_id, change, reason, note, created_at)
+      select id, 50, 'opening'::stock_reason, null, now() - interval '30 days' from v union all select id, -24, 'adjustment', 'Fresh count: 0 on the shelf', now() from v`);
+    await boss.goto(BASE + "/inventory/" + shirt);
+    const twice = main.locator("[data-purchase]").filter({ hasText: "Stock received" });
+    await twice.locator("[data-delete-batch]").click();
+    await boss.locator("[role=alertdialog] [data-ask-yes]").click();
+    await twice.waitFor({ state: "detached" });
+    const after = sql("select v.stock || ' ' || -sum(m.change) from variants v join stock_movements m on m.variant_id = v.id where v.sku = 'MONTEST-1' and m.reason = 'damage' group by v.stock");
+    check("damaged: a batch typed twice, counted off and deleted, takes no real loss with it", after === "0 3" && near(await lossNow(), lossBack), after);
     await tile("stock", "units");
     const stockSays = await flat(main.locator('[data-sum="damage"]'));
     await report();
