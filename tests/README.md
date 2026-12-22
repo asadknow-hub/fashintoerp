@@ -16,6 +16,10 @@ database. Run them before every change goes live.
 - `e2e-payouts.js` — Payouts (Accounts): closing a payout, the marketing
   total, stock used, refunds, undo and the locks. It runs last, brings its
   own made-up orders, statements and rider cash, and takes them out again.
+- `e2e-money.js` — money counted once: one total for ads, payouts matched to
+  the salaries and stock bills they paid, salaries by month, the owners' own
+  money, and cash a rider did not collect. It brings its own made-up data and
+  takes it out again.
 - `e2e-tickets.js` — Tickets (stock problems, complaints, requests,
   queries): making one, the duplicate warning, notes, photos, done and off
   hold, who can. It brings its own made-up orders and takes them out again.

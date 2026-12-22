@@ -36,8 +36,17 @@ module.exports = async function reportChecks({ page, BASE, check, sql, label }) 
   // From sales to profit: every line adds up to the next.
   const bridge = {};
   for (const name of ["sales", "charges", "refunds", "income", "goods", "gross", "marketing", "salaries", "expenses", "net"]) bridge[name] = await sumLine(name);
-  bridge.otherIn = (await main.locator('[data-sum="other-in"]').count()) ? await sumLine("other-in") : 0;
-  say("money: sales less charges and refunds is the income", near(bridge.sales + bridge.charges + bridge.refunds, bridge.income), JSON.stringify(bridge));
+  const maybe = async (name) => ((await main.locator(`[data-sum="${name}"]`).count()) ? sumLine(name) : 0);
+  bridge.otherIn = await maybe("other-in");
+  bridge.short = await maybe("short");
+  say("money: sales less what riders did not collect, charges and refunds is the income", near(bridge.sales + bridge.short + bridge.charges + bridge.refunds, bridge.income), JSON.stringify(bridge));
+  const uncollected = n("select coalesce(sum(greatest(cod_amount - rider_cash - case when rider_short_decision = 'paid' then rider_short_amount else 0 end, 0)), 0) from orders where rider_cash is not null and delivered_at is not null and status in ('delivered', 'returned') and (payment = 'cod' or exchange_of_id is not null)");
+  say("money: what riders did not collect is what the database holds", near(-bridge.short, uncollected), `${bridge.short} / ${uncollected}`);
+  // Salaries: what was paid on the Staff page and with payouts, each dirham once.
+  const paidSalaries = n("select coalesce((select sum(amount - deducted) from salary_payments where payout_id is null), 0) + coalesce((select sum(amount) from transactions where direction = 'out' and stock_purchase_id is null and category = 'salaries'), 0) + coalesce((select sum(greatest(d.amount, coalesce((select sum(s.amount - s.deducted) from salary_payments s where s.payout_id = d.id), 0))) from payout_draws d where d.purpose = 'salaries'), 0)");
+  say("money: salaries are those of the Staff page and the payouts for salaries, counted once", near(-bridge.salaries, paidSalaries), `${bridge.salaries} / ${paidSalaries}`);
+  const otherSpent = n("select coalesce((select sum(amount) from transactions where direction = 'out' and stock_purchase_id is null and category not in ('marketing', 'personal', 'salaries')), 0) + coalesce((select sum(amount) from payout_draws where purpose in ('subscriptions', 'misc')), 0)");
+  say("money: other expenses leave out stock, marketing and what owners took", near(-bridge.expenses, otherSpent), `${bridge.expenses} / ${otherSpent}`);
   say("money: income less the cost of the goods is the profit on the goods", near(bridge.income + bridge.goods, bridge.gross), JSON.stringify(bridge));
   say("money: profit less marketing, salaries and expenses is the net", near(bridge.gross + bridge.marketing + bridge.salaries + bridge.expenses + bridge.otherIn, bridge.net), JSON.stringify(bridge));
   const delivered = n("select coalesce(sum(case when payment = 'cod' or exchange_of_id is not null then cod_amount else total end), 0) from orders where delivered_at is not null and status in ('delivered', 'returned')");

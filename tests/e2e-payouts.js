@@ -48,10 +48,15 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
     delete from delivery_companies where name = 'Paytest Express';
     delete from stock_purchases where note = 'PAYTEST stock';
   `;
-  const marketingWas = sql("select marketing_total from settings limit 1");
+  // (What Marketing Spend holds is kept aside, and put back at the end.)
+  sql(`
+    drop table if exists keep_spend, keep_spend_log;
+    create table keep_spend as select * from marketing_spend;
+    create table keep_spend_log as select * from marketing_spend_log;
+    delete from marketing_spend;
+  `);
   sql(`
     ${wipe}
-    update settings set marketing_total = 0;
     insert into customers (name, phone) values ('Payout Tester', '0500000077');
     insert into delivery_companies (name, rate) values ('Paytest Express', 20);
     insert into users (name, email, password_hash, role, rider_fee) values ('Paytest Rider', 'paytest.rider@example.com', 'x', 'rider', 20);
@@ -243,7 +248,7 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
   await bank.locator('[data-marketing-save]:has-text("Saved")').waitFor();
   const two = await both();
   const share = cents((1000 * two.company.received) / (two.company.received + two.riders.received));
-  check("marketing: one total is typed and saved; something that is not a number is refused", savedAtFirst && notANumber.includes("Enter the total spent on marketing until now") && sql("select marketing_total from settings limit 1") === "1000.00" && sql("select summary from audit_log where action = 'payout.marketing' order by at desc limit 1") === "Marketing spent until now: AED 0.00 → AED 1,000.00", notANumber);
+  check("marketing: one total is typed and saved; something that is not a number is refused", savedAtFirst && notANumber.includes("Enter the total spent on marketing until now") && sql("select string_agg((product_id is null) || ':' || amount, ',') from marketing_spend") === "true:1000.00" && sql("select summary from audit_log where action = 'payout.marketing' order by at desc limit 1") === "Marketing spent until now: AED 0.00 → AED 1,000.00", notANumber);
   check("marketing: it is shared between the two sides by the money each one received, and the shares add up to the total", near(two.company.marketing, -share) && near(two.riders.marketing, -(1000 - share)) && near(two.company.marketing + two.riders.marketing, -1000) && (await labelOf("company-marketing")).includes("of AED 1,000.00, by money received"), JSON.stringify(two) + " share " + share);
   check("marketing: each side's profit is its own: money received, less refunds, stock and its share of marketing", near(two.company.profit, two.company.received + two.company.refunds + two.company.stock + two.company.marketing) && near(two.riders.profit, two.riders.received + two.riders.refunds + two.riders.stock + two.riders.marketing) && (await labelOf("company-profit")) === (two.company.profit < 0 ? "Loss" : "Profit") && (await labelOf("riders-profit")) === (two.riders.profit < 0 ? "Loss" : "Profit"), JSON.stringify(two));
   check("marketing: it does not touch the balance, which is the money that came in", near(two.company.balance, one.company.balance) && near(two.riders.balance, one.riders.balance));
@@ -535,7 +540,7 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
     await openBooks();
     const adsNow = await kindTotal("marketing");
     check("for: a payout says what it is for; For Marketing counts at once as Marketing spent on Accounts, and goes into no one's hand",
-      noFor === "Choose what the payout is for." && hint === "Counted at once as spent on Marketing on Accounts." && spentBy === "Spent by" && adsTag === "For Marketing" && sql("select purpose from payout_draws where note = 'Ads for the sale'") === "marketing" && near(adsNow, adsWas + 10) && (await handOf()) === handWas,
+      noFor === "Choose what the payout is for." && hint === "This pays for ads. What the ads cost is typed on Marketing Spend: the payout is not counted on top of it." && spentBy === "Spent by" && adsTag === "For Marketing" && sql("select purpose from payout_draws where note = 'Ads for the sale'") === "marketing" && near(adsNow, adsWas + 10) && (await handOf()) === handWas,
       [noFor, hint, spentBy, adsTag, adsWas, adsNow, handWas, await handOf()].join(" | "));
     const adsLine = books.locator('[data-spend-frame]:visible [data-kind="marketing"] [data-kind-line*="Ads for the sale"]');
     check("for: the payout is a line in the Marketing column", (await adsLine.count()) === 1 && (await flat(adsLine)).includes("AED 10.00"), await flat(books.locator('[data-kind="marketing"]:visible')));
@@ -611,7 +616,10 @@ const near = (a, b) => Math.abs(a - b) < 0.005;
   // Left as found.
   sql(`
     ${wipe}
-    update settings set marketing_total = ${Number(marketingWas) || 0};
+    delete from marketing_spend;
+    insert into marketing_spend select * from keep_spend;
+    insert into marketing_spend_log select * from keep_spend_log;
+    drop table keep_spend, keep_spend_log;
   `);
 
   check("no problems recorded on the server", sql("select count(*) from error_log where at > now() - interval '2 minutes'") === "0", sql("select message from error_log order by at desc limit 1"));

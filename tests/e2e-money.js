@@ -1,0 +1,487 @@
+// Money counted once: one total for ads, payouts matched to the bills and
+// salaries they paid, salaries by month, the owners' own money, and cash a
+// rider did not collect. Run after the other suites, on the data they leave
+// behind (server on port 3000); it brings its own made-up data, takes it out
+// again, and measures from whatever is there already.
+const { chromium } = require("playwright");
+const { execSync } = require("child_process");
+const crypto = require("crypto");
+const BASE = "http://localhost:3000";
+const results = [];
+const check = (name, ok, detail = "") => {
+  results.push({ name, ok });
+  console.log(`${ok ? "PASS" : "FAIL"} ${name}${ok || !detail ? "" : " — " + detail}`);
+};
+const sql = (query) =>
+  execSync("PGPASSWORD=erp psql -h localhost -U erp fashinto -At -v ON_ERROR_STOP=1 -f -", { input: query })
+    .toString()
+    .trim();
+const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ").trim();
+const num = (text) => (/[−-]\s*AED/.test(text) ? -1 : 1) * Number(text.replace(/[^0-9.]/g, ""));
+const near = (a, b) => Math.abs(a - b) < 0.005;
+const cents = (value) => Math.round(value * 100) / 100;
+
+(async () => {
+  const browser = await chromium.launch();
+  const errors = [];
+  const watch = (page) => {
+    page.setDefaultTimeout(20000);
+    page.on("pageerror", (e) => errors.push(String(e)));
+    page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+    return page;
+  };
+  const signedIn = async (where, size = { width: 1280, height: 900 }) => {
+    const token = `money-${crypto.randomBytes(24).toString("hex")}`;
+    const hash = crypto.createHash("sha256").update(token).digest("hex");
+    sql(`insert into sessions (token_hash, user_id, expires_at) select '${hash}', id, now() + interval '1 day' from users where ${where} and active order by created_at limit 1`);
+    const context = await browser.newContext({ viewport: size });
+    await context.addCookies([{ name: "session", value: token, url: BASE, httpOnly: true, sameSite: "Lax" }]);
+    return watch(await context.newPage());
+  };
+
+  /* ---------- Made-up data ---------- */
+  const wipe = `
+    delete from salary_payments where staff_name like 'Montest%';
+    delete from payout_draws where note like 'MONTEST%';
+    delete from transactions where purpose like 'MONTEST%';
+    delete from delivery_receipts where invoice_no like 'MONTEST%';
+    delete from rider_handovers where rider_name = 'Montest Rider';
+    delete from orders where tracking_number like 'FOMON%';
+    delete from customers where name = 'Money Tester';
+    delete from stock_purchases where note like 'MONTEST%';
+    delete from marketing_spend where product_id in (select id from products where name = 'Montest Shirt');
+    delete from products where name = 'Montest Shirt';
+    delete from users where email like 'montest.%@example.com';
+    delete from delivery_companies where name = 'Montest Express';
+  `;
+  // (A run that stopped half way left them behind: what it kept is put back first.)
+  if (sql("select to_regclass('keep_spend') is not null") === "t") {
+    sql("delete from marketing_spend; insert into marketing_spend select * from keep_spend; insert into marketing_spend_log select * from keep_spend_log; drop table keep_spend, keep_spend_log");
+  }
+  sql(`
+    ${wipe}
+    create table keep_spend as select * from marketing_spend;
+    create table keep_spend_log as select * from marketing_spend_log;
+    delete from marketing_spend;
+    insert into customers (name, phone) values ('Money Tester', '0500000088');
+    insert into delivery_companies (name, rate) values ('Montest Express', 20);
+    insert into users (name, email, password_hash, role, rider_fee) values ('Montest Rider', 'montest.rider@example.com', 'x', 'rider', 10);
+    insert into users (name, email, password_hash, role, salary, pay_day, start_date) values
+      ('Montest One', 'montest.one@example.com', 'x', 'staff', 3000, 31, date_trunc('month', now())::date),
+      ('Montest Two', 'montest.two@example.com', 'x', 'staff', 2000, 31, date_trunc('month', now())::date);
+    insert into products (name) values ('Montest Shirt');
+    insert into variants (product_id, sku, price) select id, 'MONTEST-1', 100 from products where name = 'Montest Shirt';
+    insert into stock_purchases (product_id, units, total_cost, note) select id, 10, 1000, 'MONTEST bill A' from products where name = 'Montest Shirt';
+    insert into stock_purchases (product_id, units, total_cost, note) select id, 5, 500, 'MONTEST bill B' from products where name = 'Montest Shirt';
+    insert into delivery_receipts (company_id, invoice_no, stated_total, uploaded_by_name, accepted_at, accepted_by_name, received_at, received_on, payment_method, received_amount)
+      select id, 'MONTEST1', 50000, 'Test', now(), 'Test', now(), current_date, 'bank', 50000 from delivery_companies where name = 'Montest Express';
+  `);
+  const rider = sql("select id from users where email = 'montest.rider@example.com'");
+  const one = sql("select id from users where email = 'montest.one@example.com'");
+  const zone = sql("select timezone from settings limit 1");
+  const month = sql(`select to_char(now() at time zone '${zone}', 'YYYY-MM')`);
+  const monthText = new Date(month + "-01T00:00:00Z").toLocaleDateString("en-GB", { timeZone: "UTC", month: "long", year: "numeric" });
+  const order = (ref, cod, status = "shipped") =>
+    sql(`
+      with o as (
+        insert into orders (customer_id, status, payment, cod_amount, total, tracking_number, rider_id, rider_name, portal_at, dispatched_at)
+        select id, '${status}', 'cod', ${cod}, ${cod}, '${ref}', '${rider}', 'Montest Rider', now() - interval '2 days', now() - interval '1 day' from customers where name = 'Money Tester'
+        returning id
+      )
+      insert into order_items (order_id, variant_id, quantity, unit_price, unit_cost)
+      select o.id, (select id from variants where sku = 'MONTEST-1'), 1, ${cod}, 40 from o;
+    `);
+  const of = (ref, what) => sql(`select ${what} from orders where tracking_number = '${ref}'`);
+
+  const boss = await signedIn("role = 'admin'");
+  const main = boss.locator("main:visible");
+  // The money of Reports, over all time.
+  const report = async () => {
+    await boss.goto(BASE + "/reports?period=all");
+    await main.locator("[data-bridge]").waitFor();
+    const line = async (name) => {
+      const found = main.locator(`[data-sum="${name}"] dd`);
+      return (await found.count()) ? num(await found.innerText()) : 0;
+    };
+    const got = {};
+    for (const name of ["sales", "short", "income", "goods", "gross", "marketing", "salaries", "expenses", "other-in", "net", "owners-out", "owners-in", "kept"]) got[name] = await line(name);
+    return got;
+  };
+  const steps = (was, now) => Object.fromEntries(Object.keys(now).map((key) => [key, cents(now[key] - was[key])]).filter(([, value]) => Math.abs(value) > 0.004));
+  const same = (found, want) => JSON.stringify(Object.entries(found).sort()) === JSON.stringify(Object.entries(want).sort());
+  const bank = main.locator("[data-bank]");
+  const payouts = async () => {
+    await boss.goto(BASE + "/accounts/payouts");
+    await bank.waitFor();
+  };
+  const form = boss.locator("[data-payout-form]");
+  const past = main.locator("[data-payouts-past]");
+  const rowOf = (note) => past.locator("[data-payout-row]").filter({ hasText: note });
+  const start = await report();
+
+  /* ---------- Ads: one total, on Payouts and on Marketing Spend ---------- */
+  const spend = main.locator("[data-marketing]");
+  const spendBox = boss.locator("[data-spend-form]");
+  const lines = () => sql("select coalesce(string_agg(coalesce((select name from products p where p.id = m.product_id), 'general') || '=' || m.amount, ' ' order by m.product_id nulls first), 'none') from marketing_spend m");
+  {
+    await payouts();
+    await bank.locator("[data-marketing-total]").fill("1000");
+    await bank.locator("[data-marketing-save]").click();
+    await bank.locator('[data-marketing-save]:has-text("Saved")').waitFor();
+    const typed = lines();
+    await boss.goto(BASE + "/accounts/marketing");
+    const general = spend.locator('tr[data-spend="General ads"]');
+    await general.waitFor();
+    check("ads: the total typed on Payouts stands on Marketing Spend as general ads", typed === "general=1000.00" && (await flat(general)).includes("AED 1,000.00"), typed + " " + (await flat(general)));
+
+    // A product's ads: new money, or a part of the general ads.
+    const add = async (amount, from) => {
+      await main.locator("[data-new-spend]").click();
+      await spendBox.waitFor();
+      await spendBox.locator("[name=productId]").selectOption({ label: "Montest Shirt" });
+      await spendBox.locator("[name=amount]").fill(String(amount));
+      const asked = await spendBox.locator("[data-new-or-general]").count();
+      if (from) await spendBox.locator(`[name=from][value=${from}]`).check();
+      await spendBox.locator("button[type=submit]").click();
+      return asked;
+    };
+    const askedFirst = await add(300, "general");
+    await spendBox.waitFor({ state: "detached" });
+    const moved = lines();
+    const shirt = spend.locator('tr[data-spend="Montest Shirt"]');
+    await shirt.locator('button:has-text("Update")').click();
+    await spendBox.waitFor();
+    await spendBox.locator("[name=amount]").fill("400");
+    await spendBox.locator("[name=from][value=new]").check();
+    await spendBox.locator("button[type=submit]").click();
+    await spendBox.waitFor({ state: "detached" });
+    const raised = lines();
+    check("ads: a product's ads are asked about: a part of the general ads keeps the total, new money raises it", askedFirst === 1 && moved === "general=700.00 Montest Shirt=300.00" && raised === "general=700.00 Montest Shirt=400.00", [askedFirst, moved, raised].join(" | "));
+    await payouts();
+    const shown = await bank.locator("[data-marketing-total]").inputValue();
+    const parts = await flat(bank.locator("[data-marketing-parts]"));
+    await bank.locator("[data-marketing-total]").fill("200");
+    await bank.locator("[data-marketing-save]").click();
+    const refused = await flat(bank.locator("[data-marketing-error]"));
+    check("ads: Payouts shows the same total and its parts, and is not set under what the products cost", num(shown) === 1100 && parts.includes("AED 400.00 on 1 product") && parts.includes("AED 700.00 general ads") && refused.includes("already add up to AED 400.00"), [shown, parts, refused].join(" | "));
+  }
+  const afterAds = await report();
+  check("ads: Reports takes the one total off once", same(steps(start, afterAds), { marketing: -1100, net: -1100, ...(near(start["owners-out"] + start["owners-in"], 0) ? {} : { kept: -1100 }) }), JSON.stringify(steps(start, afterAds)));
+
+  /* ---------- Payouts: what they pay ---------- */
+  const make = async (purpose, amount, note, tick) => {
+    await bank.locator('[data-create-payout="company"]').click();
+    await form.waitFor();
+    await form.locator("[data-payout-what]").selectOption(purpose);
+    if (tick) await tick();
+    if (amount !== null) await form.locator("[data-payout-amount]").fill(String(amount));
+    await form.locator("[data-payout-note]").fill(note);
+    await form.locator("[data-payout-save]").click();
+  };
+  const match = boss.locator("[data-match-form]");
+  const staffPay = boss.locator("[data-pay-form]:visible");
+  const dueText = async (name) => {
+    await boss.goto(BASE + "/accounts/transactions?p=all");
+    await main.locator("[data-salaries-due]").waitFor();
+    return flat(main.locator(`[data-salary-due="${name}"]`));
+  };
+  const before = await report();
+  await payouts();
+  await make("salaries", 600, "MONTEST salary");
+  await rowOf("MONTEST salary").waitFor();
+  {
+    const loose = await flat(rowOf("MONTEST salary").locator("[data-payout-unmatched]"));
+    const now = await report();
+    const need = await flat(main.locator('[data-need="salary-payouts"]'));
+    check("salaries: a payout For Salaries comes off the net profit at once, and nobody's name on it is said", steps(before, now).salaries === -600 && steps(before, now).net === -600 && loose.startsWith("AED 600.00 has no name on it.") && need.includes("AED 600.00 taken for salaries"), JSON.stringify(steps(before, now)) + loose + need);
+    const due = await dueText("Montest One");
+    const note = await flat(main.locator('[data-loose-payouts="salaries"]'));
+    check("salaries: Transactions says money was already taken for salaries while the salary still shows as due", due.includes("AED 3,000.00") && note.includes("AED 600.00 was already taken for salaries"), due + " | " + note);
+    await boss.goto(BASE + "/staff/" + one);
+    await main.locator('button:has-text("Pay Salary")').click();
+    await staffPay.waitFor();
+    const warned = await flat(staffPay.locator("[data-pay-loose]"));
+    check("salaries: Pay Salary warns of a payout with no name on it", warned.includes("AED 600 For Salaries with no name on it") && warned.includes("don't record it here"), warned);
+    await boss.keyboard.press("Escape");
+  }
+  {
+    // Whose salary it was, said afterwards.
+    await payouts();
+    await rowOf("MONTEST salary").locator("[data-payout-match]").click();
+    await match.waitFor();
+    await match.locator('[data-payout-person="Montest One"] input').check();
+    const filled = await match.locator("[data-pays-amount]").inputValue();
+    const monthShown = await match.locator('[data-pays-month="Montest One"]').inputValue();
+    const left = await flat(match.locator("[data-match-left]"));
+    await match.locator("[data-match-save]").click();
+    await match.waitFor({ state: "detached" });
+    const paid = await flat(rowOf("MONTEST salary").locator("[data-payout-paid]"));
+    const now = await report();
+    check("salaries: choosing whose salary it was fills in what fits, and writes that person's part payment", filled === "600.00" && monthShown === month && left === "AED 0.00" && paid.includes(`Montest One, ${monthText}`) && sql(`select amount || '|' || month || '|' || payout_made from salary_payments where user_id = '${one}'`) === `600.00|${month}|true`, [filled, monthShown, left, paid].join(" | "));
+    check("salaries: matched, the money still counts once", steps(before, now).salaries === -600 && steps(before, now).net === -600, JSON.stringify(steps(before, now)));
+    const due = await dueText("Montest One");
+    check("salaries: only the rest of the salary is due", due.includes("AED 2,400.00") && due.includes("AED 600.00 paid") && (await main.locator('[data-loose-payouts="salaries"]').count()) === 0, due);
+    // It is not in anyone's hand a second time.
+    check("salaries: a payout matched to a salary keeps what it is for", await (async () => {
+      await payouts();
+      return (await rowOf("MONTEST salary").locator("select[data-payout-purpose]").count()) === 0;
+    })());
+  }
+  {
+    // The rest on the Staff page; more than the rest needs a tick.
+    await boss.goto(BASE + "/staff/" + one);
+    await main.locator('button:has-text("Pay Salary")').click();
+    await staffPay.waitFor();
+    const offered = `${await staffPay.locator("[name=amount]").inputValue()}|${await staffPay.locator("[name=month]").inputValue()}`;
+    await staffPay.locator("[name=amount]").fill("3000");
+    const over = await flat(staffPay.locator("[data-pay-over]"));
+    await staffPay.locator('button:has-text("Record salary payment")').click();
+    await boss.waitForTimeout(400);
+    const stopped = sql(`select count(*) from salary_payments where user_id = '${one}'`);
+    // (The server says so too, not only the box.)
+    await staffPay.locator("[data-pay-over] input").evaluate((box) => box.removeAttribute("required"));
+    await staffPay.locator('button:has-text("Record salary payment")').click();
+    await staffPay.locator('[role=alert]:has-text("Only AED 2,400.00 is left")').waitFor();
+    await staffPay.locator("[name=amount]").fill("2400");
+    await staffPay.locator('button:has-text("Record salary payment")').click();
+    await staffPay.waitFor({ state: "detached" });
+    const next = await flat(main.locator("[data-next-for]"));
+    const list = await flat(main.locator("[data-pay-list]"));
+    check("salaries: the Staff page offers only what is left of the month", offered === `2400|${month}` && over.includes("Only AED 2,400 is left") && stopped === "1", [offered, over, stopped].join(" | "));
+    check("salaries: paid in full, the next salary is the next month's; the list says what a payout paid", !next.includes(monthText) && list.includes("Paid by Payout") && (await dueText("Montest One")).includes("Paid"), next);
+    // One a payout wrote is not taken out on the Staff page.
+    await boss.goto(BASE + "/staff/" + one);
+    const number = sql(`select 'PAY-' || (1000 + number) from salary_payments where user_id = '${one}' and payout_made`);
+    await main.locator(`[data-pay-row] button[aria-label^="Delete"]`).last().click({ force: true });
+    await boss.locator("[data-ask-yes]").click();
+    await boss.locator('[data-staff-said]:visible:has-text("This was paid by Payout")').waitFor();
+    check("salaries: a payment made by a payout is undone on the payout", sql(`select count(*) from salary_payments where user_id = '${one}'`) === "2", number);
+    sql(`delete from salary_payments where user_id = '${one}' and not payout_made`);
+  }
+  {
+    // Matched to the wrong person: taken off again. Then the same money that
+    // someone typed on the Staff page already.
+    await payouts();
+    await rowOf("MONTEST salary").locator("[data-payout-match-open]").click();
+    await match.waitFor();
+    await match.locator("[data-match-off]").click();
+    await boss.locator("[data-ask-yes]").click();
+    await match.waitFor({ state: "detached" });
+    await rowOf("MONTEST salary").locator("[data-payout-unmatched]").waitFor();
+    const gone = sql(`select count(*) from salary_payments where user_id = '${one}'`);
+    sql(`insert into salary_payments (user_id, staff_name, kind, amount, method, day, created_by_name) select id, name, 'advance', 600, 'cash', current_date, 'Test' from users where email = 'montest.two@example.com'`);
+    const twice = steps(before, await report()).salaries;
+    await payouts();
+    await rowOf("MONTEST salary").locator("[data-payout-match]").click();
+    await match.waitFor();
+    await match.locator("[data-typed-salary]").filter({ hasText: "Montest Two" }).locator("input").check();
+    await match.locator("[data-match-save]").click();
+    await match.waitFor({ state: "detached" });
+    const once = steps(before, await report()).salaries;
+    const linked = sql("select (payout_id is not null) || '|' || payout_made from salary_payments where staff_name = 'Montest Two'");
+    check("salaries: a salary typed on the Staff page as well counts twice until it is ticked on the payout, then once", gone === "0" && twice === -1200 && once === -600 && linked === "true|false", [gone, twice, once, linked].join(" | "));
+    const due = await dueText("Montest Two");
+    check("salaries: an advance comes off what is due", due.includes("AED 1,400.00") && due.includes("AED 600.00 advance taken off"), due);
+    await payouts();
+    await rowOf("MONTEST salary").locator("[data-payout-remove]").click();
+    await boss.locator("[data-ask-yes]").click();
+    await rowOf("MONTEST salary").waitFor({ state: "detached" });
+    check("salaries: removing the payout leaves what was typed on the Staff page", sql("select payout_id is null from salary_payments where staff_name = 'Montest Two'") === "t");
+    sql("delete from salary_payments where staff_name = 'Montest Two'");
+  }
+  {
+    // Both people at once, when the payout is made: the amount follows.
+    await payouts();
+    await make("salaries", null, "MONTEST two salaries", async () => {
+      await form.locator('[data-payout-person="Montest One"] input').check();
+      await form.locator('[data-payout-person="Montest Two"] input').check();
+    });
+    await rowOf("MONTEST two salaries").waitFor();
+    const amount = sql("select amount from payout_draws where note = 'MONTEST two salaries'");
+    const made = sql("select string_agg(staff_name || '=' || amount, ' ' order by staff_name) from salary_payments where payout_made");
+    check("salaries: people ticked on a new payout fill in its amount and are paid with it", amount === "5000.00" && made === "Montest One=3000.00 Montest Two=2000.00", amount + " " + made);
+    await rowOf("MONTEST two salaries").locator("[data-payout-remove]").click();
+    const asked = await flat(boss.locator("[data-ask-text]"));
+    await boss.locator("[data-ask-yes]").click();
+    await rowOf("MONTEST two salaries").waitFor({ state: "detached" });
+    check("salaries: removing that payout takes the payments it made with it", asked.includes("to pay again") && sql("select count(*) from salary_payments where staff_name like 'Montest%'") === "0", asked);
+  }
+
+  /* ---------- Stock bills ---------- */
+  {
+    const was = await report();
+    await payouts();
+    await make("stock", 1200, "MONTEST stock");
+    await rowOf("MONTEST stock").waitFor();
+    const loose = await flat(rowOf("MONTEST stock").locator("[data-payout-unmatched]"));
+    await rowOf("MONTEST stock").locator("[data-payout-match]").click();
+    await match.waitFor();
+    await match.locator("[data-payout-bill]").filter({ hasText: "MONTEST bill A" }).locator("input").check();
+    await match.locator("[data-payout-bill]").filter({ hasText: "MONTEST bill B" }).locator("input").check();
+    const amounts = await match.locator("[data-pays-amount]").evaluateAll((all) => all.map((box) => box.value).join("|"));
+    const rest = await flat(match.locator("[data-pays-rest]"));
+    // More than the payout holds is refused.
+    await match.locator("[data-pays-amount]").nth(1).fill("300");
+    await match.locator("[data-match-save]").click();
+    const tooMuch = await flat(match.locator("[data-match-error]"));
+    await match.locator("[data-pays-amount]").nth(1).fill("200");
+    await match.locator("[data-match-save]").click();
+    await match.waitFor({ state: "detached" });
+    const paid = await flat(rowOf("MONTEST stock").locator("[data-payout-paid]"));
+    const lines = sql("select string_agg(p.note || '=' || t.amount, ' ' order by p.note) from transactions t join stock_purchases p on p.id = t.stock_purchase_id join payout_draws d on d.id = t.payout_id where d.note = 'MONTEST stock'");
+    check("stock: a payout made without saying what it paid is matched to its bills afterwards, a part of the last one", loose.startsWith("AED 1,200.00 is not matched to a stock bill.") && [...amounts.split("|")].sort().join("|") === "1000.00|200.00" && rest === "AED 300.00 stays open" && tooMuch.includes("AED 100.00 more than is left") && lines === "MONTEST bill A=1000.00 MONTEST bill B=200.00" && paid.includes("AED 200.00 of AED 500.00"), [loose, amounts, rest, tooMuch, lines, paid].join(" | "));
+    check("stock: buying stock is no cost in Reports (it counts piece by piece as it is sold)", same(steps(was, await report()), {}), JSON.stringify(steps(was, await report())));
+    await boss.goto(BASE + "/accounts/transactions?p=all");
+    await main.locator("[data-spend-frame]").waitFor();
+    const bills = await main.locator('[data-bill*="MONTEST bill"]').evaluateAll((all) => all.map((one) => `${one.getAttribute("data-bill")} ${one.querySelector("[data-bill-left]")?.textContent}`).join(" | "));
+    check("stock: only the rest of the bill is still to pay", !bills.includes("MONTEST bill A") && /MONTEST bill B.* AED 300\.00/.test(bills) && (await main.locator('[data-loose-payouts="stock"]').count()) === Number(sql("select count(*) > 0 from payout_draws d where d.purpose = 'stock' and d.amount - coalesce((select sum(amount) from transactions x where x.payout_id = d.id), 0) >= 0.01") === "t"), bills);
+  }
+
+  /* ---------- The owners' own money ---------- */
+  {
+    const was = await report();
+    await boss.goto(BASE + "/accounts/transactions?p=all");
+    await main.locator("[data-pay]").first().click();
+    const pay = boss.locator("[data-transaction-form]");
+    await pay.locator("[data-pay-what]").selectOption("owner");
+    const hint = await flat(pay.locator("[data-pay-owner-hint]"));
+    await pay.locator("[name=purpose]").fill("MONTEST for stock");
+    await pay.locator("[name=amount]").fill("250");
+    await pay.locator("[data-pay-save]").click();
+    await pay.waitFor({ state: "detached" });
+    await payouts();
+    await make("personal", 100, "MONTEST personal");
+    await rowOf("MONTEST personal").waitFor();
+    await make("misc", 40, "MONTEST misc");
+    await rowOf("MONTEST misc").waitFor();
+    const now = await report();
+    const found = steps(was, now);
+    check("owners: what an owner puts in or takes is no income and no cost: it stands under the net profit", hint.includes("not profit") && found["owners-in"] === 250 && found["owners-out"] === -100 && near(now.kept, now.net + now["owners-in"] + now["owners-out"]), JSON.stringify(found) + hint);
+    check("expenses: a payout For Miscellaneous is an expense", found.expenses === -40 && found.net === -40, JSON.stringify(found));
+  }
+
+  /* ---------- Cash a rider did not collect ---------- */
+  {
+    for (const [ref, cod] of [["FOMON1", 200], ["FOMON2", 130], ["FOMON3", 80], ["FOMON4", 90]]) order(ref, cod);
+    const was = await report();
+    const phone = await signedIn("email = 'montest.rider@example.com'", { width: 390, height: 844 });
+    await phone.goto(BASE + "/rider");
+    const deliver = async (ref, cash, reason, note) => {
+      const card = phone.locator(`[data-rider-order="${ref}"]`);
+      await card.locator("[data-rider-deliver]").click();
+      await card.locator('input[aria-label="Cash you collected"]').fill(String(cash));
+      if (reason) await card.locator(`[data-rider-short] input[value="${reason}"]`).check();
+      if (note) await card.locator("[data-rider-short-note]").fill(note);
+      await card.locator("[data-rider-delivered-form] button[type=submit]").click();
+      await phone.locator(`[data-rider-order="${ref}"][data-state="delivered"]:not([data-saving])`).waitFor();
+      return flat(card);
+    };
+    const said = await deliver("FOMON1", 150, "less", "will pay tomorrow");
+    await deliver("FOMON2", 100, "agreed");
+    await deliver("FOMON3", 0, "paid");
+    await deliver("FOMON4", 90);
+    check("rider: why less was taken is kept, and the card says the office looks at it", said.includes("AED 50.00 less than the COD: the office looks at it") && of("FOMON1", "rider_cash || '|' || rider_short_reason || '|' || rider_short_note") === "150.00|less|will pay tomorrow" && of("FOMON4", "rider_short_reason is null") === "t", said);
+    const now = await report();
+    const found = steps(was, now);
+    const need = await flat(main.locator('[data-need="short"]'));
+    check("reports: what riders did not collect is taken off, and waits for a decision", found.sales === 500 && found.short === -160 && need.includes("riders did not collect"), JSON.stringify(found) + need);
+    await boss.locator("[data-my-actions-button]").click();
+    check("my actions: an Owner is told about it", (await boss.locator('[data-my-action="short"]').count()) === 1);
+    await boss.keyboard.press("Escape");
+
+    // Receive cash says so as well; and settles the trip.
+    await boss.goto(BASE + "/riders");
+    const line = (ref) => main.locator(`[data-missing="${ref}"]`);
+    await line("FOMON1").waitFor();
+    const words = await flat(line("FOMON1"));
+    const staff = await signedIn("role = 'staff' and email not like 'montest%'");
+    await staff.goto(BASE + "/riders");
+    await staff.locator('main:visible [data-missing="FOMON1"]').waitFor();
+    check("riders: the list says who took how much and why; only an Owner decides", words.includes("Montest Rider took AED 150.00 of AED 200.00") && words.includes("The customer did not have it all: will pay tomorrow") && (await line("FOMON1").locator("[data-missing-answer]").count()) === 3 && (await staff.locator("main:visible [data-missing-answer]").count()) === 0, words);
+    await staff.context().close();
+    const box = boss.locator("[data-receive-form]");
+    await main.locator('[data-rider-card="Montest Rider"] [data-receive-cash]').click();
+    await box.waitFor();
+    const short = `${await flat(box.locator("[data-settle-short]"))} ${await flat(box.locator('[data-settle-order="FOMON1"] [data-settle-short-of]'))}`;
+    await box.locator("button[type=submit]").click();
+    await box.waitFor({ state: "detached" });
+    await boss.keyboard.press("Escape");
+    check("riders: Receive cash shows how much less than the COD it is", short.includes("AED 160.00 less than the COD of these orders") && short.includes("AED 50.00 less than the COD: The customer did not have it all"), short);
+    check("riders: receiving the cash does not decide it", of("FOMON1", "rider_cash || '|' || (rider_short_decision is null) || '|' || (rider_handover_id is not null)") === "150.00|true|true");
+
+    // Payouts has the money of that trip; deciding must not move it.
+    const riders = async () => {
+      await payouts();
+      return `${await flat(bank.locator('[data-line="riders"] dd'))}|${await flat(bank.locator('[data-line="riders-stock"] dd'))}`;
+    };
+    const cashIn = await riders();
+    const decide = async (ref, answer) => {
+      await boss.goto(BASE + "/riders");
+      await line(ref).locator(`[data-missing-answer="${answer}"]`).click();
+      const asked = await flat(boss.locator("[data-ask-text]"));
+      await boss.locator("[data-ask-yes]").click();
+      await line(ref).waitFor({ state: "detached" });
+      return asked;
+    };
+    const asked = await decide("FOMON1", "owes");
+    const holds = async () => num(await flat(main.locator('[data-rider-card="Montest Rider"] [data-rider-holds]')));
+    const owes = await holds();
+    await phone.goto(BASE + "/rider");
+    const told = await flat(phone.locator("[data-rider-added]"));
+    check("owes: the missing cash is on the rider, who is told which order it is of", asked.includes("counts as cash with Montest Rider") && of("FOMON1", "rider_cash || '|' || cod_amount || '|' || rider_short_decision || '|' || rider_short_amount") === "200.00|200.00|owes|50.00" && owes === 50 && told.includes("FOMON1: AED 50.00"), [asked, owes, told].join(" | "));
+    check("owes: what Payouts had received stays as it was", (await riders()) === cashIn, cashIn + " / " + (await riders()));
+    await decide("FOMON2", "discount");
+    await decide("FOMON3", "paid");
+    const after = steps(was, await report());
+    check("discount: the COD becomes what was collected; paid another way: the sale counts in full; nothing is missing any more", of("FOMON2", "cod_amount || '|' || rider_cash") === "100.00|100.00" && of("FOMON3", "cod_amount || '|' || rider_cash || '|' || rider_short_decision") === "80.00|0.00|paid" && after.sales === 470 && after.short === undefined, JSON.stringify(after));
+    await boss.goto(BASE + "/orders/" + of("FOMON3", "id"));
+    check("the order's page says what became of it", (await flat(main.locator("[data-order-short]"))) === "AED 80.00 of it was paid to the office another way");
+    // The rider gives the 50: it comes in on Payouts.
+    await boss.goto(BASE + "/riders");
+    await main.locator('[data-rider-card="Montest Rider"] [data-receive-cash]').click();
+    await box.waitFor();
+    await box.locator("button[type=submit]").click();
+    await box.waitFor({ state: "detached" });
+    await boss.keyboard.press("Escape");
+    const [came] = (await riders()).split("|");
+    check("owes: once the rider gives it, it is money received", near(num(came), num(cashIn.split("|")[0]) + 50) && sql(`select sum(amount + commission) from rider_handovers where rider_id = '${rider}'`) === "390.00", came + " / " + cashIn);
+    check("the activity log says who decided what", sql("select string_agg(summary, ' / ' order by at) from audit_log where action = 'rider.short_decided'").includes("AED 50.00 that the rider Montest Rider did not collect: Montest Rider owes it"));
+    await phone.context().close();
+  }
+
+  // On a phone nothing runs off the side.
+  {
+    const phone = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    await phone.addCookies(await boss.context().cookies());
+    const small = watch(await phone.newPage());
+    const wide = [];
+    for (const path of ["/accounts/payouts", "/accounts/marketing", "/reports?period=all", "/riders", "/staff/" + one, "/accounts/transactions?p=all"]) {
+      await small.goto(BASE + path);
+      await small.locator("main:visible h1, main:visible h2").first().waitFor();
+      await small.waitForTimeout(300);
+      if (!(await small.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))) wide.push(path);
+    }
+    check("phone: the pages fit the screen", wide.length === 0, wide.join(" "));
+    await phone.close();
+  }
+
+  // Left as found.
+  sql(`
+    ${wipe}
+    delete from marketing_spend;
+    insert into marketing_spend select * from keep_spend;
+    insert into marketing_spend_log select * from keep_spend_log;
+    drop table keep_spend, keep_spend_log;
+  `);
+  const end = await report();
+  check("everything taken out again: Reports is back to where it was", same(steps(start, end), {}), JSON.stringify(steps(start, end)));
+  check("no problems recorded on the server", sql("select count(*) from error_log where at > now() - interval '3 minutes'") === "0", sql("select message from error_log order by at desc limit 1"));
+  check("no browser errors", errors.length === 0, errors.slice(0, 4).join(" | "));
+  await browser.close();
+  const failed = results.filter((r) => !r.ok);
+  console.log(`\n${results.length - failed.length}/${results.length} passed`);
+  process.exit(failed.length ? 1 : 0);
+})().catch((e) => {
+  console.error("CRASH", e);
+  process.exit(2);
+});

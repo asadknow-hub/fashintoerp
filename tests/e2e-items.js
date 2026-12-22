@@ -2008,6 +2008,10 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await card(b).locator("[data-rider-deliver]").click();
     await card(b).locator('input[aria-label="Cash you collected"]').fill("50");
     await card(b).locator("[data-rider-delivered-form] button[type=submit]").click();
+    const askedWhy = await flat(card(b).locator("[data-rider-short-ask]"));
+    check("riders: taking less than the COD asks why before it is saved", askedWhy === "Say why you took less." && order(b, "status") === "shipped" && (await card(b).locator("[data-rider-short] input[type=radio]").count()) === 4, askedWhy);
+    await card(b).locator('[data-rider-short] input[value="less"]').check();
+    await card(b).locator("[data-rider-delivered-form] button[type=submit]").click();
     await settled(b, "delivered");
     const held = due + 50;
     check("riders: the rider can type another amount; the report of a failed try is cleared", order(b, "status || '|' || rider_cash || '|' || (rider_failed_at is null)") === "delivered|50.00|true" && (await flat(rider.locator("[data-rider-holds]"))) === aed(held), order(b, "status || '|' || rider_cash"));

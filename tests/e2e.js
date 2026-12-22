@@ -1642,7 +1642,9 @@ const waMessage = (id, text) => ({
     const payRows = async () => (await details.locator("[data-pay-row]").evaluateAll((rows) => rows.map((row) => row.innerText.replace(/\s+/g, " ").trim()))).join(" || ");
     const totalsNow = async () => (await flatText(details.locator("[data-pay-totals]")));
     await details.locator('[name=salary]').fill("3500");
-    await details.locator('[name=startDate]').fill("2026-01-01");
+    // (Started this month: the salary to pay next is this month's, whatever day the test runs on.)
+    const started = sqlNow("select date_trunc('month', now() at time zone (select timezone from settings limit 1))::date");
+    await details.locator('[name=startDate]').fill(started);
     await details.locator('[name=payDay]').selectOption("31");
     await details.locator('[name=employment]').selectOption("on_leave");
     await details.locator('button:has-text("Save changes")').click();
@@ -1655,8 +1657,9 @@ const waMessage = (id, text) => ({
     const dueDay = lastOf(now.getUTCFullYear(), now.getUTCMonth());
     const due = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), dueDay));
     const dueText = due.toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" });
-    check("salary: salary, start date, monthly pay date and employment status are saved", jobSaved === "3500.00|2026-01-01|31|on_leave" && (await details.locator('[name=payDay]').inputValue()) === "31" && (await flatText(details.locator('[name=payDay] option:checked'))) === "31st of every month", jobSaved);
-    check("salary: the summary shows the monthly salary and the next pay date", (await tiles()) === `Monthly Salary AED 3,500 | Last Paid — | Next Pay Date ${dueText} | Total Paid This Year AED 0`, await tiles());
+    const monthText = due.toLocaleDateString("en-GB", { timeZone: "UTC", month: "long", year: "numeric" });
+    check("salary: salary, start date, monthly pay date and employment status are saved", jobSaved === `3500.00|${started}|31|on_leave` && (await details.locator('[name=payDay]').inputValue()) === "31" && (await flatText(details.locator('[name=payDay] option:checked'))) === "31st of every month", jobSaved);
+    check("salary: the summary shows the monthly salary and the next pay date", (await tiles()) === `Monthly Salary AED 3,500 | Last Paid — | Next Pay Date ${dueText} for ${monthText} | Total Paid This Year AED 0`, await tiles());
 
     // an advance
     await details.locator('button:has-text("Pay Salary")').click();
@@ -1684,7 +1687,7 @@ const waMessage = (id, text) => ({
     await payBox.waitFor({ state: "detached" });
     await details.locator('[data-pay-row="PAY-1002"]').waitFor();
     const afterSalary = await payRows();
-    check("salary: the salary payment is listed as paid and the advance as deducted", /^\d{1,2} \w{3} \d{4} Salary Payment AED 500 advance deducted AED 3,500 Bank Transfer PAY-1002 Paid \|\| \d{1,2} \w{3} \d{4} Advance AED 500 Cash ADV-1001 Deducted$/.test(afterSalary), afterSalary);
+    check("salary: the salary payment is listed as paid and the advance as deducted", /^\d{1,2} \w{3} \d{4} Salary Payment for .+ AED 500 advance deducted AED 3,500 Bank Transfer PAY-1002 Paid \|\| \d{1,2} \w{3} \d{4} Advance AED 500 Cash ADV-1001 Deducted$/.test(afterSalary), afterSalary);
     const afterTiles = await tiles();
     check("salary: the totals count the money once (500 early, 3,000 on pay day)", (await totalsNow()) === "Total Salary Paid AED 3,500 Outstanding Advances AED 0" && afterTiles.includes("Last Paid AED 3,500 on ") && afterTiles.endsWith("Total Paid This Year AED 3,500") && !afterTiles.includes(`Next Pay Date ${dueText}`), afterTiles + " // " + (await totalsNow()));
     await page.screenshot({ path: SHOTS + "/10-staff-edit.png", fullPage: true });
@@ -1704,7 +1707,7 @@ const waMessage = (id, text) => ({
     await books2.locator("[data-bank]:visible").waitFor();
     check("salary: Payouts leaves salaries out", !(await flatText(books2.locator("main:visible"))).includes("Salar"));
     await books2.close();
-    check("salary: paying is in the activity log", sqlNow("select string_agg(summary, ' / ' order by at) from audit_log where action like 'salary.%'").includes("Gave Temp Renamed an advance of AED 500.00 (ADV-1001, cash, ") && sqlNow("select summary from audit_log where action = 'salary.paid'").includes("Paid Temp Renamed a salary of AED 3,500.00 (PAY-1002, bank transfer, ") && sqlNow("select summary from audit_log where action = 'salary.paid'").endsWith("AED 500.00 of advances deducted"));
+    check("salary: paying is in the activity log", sqlNow("select string_agg(summary, ' / ' order by at) from audit_log where action like 'salary.%'").includes("Gave Temp Renamed an advance of AED 500.00 (ADV-1001, cash, ") && sqlNow("select summary from audit_log where action = 'salary.paid'").includes("Paid Temp Renamed a salary of AED 3,500.00 for " + monthText + " (PAY-1002, bank transfer, ") && sqlNow("select summary from audit_log where action = 'salary.paid'").endsWith("AED 500.00 of advances deducted"));
 
     // the staff list shows the salary and that they are on leave
     await backToStaff();
