@@ -3,6 +3,8 @@
 import { and, eq, inArray, isNotNull, isNull, like, or, sql } from "drizzle-orm";
 import { after } from "next/server";
 import { pagesChanged } from "@/lib/changed";
+import { ShopifyError } from "@/lib/shopify/client";
+import { createInStore, finishPhotos, mayCreateProducts, planProduct, type ProductPlan } from "@/lib/shopify/products";
 import { runJobs } from "@/lib/shopify/push";
 import type { ActionState } from "@/components/action-form";
 import { db, type Tx } from "@/db";
@@ -10,6 +12,7 @@ import {
   orderItems,
   productMedia,
   products,
+  shopifyVariantLinks,
   stockCountLines,
   stockCounts,
   stockMovements,
@@ -25,6 +28,7 @@ import { inFolder, isOurUrl, removeFile, sameStore } from "@/lib/media";
 import { openOrders, shelfHeld } from "@/lib/shelf";
 import { cleanTag } from "@/lib/media-rules";
 import { offerTotal } from "@/lib/offer";
+import { manages } from "@/lib/roles";
 import { changeStock, StockError } from "@/lib/stock";
 
 // Products, prices and stock are looked after by Owners and the System
@@ -91,6 +95,7 @@ export type NewProduct = {
     thumbUrl: string | null;
     kind: "image" | "video";
     tag: string;
+    color?: string | null;
     fileName: string | null;
   }[];
 };
@@ -181,6 +186,10 @@ export async function createProduct(
     return { error: "One of the files did not come from our storage." };
   }
 
+  // (A photo is only ever of a color the product has, written as it is there.)
+  const colorNamed = (value: unknown) =>
+    combos.find((combo) => combo.color && combo.color.toLowerCase() === (label(value) ?? "").toLowerCase())?.color ?? null;
+
   const taken = new Set<string>();
   const rows: { size: string | null; color: string | null; stock: number; sku: string }[] = [];
   for (const combo of combos) {
@@ -252,6 +261,7 @@ export async function createProduct(
           url: item.url,
           thumbUrl: item.thumbUrl ?? null,
           tag: cleanTag(String(item.tag ?? "")) || "Gallery",
+          color: item.kind === "image" ? colorNamed(item.color) : null,
           fileName: String(item.fileName ?? "").slice(0, 200) || null,
         })),
       );
@@ -455,6 +465,57 @@ export async function setOnShopify(productId: string, on: boolean): Promise<Acti
   };
 }
 
+// "Create in Shopify": what would be made there, to look at first. Nothing is
+// saved or sent.
+export async function shopifyPlan(productId: string): Promise<{ error: string } | { plan: ProductPlan }> {
+  const user = await requireUser();
+  if (!manages(user.role)) return NOT_FOR_STAFF;
+  if (!isUuid(String(productId))) return { error: "Product not found." };
+  const [plan, why] = await Promise.all([planProduct(productId), mayCreateProducts()]);
+  if (!plan) return { error: "Product not found." };
+  // (What only the sending needs stays here.)
+  const { name, description, category, brand, colors, sizes, variants: pieces, price, pieces: total, photos, blocks, notes, shown } = plan;
+  return {
+    plan: {
+      name, description, category, brand, colors, sizes, variants: pieces, price, pieces: total, photos, notes, shown,
+      blocks: why ? [why, ...blocks] : blocks,
+    },
+  };
+}
+
+// …and making it, as a draft no customer sees. `shown` stands for what the
+// pop-up showed: a product changed since then is not sent.
+export async function createInShopify(productId: string, shown: string): Promise<ActionState> {
+  const user = await requireUser();
+  if (!manages(user.role)) return NOT_FOR_STAFF;
+  if (!isUuid(String(productId))) return { error: "Product not found." };
+  let result: Awaited<ReturnType<typeof createInStore>>;
+  try {
+    result = await createInStore(productId, String(shown ?? ""), user);
+  } catch (err) {
+    result = { error: err instanceof ShopifyError ? err.message : "Something went wrong. Nothing is linked: try again in a few minutes." };
+  }
+  pagesChanged();
+  if ("error" in result) return { error: result.error };
+  const made = result;
+  // Shopify fetches the photos meanwhile: looked at in the background.
+  after(async () => {
+    await runJobs(50).catch(() => {});
+    await finishPhotos(productId, made);
+  });
+  return { ok: made.ok };
+}
+
+// "Done" beside what was to be done by hand in Shopify. (What was added to the
+// note since it was read stays: it is shown then.)
+export async function clearShopifyNote(productId: string, read: string): Promise<ActionState> {
+  if ((await requireUser()).role === "staff") return NOT_FOR_STAFF;
+  if (!isUuid(String(productId))) return { error: "Product not found." };
+  await db.update(products).set({ shopifyNote: null }).where(and(eq(products.id, productId), eq(products.shopifyNote, String(read ?? ""))));
+  pagesChanged();
+  return { ok: "Done." };
+}
+
 // "Stop orders at zero" for a product: Staff can then only take orders for
 // pieces that are in stock.
 export async function setStopAtZero(productId: string, on: boolean): Promise<ActionState> {
@@ -488,8 +549,8 @@ export async function addVariants(
 ): Promise<ActionState> {
   const user = await requireUser();
   if (user.role === "staff") return NOT_FOR_STAFF;
-  const size = optional(form, "size");
-  const color = optional(form, "color");
+  const size = label(form.get("size"));
+  const color = label(form.get("color"));
   const stock = text(form, "stock") ? wholeNumber(form, "stock") : 0;
   if (!isUuid(String(productId))) return { error: "Product not found." };
   if (!size && !color) return { error: "Enter a size or a color." };
@@ -669,6 +730,13 @@ export async function renameOption(
     .update(variants)
     .set(part === "color" ? { color: to } : { size: to })
     .where(and(eq(variants.productId, productId), eq(column, was)));
+  // (Its photos stay the photos of that color.)
+  if (part === "color") {
+    await db
+      .update(productMedia)
+      .set({ color: to })
+      .where(and(eq(productMedia.productId, productId), sql`lower(${productMedia.color}) = lower(${was})`));
+  }
   await audit(user, {
     area: "products",
     action: "product.option_renamed",
@@ -700,6 +768,15 @@ export async function removeOption(
   // (The blank one has no name of its own.)
   const said = name || (part === "color" ? "No color" : "One size");
   let removed = 0;
+  // The store is told first that it has none left, when that is still to be
+  // sent: once it is taken off, nothing is sent for it any more.
+  const [waiting] = await db.execute<{ yes: boolean }>(sql`
+    select true as yes from shopify_jobs j
+    join variants v on v.id = j.subject_id
+    where j.kind = 'inventory' and j.status = 'waiting' and v.product_id = ${productId}
+      and coalesce(${part === "color" ? sql`v.color` : sql`v.size`}, '') = ${name} and v.stock = 0
+    limit 1`);
+  if (waiting) await runJobs(50).catch(() => {});
   try {
     await db.transaction(async (tx) => {
       const all = await tx
@@ -739,6 +816,29 @@ export async function removeOption(
           `"${said}" is in a purchase batch with ${inBatches.units} ${inBatches.units === 1 ? "unit" : "units"}. Set those to 0 in the batch and save, then remove it.`,
         );
       }
+      // Its links to the online store go with it (the others stay as they were
+      // approved).
+      const unlinked = await tx
+        .update(shopifyVariantLinks)
+        .set({ state: "unmatched", variantId: null, approvedAt: null, approvedByName: null, note: "Its size or color was removed from the ERP." })
+        .where(and(inArray(shopifyVariantLinks.variantId, ids), eq(shopifyVariantLinks.state, "approved")))
+        .returning({ lastQty: shopifyVariantLinks.lastQty });
+      if (unlinked.length > 0) {
+        const todo = unlinked.every((one) => one.lastQty === 0)
+          ? `The ${what} "${said}" was removed from the ERP but is still in Shopify: remove it from the product there too.`
+          : `The ${what} "${said}" was removed from the ERP but is still in Shopify, and customers may still be able to buy it: remove it from the product there now.`;
+        await tx
+          .update(products)
+          .set({ shopifyNote: sql`concat_ws(' ', ${products.shopifyNote}, ${todo}::text)` })
+          .where(eq(products.id, productId));
+      }
+      // (A photo that showed it shows no color in particular any more.)
+      if (part === "color" && name) {
+        await tx
+          .update(productMedia)
+          .set({ color: null })
+          .where(and(eq(productMedia.productId, productId), sql`lower(${productMedia.color}) = lower(${name})`));
+      }
       await tx.delete(variants).where(inArray(variants.id, ids));
       removed = ids.length;
     });
@@ -766,7 +866,7 @@ export async function updateVariants(
   if (user.role === "staff") return NOT_FOR_STAFF;
   if (!isUuid(String(productId))) return { error: "Product not found." };
   const rows = await db
-    .select({ id: variants.id })
+    .select({ id: variants.id, color: variants.color })
     .from(variants)
     .where(eq(variants.productId, productId));
 
@@ -812,6 +912,26 @@ export async function updateVariants(
     await db.transaction(async (tx) => {
       for (const { id, ...values } of changes) {
         await tx.update(variants).set(values).where(eq(variants.id, id));
+      }
+      // A color that got another name on every one of its rows: its photos stay
+      // the photos of that color. (All worked out from the old names first, so
+      // two colors can swap names.)
+      const low = (color: string | null) => (color ?? "").trim().toLowerCase();
+      const names = new Map(changes.map((one) => [one.id, one.color]));
+      const moved: { from: string; to: string }[] = [];
+      for (const from of new Set(rows.map((row) => low(row.color)).filter(Boolean))) {
+        const to = [...new Set(rows.filter((row) => low(row.color) === from).map((row) => names.get(row.id) ?? null))];
+        if (to.length === 1 && to[0] && to[0].toLowerCase() !== from) moved.push({ from, to: to[0] });
+      }
+      if (moved.length) {
+        const photos = await tx
+          .select({ id: productMedia.id, color: productMedia.color })
+          .from(productMedia)
+          .where(eq(productMedia.productId, productId));
+        for (const photo of photos) {
+          const to = moved.find((one) => one.from === low(photo.color))?.to;
+          if (to) await tx.update(productMedia).set({ color: to }).where(eq(productMedia.id, photo.id));
+        }
       }
     });
   } catch (err) {
@@ -2095,6 +2215,31 @@ export async function setMediaTag(mediaId: string, value: string): Promise<Actio
   const tag = cleanTag(String(value ?? ""));
   if (!isUuid(String(mediaId)) || !tag) return { error: "Choose a tag." };
   await db.update(productMedia).set({ tag }).where(eq(productMedia.id, mediaId));
+  pagesChanged();
+  return { ok: "Saved." };
+}
+
+// Which of the product's colors a photo shows (or none in particular).
+export async function setMediaColor(mediaId: string, value: string | null): Promise<ActionState> {
+  if ((await requireUser()).role === "staff") return NOT_FOR_STAFF;
+  if (!isUuid(String(mediaId))) return { error: "Not found." };
+  const wanted = typeof value === "string" ? value.trim() : "";
+  const [photo] = await db
+    .select({ productId: productMedia.productId })
+    .from(productMedia)
+    .where(eq(productMedia.id, mediaId));
+  if (!photo) return { error: "Not found." };
+  let color: string | null = null;
+  if (wanted) {
+    const [known] = await db
+      .select({ color: variants.color })
+      .from(variants)
+      .where(and(eq(variants.productId, photo.productId), sql`lower(trim(${variants.color})) = lower(${wanted})`))
+      .limit(1);
+    if (!known) return { error: "This product has no such color." };
+    color = known.color;
+  }
+  await db.update(productMedia).set({ color }).where(eq(productMedia.id, mediaId));
   pagesChanged();
   return { ok: "Saved." };
 }

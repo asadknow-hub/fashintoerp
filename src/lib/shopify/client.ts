@@ -89,15 +89,15 @@ async function accessToken(fresh = false): Promise<string> {
   return body.access_token;
 }
 
-export type Write = "webhooks" | "inventory" | "fulfillment" | "orders";
+export type Write = "webhooks" | "inventory" | "fulfillment" | "orders" | "products";
 
 export async function shopifyGraphql<T>(
   query: string,
   variables: Record<string, unknown> = {},
-  options: { write?: Write; safeToRepeat?: boolean } = {},
+  options: { write?: Write; safeToRepeat?: boolean; seconds?: number } = {},
 ): Promise<{ data: T; cost: Cost | null }> {
   const config = shopifyConfig();
-  if ((options.write === "inventory" || options.write === "fulfillment" || options.write === "orders") && !config.writesOn) {
+  if (options.write && options.write !== "webhooks" && !config.writesOn) {
     throw new ShopifyError(
       "Changing the store is switched off on the server (SHOPIFY_STORE_WRITES is not \"on\").",
       false,
@@ -117,7 +117,7 @@ export async function shopifyGraphql<T>(
         headers: { "Content-Type": "application/json", Accept: "application/json", "X-Shopify-Access-Token": token },
         body: JSON.stringify({ query, variables }),
         cache: "no-store",
-        signal: AbortSignal.timeout(20_000),
+        signal: AbortSignal.timeout((options.seconds ?? 20) * 1000),
       });
     } catch {
       if (repeatable && !last) {

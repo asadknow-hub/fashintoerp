@@ -7,6 +7,7 @@ import {
   Calculator,
   Check,
   Coins,
+  ExternalLink,
   Layers,
   Package,
   Plus,
@@ -25,7 +26,8 @@ import { Badge } from "@/components/ui";
 import { formatMoney } from "@/lib/format";
 import { type Offer, offerTotal, pieceCost } from "@/lib/offer";
 import type { MediaMode } from "@/lib/media-rules";
-import { setArchived, setOnShopify, updateProduct } from "../actions";
+import { clearShopifyNote, setArchived, setOnShopify, updateProduct } from "../actions";
+import { CreateInShopify } from "./create-in-shopify";
 import { MediaBlock } from "./media-block";
 
 const NEW = "__new__";
@@ -136,6 +138,7 @@ export function ProductTop({
   currency,
   metrics,
   media,
+  colors,
   mode,
   offReason,
   canEdit,
@@ -153,7 +156,13 @@ export function ProductTop({
     onShopify: boolean;
     // How many of its sizes and colors are linked to the online store.
     shopifyLinked: number;
+    // Where it is in the Shopify admin, and what is to do there by hand.
+    shopifyPage: string | null;
+    shopifyNote: string | null;
+    // It can be created there from here (an Owner, and the store is connected).
+    canCreate: boolean;
   };
+  colors: string[];
   categories: string[];
   // The selling price shared by every size and color, or a note that they differ.
   price: { value: string; varies: boolean };
@@ -262,6 +271,21 @@ export function ProductTop({
             )}
             {canEdit && (
             <>
+            {product.canCreate && (
+              <CreateInShopify productId={product.id} unsaved={changed} linked={product.shopifyLinked > 0} />
+            )}
+            {product.shopifyPage && (
+              <a
+                href={product.shopifyPage}
+                target="_blank"
+                rel="noreferrer"
+                data-open-in-shopify
+                title='Deleted it there? Press "Load from Shopify" on Settings, Shopify: then it can be created again.'
+                className="btn-secondary"
+              >
+                <ExternalLink className="size-4" /> Open in Shopify
+              </a>
+            )}
             {product.shopifyLinked > 0 && (
               <button
                 type="button"
@@ -331,12 +355,34 @@ export function ProductTop({
         </div>
       </div>
 
+      {product.shopifyNote && canEdit && (
+        <p
+          data-shopify-note
+          className="card flex flex-wrap items-center gap-x-3 gap-y-1 border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900"
+        >
+          <span className="min-w-0 flex-1">{product.shopifyNote}</span>
+          <button
+            type="button"
+            disabled={shopifying}
+            onClick={() =>
+              startShopify(async () => {
+                await clearShopifyNote(product.id, product.shopifyNote ?? "");
+              })
+            }
+            className="cursor-pointer underline"
+          >
+            Done
+          </button>
+        </p>
+      )}
+
       <div className="grid gap-3 max-md:grid-cols-1 lg:grid-cols-[20rem_minmax(0,1fr)]">
         <MediaBlock
           productId={product.id}
           items={media}
           mode={mode}
           offReason={offReason}
+          colors={colors}
           readOnly={!canEdit}
         />
 

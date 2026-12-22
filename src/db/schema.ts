@@ -160,6 +160,11 @@ export const products = pgTable("products", {
   // "On Shopify": no means the online store is sent 0 pieces of this product
   // (so it can't be bought there); orders that still arrive are imported.
   onShopify: boolean("on_shopify").notNull().default(true),
+  // The moment "Create in Shopify" was pressed, while it is being made there
+  // (two presses never make it twice), and what is still to do by hand about
+  // its photos there.
+  shopifySendingAt: timestamp("shopify_sending_at", { withTimezone: true }),
+  shopifyNote: text("shopify_note"),
   createdAt: createdAt(),
 }).enableRLS();
 
@@ -203,6 +208,10 @@ export const productMedia = pgTable(
     // and galleries load fast. Older files may not have one.
     thumbUrl: text("thumb_url"),
     tag: text("tag").notNull(),
+    // The color it shows, written as on the sizes and colors (a new product
+    // in the online store shows each color with its own photo). Empty: no
+    // color in particular.
+    color: text("color"),
     fileName: text("file_name"),
     createdAt: createdAt(),
   },

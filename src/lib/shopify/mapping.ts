@@ -18,6 +18,10 @@ type ShopifyVariant = {
   inventoryItem: { id: string };
 };
 
+// What a store variant that is no longer there says.
+export const GONE_NOTE = "No longer in the store.";
+export const inTheStore = sql`${shopifyVariantLinks.note} is distinct from ${GONE_NOTE}`;
+
 const skuKey = (sku: string | null | undefined) => (sku ?? "").trim().toLowerCase();
 
 async function allStoreVariants() {
@@ -65,8 +69,10 @@ export async function loadStoreVariants() {
     .select({ shopifyVariantId: shopifyVariantLinks.shopifyVariantId, state: shopifyVariantLinks.state, variantId: shopifyVariantLinks.variantId })
     .from(shopifyVariantLinks);
   const keptBy = new Map(kept.map((one) => [one.shopifyVariantId, one]));
-  // ERP sizes and colors already approved for some store variant.
-  const taken = new Set(kept.filter((one) => one.state === "approved" && one.variantId).map((one) => one.variantId!));
+  // ERP sizes and colors already approved for some store variant (that is
+  // still there).
+  const there = new Set(store.map((one) => one.id));
+  const taken = new Set(kept.filter((one) => one.state === "approved" && one.variantId && there.has(one.shopifyVariantId)).map((one) => one.variantId!));
 
   for (const one of store) {
     const before = keptBy.get(one.id);
@@ -110,15 +116,21 @@ export async function loadStoreVariants() {
       .values({ shopifyVariantId: one.id, ...base, state, note, variantId })
       .onConflictDoUpdate({ target: shopifyVariantLinks.shopifyVariantId, set: { ...base, state, note, variantId } });
   }
-  // Variants gone from the store: no longer used (an approved one is taken back).
+  // Variants gone from the store: no longer used (an approved one is taken
+  // back; the others stay as they were approved, so sending goes on).
   const gone = await db
     .update(shopifyVariantLinks)
-    .set({ state: "unmatched", note: "No longer in the store.", approvedAt: null, approvedByName: null })
+    .set({ state: "unmatched", variantId: null, note: GONE_NOTE, approvedAt: null, approvedByName: null })
     .where(and(lt(shopifyVariantLinks.seenAt, startedAt), ne(shopifyVariantLinks.state, "unmatched")))
     .returning({ state: shopifyVariantLinks.state });
+  await db
+    .update(shopifyVariantLinks)
+    .set({ note: GONE_NOTE })
+    .where(and(lt(shopifyVariantLinks.seenAt, startedAt), eq(shopifyVariantLinks.state, "unmatched")));
   const counts = await db
     .select({ state: shopifyVariantLinks.state, count: sql<number>`count(*)::int` })
     .from(shopifyVariantLinks)
+    .where(inTheStore)
     .groupBy(shopifyVariantLinks.state);
   await db.update(shopifyState).set({ variantsLoadedAt: new Date() }).where(eq(shopifyState.id, 1));
   return { store: store.length, gone: gone.length, counts: Object.fromEntries(counts.map((one) => [one.state, one.count])) };

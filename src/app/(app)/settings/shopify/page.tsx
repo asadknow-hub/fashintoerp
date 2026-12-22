@@ -1,4 +1,4 @@
-import { desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { ActionForm } from "@/components/action-form";
 import { IntentLink as Link } from "@/components/intent-link";
 import { Badge, Block, PageHeader } from "@/components/ui";
@@ -20,6 +20,7 @@ import { builtAt, heldPage } from "@/lib/page-life";
 import { getPrefs } from "@/lib/settings";
 import { configShown, NEEDED_SCOPES } from "@/lib/shopify/config";
 import { legacyId } from "@/lib/shopify/client";
+import { inTheStore } from "@/lib/shopify/mapping";
 import {
   approveForLive,
   approveSuggested,
@@ -71,6 +72,7 @@ export default async function ShopifyPage(props: PageProps<"/settings/shopify">)
     db
       .select({ state: shopifyVariantLinks.state, count: sql<number>`count(*)::int` })
       .from(shopifyVariantLinks)
+      .where(inTheStore)
       .groupBy(shopifyVariantLinks.state),
     db
       .select({
@@ -90,7 +92,7 @@ export default async function ShopifyPage(props: PageProps<"/settings/shopify">)
       .from(shopifyVariantLinks)
       .leftJoin(variants, eq(variants.id, shopifyVariantLinks.variantId))
       .leftJoin(products, eq(products.id, variants.productId))
-      .where(inArray(shopifyVariantLinks.state, [...SHOWS[show].states]))
+      .where(and(inArray(shopifyVariantLinks.state, [...SHOWS[show].states]), inTheStore))
       .orderBy(shopifyVariantLinks.title)
       .limit(300),
     db
@@ -216,7 +218,10 @@ export default async function ShopifyPage(props: PageProps<"/settings/shopify">)
               {check.granted && (
                 <ul className="mt-2 space-y-0.5 text-xs" data-shopify-scopes>
                   {NEEDED_SCOPES.map((one) => {
-                    const missing = check.missing?.includes(one.scope);
+                    // (From what was granted, so a permission that is new here
+                    // is not shown as given before the next test. Writing
+                    // includes reading.)
+                    const missing = !check.granted!.includes(one.scope) && !check.granted!.includes(one.scope.replace(/^read_/, "write_"));
                     return (
                       <li key={one.scope} data-scope={one.scope} data-granted={!missing}>
                         <span className={missing ? "font-semibold text-rose-700" : "text-emerald-700"}>{missing ? "✗" : "✓"}</span>{" "}
@@ -485,7 +490,7 @@ export default async function ShopifyPage(props: PageProps<"/settings/shopify">)
                 <b>Approval for live sending</b>:{" "}
                 {row?.approvedAt ? `approved by ${row.approvedByName} on ${when(row.approvedAt)}` : "not approved"}
                 <span className="block text-xs text-stone-500">
-                  Look at the mappings and the dry-run results first. Any change to a mapping or the location takes the approval back. The server must also allow it (SHOPIFY_STORE_WRITES: {env.writesOn ? "on" : "off"}).
+                  Look at the mappings and the dry-run results first. Changing a mapping on this page, or the location, takes the approval back. The server must also allow it (SHOPIFY_STORE_WRITES: {env.writesOn ? "on" : "off"}).
                 </span>
               </div>
               <div className="flex flex-wrap gap-1.5">

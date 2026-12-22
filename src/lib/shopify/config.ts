@@ -33,6 +33,8 @@ export const NEEDED_SCOPES: { scope: string; why: string; writes?: true }[] = [
   { scope: "read_merchant_managed_fulfillment_orders", why: "see what is to be sent for an order" },
   { scope: "write_merchant_managed_fulfillment_orders", why: "mark orders as sent, with tracking", writes: true },
   { scope: "write_orders", why: "send chosen ERP orders to the store as finished sales (only for that page)", writes: true },
+  { scope: "write_products", why: "create a new ERP product in the store (only the \"Create in Shopify\" button)", writes: true },
+  { scope: "write_files", why: "put the photos on a product created that way", writes: true },
 ];
 
 const clean = (value: string | undefined) => (value ?? "").trim();

@@ -49,12 +49,19 @@ const store = {
   orders: new Map(),
   sentOrders: new Map(),
   loseAnswer: false,
+  // Products made from the ERP, how often one was asked for, and what goes
+  // wrong with the next one.
+  products: new Map(),
+  loseProduct: false,
+  noColorPhotos: false,
+  badPhoto: null,
+  remark: null,
   levels: new Map(),
 };
 const cost = { requestedQueryCost: 10, actualQueryCost: 10, throttleStatus: { maximumAvailable: 2000, currentlyAvailable: 1990, restoreRate: 100 } };
 const ALL_SCOPES = [
   "read_orders", "read_products", "read_locations", "write_inventory",
-  "write_merchant_managed_fulfillment_orders", "write_orders",
+  "write_merchant_managed_fulfillment_orders", "write_orders", "write_products", "write_files",
 ];
 let gidSeq = 9000;
 const gid = (kind) => `gid://shopify/${kind}/${++gidSeq}`;
@@ -169,6 +176,60 @@ function answer(op, vars, query) {
       }
       return { orderCreate: { order: { id: made.id, name: made.name }, userErrors: [] } };
     }
+    case "ErpSkus":
+      return { productVariants: { nodes: store.variants.map((v) => ({ sku: v.sku, product: { id: v.product.id, title: v.displayName.split(" - ")[0], tags: store.products.get(v.product.id)?.tags ?? [] } })), pageInfo: { hasNextPage: false, endCursor: null } } };
+    case "ErpProduct": {
+      const made = store.products.get(vars.id);
+      return { product: made ? productShown(made) : { id: vars.id, title: "Test Tee", status: "ACTIVE", tags: [], variants: { nodes: store.variants.filter((v) => v.product.id === vars.id) } } };
+    }
+    case "ErpCreateProduct": {
+      const input = vars.input;
+      const refuse = (field, message) => ({ productSet: { product: null, userErrors: [{ code: "INVALID_INPUT", field, message }] } });
+      const files = input.files ?? [];
+      if (store.noColorPhotos && input.variants.some((v) => v.file)) return refuse(["input", "variants", "0", "file"], "File can't be used here.");
+      for (const v of input.variants) {
+        // (As Shopify does: a price is text, a photo of a variant is one of the product's, and every option has a known value.)
+        if (typeof v.price !== "string") return refuse(["input", "variants"], "Price is not valid.");
+        if (v.file && !files.some((f) => f.originalSource === v.file.originalSource)) return refuse(["input", "variants"], "File must also be in files.");
+        for (const option of input.productOptions) {
+          const mine = v.optionValues.find((o) => o.optionName === option.name);
+          if (!mine || !option.values.some((o) => o.name === mine.name)) return refuse(["input", "variants"], "Option value does not exist.");
+        }
+      }
+      const id = gid("Product");
+      const media = files.map((f) => ({ id: gid("MediaImage"), alt: f.alt, source: f.originalSource, asked: 0 }));
+      const made = { id, title: input.title, status: input.status, tags: input.tags, input, media };
+      made.variants = input.variants.map((v) => {
+        const one = {
+          id: gid("ProductVariant"), sku: v.sku, displayName: `${input.title} - ${v.optionValues.map((o) => o.name).join(" / ")}`,
+          product: { id }, inventoryItem: { id: gid("InventoryItem") },
+        };
+        store.variants.push(one);
+        store.levels.set(one.inventoryItem.id, { tracked: v.inventoryItem.tracked, stocked: true, available: v.inventoryQuantities[0].quantity });
+        return { ...one, options: v.optionValues, mediaId: v.file ? media.find((m) => m.source === v.file.originalSource).id : null };
+      });
+      store.products.set(id, made);
+      if (store.loseProduct) {
+        store.loseProduct = false;
+        throw Object.assign(new Error("answer lost"), { status: 502 });
+      }
+      const remarks = store.remark ? [{ code: "INVALID", field: ["input"], message: store.remark }] : [];
+      return { productSet: { product: productShown(made), userErrors: remarks } };
+    }
+    case "ErpPhotos": {
+      const made = store.products.get(vars.id);
+      return {
+        product: {
+          media: { nodes: made.media.map((m) => ({ id: m.id, alt: m.alt, status: m.asked++ === 0 ? "PROCESSING" : store.badPhoto && m.source.includes(store.badPhoto) ? "FAILED" : "READY" })) },
+          variants: { nodes: made.variants.map((v) => ({ id: v.id, selectedOptions: v.options.map((o) => ({ name: o.optionName, value: o.name })), media: { nodes: v.mediaId ? [{ id: v.mediaId }] : [] } })) },
+        },
+      };
+    }
+    case "ErpColorPhotos": {
+      const made = store.products.get(vars.product);
+      for (const one of vars.variants) made.variants.find((v) => v.id === one.id).mediaId = one.mediaId;
+      return { productVariantsBulkUpdate: { userErrors: [] } };
+    }
     case "ErpHooks":
       return { webhookSubscriptions: { nodes: store.hooks } };
     case "ErpHook": {
@@ -180,6 +241,10 @@ function answer(op, vars, query) {
       return { errors: [{ message: `The stand-in store does not know ${op}.` }] };
   }
 }
+const productShown = ({ id, title, status, tags, variants }) => ({
+  id, title, status, tags,
+  variants: { nodes: variants.map((v) => ({ id: v.id, sku: v.sku, displayName: v.displayName, inventoryItem: v.inventoryItem })) },
+});
 const publicOrder = (o) => {
   const { fulfillments, fulfillmentOrders, ...rest } = o;
   return rest;
@@ -352,6 +417,8 @@ const writes = () => store.calls.filter((c) => ["ErpSetStock", "ErpFulfil", "Erp
   sql("delete from shopify_order_links");
   sql("delete from shopify_variant_links");
   sql("delete from shopify_state");
+  sql("delete from stock_movements where variant_id in (select id from variants where sku like 'SHPN%')");
+  sql("delete from products where name like 'Shopify New %'");
   sql("insert into products (name, sku, price_2) select 'Shopify Test Tee', 'SHPT', 180 where not exists (select 1 from products where sku = 'SHPT')");
   const product = sql("select id from products where sku = 'SHPT' limit 1");
   for (const [sku, size, color, stock] of [["SHPT-RED-S", "S", "Red", 10], ["SHPT-RED-M", "M", "Red", 4], ["SHPT-BLU-S", "S", "Blue", 0], ["SHPT-DUP", "L", "Red", 3]]) {
@@ -911,6 +978,266 @@ const writes = () => store.calls.filter((c) => ["ErpSetStock", "ErpFulfil", "Erp
   })();
   check("shopify send: the regular look for changed orders leaves the sent ones alone",
     sql(`select count(*) from shopify_order_links where shopify_order_id in (${[...store.sentOrders.keys()].map((id) => `'${id}'`).join(",")})`) === "0", reconciled);
+
+  /* ---------- 12d. A new ERP product, created in the store ---------- */
+  {
+    const photos = "https://shopifytest.public.blob.vercel-storage.com/products/";
+    const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+    await boss.context().route(photos + "**", (route) => route.fulfill({ body: pixel, contentType: "image/png" }));
+    // A product of the ERP with sizes, colors and photos (each photo: its
+    // file, its tag, and the color it is marked as).
+    const madeNew = (name, code, colors, sizes, media, { price = 149, description = "" } = {}) => {
+      const id = sql(`insert into products (name, sku, category, description, price_2) values ('Shopify New ${name}', '${code}', 'Hoodies', '${description}', 270) returning id`).split("\n")[0];
+      let at = 0;
+      for (const [color, short] of colors) for (const size of sizes) {
+        at++;
+        sql(`insert into variants (product_id, sku, size, color, price, cost, stock, created_at) values ('${id}', '${code}-${short}-${size}', '${size}', '${color}', ${price}, 40, ${at}, now() + interval '${at} seconds')`);
+      }
+      for (const [n, [file, tag, color]] of media.entries()) {
+        sql(`insert into product_media (product_id, kind, url, tag, color, created_at) values ('${id}', 'image', '${photos}${file}', '${tag}', ${color ? `'${color}'` : "null"}, now() + interval '${n} seconds')`);
+      }
+      return id;
+    };
+    const hoodie = madeNew("Hoodie", "SHPN", [["Navy", "NAV"], ["Black", "BLA"]], ["L", "M"], [
+      ["black.jpg", "Main photo", "Black"], ["back.jpg", "Gallery", null], ["navy.jpg", "Gallery", null],
+    ], { description: "Heavy cotton & warm" });
+    const main = boss.locator("main:visible");
+    const opener = main.locator("[data-create-in-shopify]");
+    const plan = boss.locator("[data-shopify-plan]:visible");
+    const asked = () => store.calls.filter((c) => c.op === "ErpCreateProduct");
+    const show = async (id) => {
+      await boss.goto(BASE + "/inventory/" + id);
+      await opener.click();
+      await plan.locator("[data-plan-make]").waitFor();
+    };
+    const make = async () => {
+      await plan.locator("[data-plan-make]").click();
+      await plan.locator("[data-plan-done], [data-plan-error]").waitFor({ timeout: 60_000 });
+      return (await plan.locator("[data-plan-done], [data-plan-error]").innerText()).replace(/\s+/g, " ").trim();
+    };
+    const linked = (id) => sql(`select coalesce(string_agg(l.sku || '=' || l.state || case when l.sku = v.sku then '' else ' WRONG' end, ' ' order by l.sku), 'none') from shopify_variant_links l join variants v on v.id = l.variant_id where v.product_id = '${id}'`);
+
+    // Not without the permission.
+    store.scopes = ALL_SCOPES.filter((scope) => scope !== "write_products");
+    await open();
+    await press(page(), "Test the connection (read only)");
+    // (As right after an update: the test was made before this permission was
+    // asked for, so it did not say it is missing.)
+    sql(`update shopify_state set \\"check\\" = \\"check\\" - 'missing'`);
+    await open();
+    const ticks = await page().locator("[data-shopify-scopes] [data-scope]").evaluateAll((all) => all.filter((one) => one.dataset.granted !== "true").map((one) => one.dataset.scope).join(" "));
+    check("shopify: a permission that is new in the ERP shows as missing before the next test, not as given", ticks === "write_products", ticks);
+    await show(hoodie);
+    const refused = (await plan.locator("[data-plan-blocks]").innerText()).trim();
+    check("shopify new product: without the permission it says which one is missing, and can't be pressed",
+      refused.includes("write_products") && !refused.includes("write_files") && (await plan.locator("[data-plan-make]").isDisabled()) && asked().length === 0, refused);
+    store.scopes = ALL_SCOPES;
+    await open();
+    await press(page(), "Test the connection (read only)");
+
+    // The colour of a photo is chosen on the photo.
+    await boss.goto(BASE + "/inventory/" + hoodie);
+    await main.locator('[data-gallery-thumbs] button[title*="Gallery"]').last().click();
+    await main.locator("[data-media-color]").selectOption("Navy");
+    const marked = await until(`select color from product_media where product_id = '${hoodie}' and url like '%navy.jpg'`, "Navy", 10);
+    const beforeIt = sql("select inventory_mode || '|' || (approved_at is not null) from shopify_state");
+    await show(hoodie);
+    const shown = {
+      price: await plan.locator("[data-plan-price]").innerText(),
+      colors: await plan.locator("[data-plan-color]").evaluateAll((all) => all.map((one) => `${one.dataset.planColor}:${one.dataset.photo}`).join(" ")),
+      skus: await plan.locator("[data-plan-skus] li").evaluateAll((all) => all.map((one) => one.lastElementChild.textContent).join(" ")),
+      prices: await plan.locator("[data-plan-skus] [data-sku-price]").evaluateAll((all) => all.map((one) => one.textContent).join(" ")),
+      about: (await plan.locator("[data-plan-category]").innerText()) + " / " + (await plan.locator("[data-plan-description]").innerText()).replace(/\s+/g, " "),
+      notes: await plan.locator("[data-plan-notes]").innerText(),
+      sent: asked().length,
+    };
+    check("shopify new product: first it shows what will be made (price, a photo for each color, the ERP's own SKUs, the text customers read), sending nothing",
+      marked === "Navy" && shown.price.includes("149.00") && shown.colors === "Navy:yes Black:yes" && shown.skus === "SHPN-NAV-L SHPN-NAV-M SHPN-BLA-L SHPN-BLA-M" &&
+        shown.prices === "149.00 149.00 149.00 149.00" && shown.about === "Hoodies / Heavy cotton & warm Customers read this in the store." &&
+        shown.notes.includes("2, 3 or 4 pieces") && !shown.notes.includes("already has a product") && shown.sent === 0, JSON.stringify(shown) + marked);
+
+    // Somebody changes it while the pop-up is open: what was not shown is not
+    // sent. (Pieces may move: the latest number goes.)
+    sql("update variants set price = 99 where sku = 'SHPN-NAV-L'");
+    const changed = await make();
+    check("shopify new product: changed since it was shown, nothing is sent and it says to look again",
+      changed.includes("was changed meanwhile") && asked().length === 0 && linked(hoodie) === "none", changed);
+    sql("update variants set price = 149 where sku = 'SHPN-NAV-L'");
+    await show(hoodie);
+    const answered = await make();
+    const input = asked()[0]?.vars.input ?? {};
+    const files = (input.files ?? []).map((f) => f.originalSource.split("/").pop() + ":" + f.alt).join(" | ");
+    const pieces = (input.variants ?? []).map((v) => `${v.sku}/${v.optionValues.map((o) => o.name).join("-")}/${v.price}/${v.inventoryQuantities[0].quantity}/${v.file?.originalSource.split("/").pop()}`).join(" ");
+    check("shopify new product: made as a draft, with the same SKUs, the price, the pieces on the shelf, and each color's own photo",
+      asked().length === 1 && input.status === "DRAFT" && input.title === "Shopify New Hoodie" && input.descriptionHtml === "<p>Heavy cotton &amp; warm</p>" &&
+        JSON.stringify(input.productOptions.map((o) => [o.name, o.values.map((v) => v.name)])) === '[["Color",["Navy","Black"]],["Size",["M","L"]]]' &&
+        input.variants.every((v) => v.inventoryItem.tracked === true && v.inventoryPolicy === "DENY" && v.inventoryQuantities[0].locationId === LOC1) &&
+        pieces === "SHPN-NAV-L/Navy-L/149.00/1/navy.jpg SHPN-NAV-M/Navy-M/149.00/2/navy.jpg SHPN-BLA-L/Black-L/149.00/3/black.jpg SHPN-BLA-M/Black-M/149.00/4/black.jpg" &&
+        files === "black.jpg:Shopify New Hoodie, Black | navy.jpg:Shopify New Hoodie, Navy | back.jpg:Shopify New Hoodie",
+      [answered, pieces, files].join(" / "));
+    check("shopify new product: its sizes and colors are linked at once, and what was approved before stays approved",
+      answered.includes("as a draft") && answered.includes("tick Online Store") && linked(hoodie) === "SHPN-BLA-L=approved SHPN-BLA-M=approved SHPN-NAV-L=approved SHPN-NAV-M=approved" &&
+        sql("select inventory_mode || '|' || (approved_at is not null) from shopify_state") === beforeIt && beforeIt === "live|true" &&
+        sql(`select count(*) from audit_log where product_id = '${hoodie}' and action = 'product.shopify_created'`) === "1",
+      [answered, linked(hoodie), beforeIt].join(" / "));
+    await boss.keyboard.press("Escape");
+    await main.locator("[data-open-in-shopify]").waitFor();
+    const there = [...store.products.values()][0];
+    check("shopify new product: the page then opens it in Shopify, and the button to create it is gone",
+      (await main.locator("[data-open-in-shopify]").getAttribute("href")) === `https://admin.shopify.com/store/${SHOP.split(".")[0]}/products/${there.id.split("/").pop()}` && (await opener.count()) === 0);
+    sql("update variants set stock = 9 where sku = 'SHPN-NAV-L'");
+    await open();
+    await press(page(), "Run now");
+    const follows = store.levels.get(there.variants[0].inventoryItem.id).available;
+    check("shopify new product: from then on its stock follows the ERP", follows === 9, String(follows));
+
+    // A color that holds nothing is taken off: its link goes, the others stay.
+    // (Brought to 0 only now: the store hears of it first.)
+    const black = there.variants.filter((v) => v.sku.startsWith("SHPN-BLA-")).map((v) => v.inventoryItem.id);
+    const had = black.map((id) => store.levels.get(id).available).join("+");
+    sql(`update variants set stock = 0 where sku like 'SHPN-BLA-%'`);
+    await boss.goto(BASE + "/inventory/" + hoodie);
+    await main.locator('[data-remove-option="color"][aria-label="Remove the color Black"]').first().click({ force: true });
+    await boss.locator("[data-ask-yes]").click();
+    const left = await until(`select count(*) from variants where product_id = '${hoodie}'`, "2", 15);
+    const said = (await main.locator("[data-shopify-note]").innerText()).replace(/\s+/g, " ");
+    check("shopify new product: a color removed from the ERP is unlinked, and it says to remove it in Shopify too",
+      left === "2" && linked(hoodie) === "SHPN-NAV-L=approved SHPN-NAV-M=approved" && said.includes('"Black" was removed from the ERP but is still in Shopify: remove it') &&
+        had === "3+4" && black.every((id) => store.levels.get(id).available === 0) &&
+        sql(`select count(*) from product_media where product_id = '${hoodie}' and color = 'Black'`) === "0" &&
+        sql("select count(*) from shopify_variant_links where sku like 'SHPN-BLA-%' and state = 'unmatched' and variant_id is null") === "2", [left, linked(hoodie), said, had].join(" / "));
+    // "Done" clears what was read, not what was added since.
+    sql(`update products set shopify_note = shopify_note || ' And this.' where id = '${hoodie}'`);
+    await main.locator("[data-shopify-note] button").click();
+    await main.locator("[data-shopify-note]", { hasText: "And this." }).waitFor();
+    await main.locator("[data-shopify-note] button").click();
+    await main.locator("[data-shopify-note]").waitFor({ state: "detached" });
+    check("shopify new product: Done clears the note that was read, not what was added to it since", sql(`select coalesce(shopify_note, 'none') from products where id = '${hoodie}'`) === "none");
+
+    // A color typed anew in the table takes its photo along.
+    const table = main.locator("form").filter({ has: boss.locator('input[name^="color:"]') });
+    await main.locator("details", { hasText: "Prices, SKUs" }).first().evaluate((one) => (one.open = true)).catch(() => {});
+    for (const box of await table.locator('input[name^="color:"]').all()) await box.fill("Dark Navy");
+    await table.locator("button[type=submit]").first().click();
+    const photo = await until(`select color from product_media where product_id = '${hoodie}' and url like '%navy.jpg'`, "Dark Navy", 10);
+    check("shopify new product: a color renamed in the table keeps its photo", photo === "Dark Navy", photo);
+
+    // Not liked: deleted in the store, loaded again, and made again. What an
+    // Owner approved for the other products stays.
+    store.products.delete(there.id);
+    store.variants = store.variants.filter((v) => v.product.id !== there.id);
+    await open();
+    const loaded = await press(page(), "Load from Shopify (read only)");
+    const unlinked = linked(hoodie);
+    const stays = sql("select inventory_mode || '|' || (approved_at is not null) from shopify_state");
+    const gone = await page().locator("[data-shopify-show=look] [data-count]").innerText();
+    await show(hoodie);
+    const again = await make();
+    check("shopify new product: deleted in the store, it can be made again, and sending stays on for the other products",
+      loaded.includes("2 are no longer in the store") && unlinked === "none" && stays === beforeIt && again.includes("as a draft") && asked().length === 2 &&
+        linked(hoodie) === "SHPN-NAV-L=approved SHPN-NAV-M=approved" &&
+        sql("select count(*) from shopify_variant_links where note = 'No longer in the store.' and state = 'unmatched'") === "4", [loaded, unlinked, stays, gone, again, linked(hoodie)].join(" / "));
+
+    // The answer is lost on the way: found in the store, not made again.
+    const lost = madeNew("Trousers", "SHPNT", [["Grey", "GRE"]], ["S", "M"], [["grey.jpg", "Main photo", "Grey"]]);
+    store.loseProduct = true;
+    const before = store.products.size;
+    await show(lost);
+    const late = await make();
+    check("shopify new product: when Shopify's answer is lost it is looked for there and linked, never made twice",
+      store.products.size === before + 1 && asked().length === 3 && late.includes("as a draft") && linked(lost) === "SHPNT-GRE-M=approved SHPNT-GRE-S=approved", [late, linked(lost), store.products.size].join(" / "));
+
+    // Its links taken back while it sells there: pressed again it is linked as
+    // it is, and does not claim to be a draft. With all of its SKUs changed it
+    // is still known.
+    const trousers = [...store.products.values()].pop();
+    trousers.status = "ACTIVE";
+    const freeIt = () => sql(`update shopify_variant_links set state = 'unmatched', variant_id = null, approved_at = null where sku like 'SHPNT-%'`);
+    freeIt();
+    sql("update variants set sku = replace(sku, 'SHPNT-', 'SHPNX-') where sku like 'SHPNT-%'");
+    await show(lost);
+    const renamed = await make();
+    sql("update variants set sku = replace(sku, 'SHPNX-', 'SHPNT-') where sku like 'SHPNX-%'");
+    await show(lost);
+    const warned = await plan.locator("[data-plan-notes]").innerText();
+    const relinked = await make();
+    check("shopify new product: one that is there from an earlier try is linked as it is, says so, and is known even with other SKUs",
+      renamed.includes("but other SKUs than the ERP has now") && renamed.includes("the tag erp-product-" + lost) && warned.includes('already has a product called "Shopify New Trousers"') &&
+        relinked.includes("Active there") && relinked.includes("was not sent") && !relinked.includes("draft") && asked().length === 3 &&
+        linked(lost) === "SHPNT-GRE-M=approved SHPNT-GRE-S=approved" &&
+        sql(`select count(*) from audit_log where product_id = '${lost}' and action = 'product.shopify_linked'`) === "1", [renamed, warned, relinked].join(" / "));
+    // Never away from another ERP product that an Owner mapped it to.
+    const rival = madeNew("Rival", "SHPNR", [["Grey", "GRE"]], ["S"], []);
+    freeIt();
+    sql(`update shopify_variant_links set state = 'approved', variant_id = (select id from variants where sku = 'SHPNR-GRE-S'), approved_at = now() where sku = 'SHPNT-GRE-S'`);
+    await show(lost);
+    const kept = await make();
+    check("shopify new product: store pieces that are linked to another ERP product stay with it",
+      kept.includes('linked to another ERP product ("Shopify New Rival")') && linked(lost) === "none" && linked(rival).startsWith("SHPNT-GRE-S=approved"), kept);
+    freeIt();
+
+    // One of the same name was added there by hand since the list was loaded.
+    const scarf = madeNew("Scarf", "SHPNS", [["Grey", "GRE"], ["Rest", "RES"]], ["S"], []);
+    sql(`update variants set color = null where sku = 'SHPNS-RES-S'`);
+    store.variants.push({ id: gid("ProductVariant"), sku: null, displayName: "Shopify New Scarf - Default Title", product: { id: gid("Product") }, inventoryItem: { id: gid("InventoryItem") } });
+    await show(scarf);
+    const blank = await plan.locator("[data-plan-notes]").innerText();
+    const newer = await make();
+    await open();
+    await press(page(), "Load from Shopify (read only)");
+    await show(scarf);
+    const pointed = await plan.locator("[data-plan-notes]").innerText();
+    check("shopify new product: one of the same name added in the store since is noticed, and pointed out once the list is loaded",
+      newer.includes('"Shopify New Scarf" was added in Shopify since') && !blank.includes("already has a product") && pointed.includes('already has a product called "Shopify New Scarf"') &&
+        blank.includes('calls them "Standard"') && asked().length === 3 && linked(scarf) === "none", [newer, blank, pointed].join(" / "));
+
+    // The store has these SKUs on a product of its own: nothing is made.
+    const twin = madeNew("Cap", "SHPNC", [["Red", "RED"]], ["S"], []);
+    sql(`update variants set sku = 'SHPT-nope' where product_id = '${twin}'`);
+    await show(twin);
+    const noPhotos = await plan.locator("[data-plan-notes]").innerText();
+    const taken = await make();
+    check("shopify new product: a product in the store that has the same SKUs already is named, and nothing is made",
+      noPhotos.includes("no photos") && taken.includes('"Test Tee"') && taken.includes("Nothing was made") && asked().length === 3 && linked(twin) === "none", taken);
+    sql(`update variants set sku = 'SHPNC-RED-S' where product_id = '${twin}'`);
+
+    // The store takes no photo on a size and color, and can't read one of them.
+    const second = madeNew("Zip Hoodie", "SHPNZ", [["Red", "RED"], ["Blue", "BLU"]], ["S", "M"], [["red.jpg", "Main photo", "Red"], ["blue.jpg", "Gallery", "Blue"], ["broken.jpg", "Gallery", null], ["scan.jfif", "Gallery", null]]);
+    store.noColorPhotos = true;
+    store.badPhoto = "broken";
+    store.remark = "The weight is missing.";
+    await show(second);
+    const types = await plan.locator("[data-plan-notes]").innerText();
+    const withRemark = await make();
+    store.remark = null;
+    const note = await until(`select shopify_note from products where id = '${second}'`, (x) => x.includes("photo"), 25);
+    const zip = [...store.products.values()].pop();
+    const own = zip.variants.map((v) => zip.media.find((m) => m.id === v.mediaId)?.source.split("/").pop()).join(" ");
+    check("shopify new product: colors get their photo afterwards when they can't at once, and a photo Shopify can't use is said on the page",
+      own === "red.jpg red.jpg blue.jpg blue.jpg" && types.includes("JPG, PNG, WebP and GIF files only: scan.jfif") && note.includes("could not use one photo") && linked(second).split(" ").length === 4, [own, note].join(" / "));
+    await boss.goto(BASE + "/inventory/" + second);
+    await main.locator("[data-shopify-note] button").click();
+    await main.locator("[data-shopify-note]").waitFor({ state: "detached" });
+    store.noColorPhotos = false;
+    check("shopify new product: what Shopify says about a product it made all the same is passed on",
+      withRemark.includes("The weight is missing.") && note.startsWith("Shopify made the product, but said: The weight is missing."), withRemark + " / " + note);
+    // One with no colors at all: its photos are looked after too.
+    const bag = madeNew("Bag", "SHPNB", [["", "ONE"]], ["S", "M"], [["broken2.jpg", "Main photo", null]]);
+    sql(`update variants set color = null where product_id = '${bag}'`);
+    await show(bag);
+    await make();
+    const bagNote = await until(`select shopify_note from products where id = '${bag}'`, (x) => x !== "", 25);
+    check("shopify new product: a photo Shopify can't use is said for a product with no colors too", bagNote.includes("could not use one photo"), bagNote);
+    store.badPhoto = null;
+
+    // Staff have no such button.
+    const worker = await signedIn("staff");
+    await worker.context().route(photos + "**", (route) => route.fulfill({ body: pixel, contentType: "image/png" }));
+    await worker.goto(BASE + "/inventory/" + twin);
+    await worker.locator("main:visible [data-gallery]").waitFor();
+    check("shopify new product: Staff have no button for it", (await worker.locator("[data-create-in-shopify]").count()) === 0);
+    await worker.context().close();
+  }
 
   /* ---------- 13. A mapping changed: the approval is taken back ---------- */
   await open("/settings/shopify?show=approved");

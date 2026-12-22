@@ -245,11 +245,12 @@ function Editor({
         variants: rows.flatMap((color) =>
           columns.map((size) => ({ size, color, stock: amountAt(color, size) })),
         ),
-        media: form.media.map(({ url, thumbUrl, kind, tag, fileName }) => ({
+        media: form.media.map(({ url, thumbUrl, kind, tag, color, fileName }) => ({
           url,
           thumbUrl,
           kind,
           tag,
+          color: color ?? null,
           fileName,
         })),
       });
@@ -448,6 +449,14 @@ function Editor({
                 setForm((current) => ({
                   ...current,
                   media: current.media.map((item) => (item.id === id ? { ...item, tag } : item)),
+                }));
+                return null;
+              }}
+              colors={form.colors}
+              onColor={async (id, color) => {
+                setForm((current) => ({
+                  ...current,
+                  media: current.media.map((item) => (item.id === id ? { ...item, color } : item)),
                 }));
                 return null;
               }}

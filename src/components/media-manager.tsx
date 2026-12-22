@@ -19,6 +19,8 @@ export type MediaItem = {
   url: string;
   thumbUrl: string | null;
   tag: string;
+  // The color of the product it shows, if one was chosen.
+  color?: string | null;
   fileName: string | null;
 };
 
@@ -202,10 +204,15 @@ export function MediaManager({
   items,
   onAdd,
   onTag,
+  colors,
+  onColor,
   onRemove,
   onBusy,
   readOnly = false,
 }: {
+  // The product's colors: a photo can be marked as the photo of one of them.
+  colors?: string[];
+  onColor?: (id: string, color: string | null) => Outcome;
   // Only looking: nothing can be added, retagged or deleted.
   readOnly?: boolean;
   mode: MediaMode;
@@ -428,6 +435,27 @@ export function MediaManager({
                   className="max-w-36 cursor-pointer appearance-none rounded-full bg-black/70 px-2.5 py-1 text-[11px] font-semibold text-white outline-none hover:bg-black/85"
                 />
               </div>
+              {onColor && colors && colors.length > 0 && selected.kind === "image" && (
+                <select
+                  aria-label="Color it shows"
+                  title="The color this photo shows (used for the online store)"
+                  data-media-color
+                  value={colors.find((one) => one.toLowerCase() === (selected.color ?? "").toLowerCase()) ?? ""}
+                  disabled={working || readOnly}
+                  onChange={(event) => act(() => onColor(selected.id, event.target.value || null))}
+                  className={
+                    "absolute bottom-2 left-2 max-w-40 cursor-pointer rounded-full px-2.5 py-1 text-[11px] font-semibold outline-none " +
+                    (selected.color ? "bg-black/70 text-white hover:bg-black/85" : "bg-white/90 text-stone-800 shadow hover:bg-white")
+                  }
+                >
+                  <option value="">Which color?</option>
+                  {colors.map((one) => (
+                    <option key={one} value={one}>
+                      {one}
+                    </option>
+                  ))}
+                </select>
+              )}
               <button
                 type="button"
                 hidden={readOnly}
@@ -482,7 +510,7 @@ export function MediaManager({
                 <li key={item.id}>
                   <button
                     type="button"
-                    title={item.fileName ? `${item.tag} — ${item.fileName}` : item.tag}
+                    title={[item.color ? `${item.tag}, ${item.color}` : item.tag, item.fileName].filter(Boolean).join(" — ")}
                     aria-label={`Show ${item.tag}`}
                     aria-pressed={item.id === selected?.id}
                     onClick={() => setSelectedId(item.id)}

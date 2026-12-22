@@ -161,17 +161,18 @@ export async function loadProducts(): Promise<ActionState> {
   const user = await requireOwner();
   try {
     const result = await loadStoreVariants();
-    if (result.gone > 0) await takeBackApproval("variants were removed from the store", user);
     await audit(user, {
       area: "settings",
       action: "shopify.products_loaded",
       subject: "Shopify",
-      summary: `Loaded ${result.store} store variants for mapping`,
+      summary:
+        `Loaded ${result.store} store variants for mapping` +
+        (result.gone ? `; ${result.gone} no longer in the store ${result.gone === 1 ? "was" : "were"} unlinked` : ""),
     });
     pagesChanged();
     const c = result.counts as Record<string, number>;
     return {
-      ok: `Loaded ${result.store} variants: ${c.approved ?? 0} approved, ${c.suggested ?? 0} suggested, ${(c.ambiguous ?? 0) + (c.unmatched ?? 0)} to look at.`,
+      ok: `Loaded ${result.store} variants: ${c.approved ?? 0} approved, ${c.suggested ?? 0} suggested, ${(c.ambiguous ?? 0) + (c.unmatched ?? 0)} to look at.${result.gone ? ` ${result.gone} ${result.gone === 1 ? "is" : "are"} no longer in the store and ${result.gone === 1 ? "is" : "are"} not linked any more.` : ""}`,
     };
   } catch (err) {
     return { error: said(err) };

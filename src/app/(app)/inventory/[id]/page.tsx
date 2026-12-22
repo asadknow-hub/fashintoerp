@@ -29,6 +29,9 @@ import {
 import { requireUser } from "@/lib/auth";
 import { formatDate, formatDateTime, formatMoney, isUuid, orderName, sortSizes, variantLabel } from "@/lib/format";
 import { mediaMode, mediaOffReason } from "@/lib/media";
+import { manages } from "@/lib/roles";
+import { shopifyConfig } from "@/lib/shopify/config";
+import { adminLink } from "@/lib/shopify/products";
 import { itemShares } from "@/lib/order-amount";
 import { getPrefs } from "@/lib/settings";
 import { openOrders, shelfHeld } from "@/lib/shelf";
@@ -126,6 +129,7 @@ export default async function ProductPage({
         url: productMedia.url,
         thumbUrl: productMedia.thumbUrl,
         tag: productMedia.tag,
+        color: productMedia.color,
         fileName: productMedia.fileName,
       })
       .from(productMedia)
@@ -263,8 +267,8 @@ export default async function ProductPage({
   if (!product) notFound();
   // Is any size or color of it linked to the online store? (Then it can be
   // put on or off Shopify.)
-  const [{ count: shopifyLinked }] = await db
-    .select({ count: sql<number>`count(*)::int` })
+  const [{ count: shopifyLinked, page: shopifyProduct }] = await db
+    .select({ count: sql<number>`count(*)::int`, page: sql<string | null>`max(${shopifyVariantLinks.shopifyProductId})` })
     .from(shopifyVariantLinks)
     .innerJoin(variants, eq(variants.id, shopifyVariantLinks.variantId))
     .where(and(eq(variants.productId, id), eq(shopifyVariantLinks.state, "approved")));
@@ -362,7 +366,11 @@ export default async function ProductPage({
           archived: product.archived,
           onShopify: product.onShopify,
           shopifyLinked,
+          shopifyPage: canEdit ? adminLink(shopifyProduct) : null,
+          shopifyNote: product.shopifyNote,
+          canCreate: manages(user.role) && !product.archived && shopifyConfig().ready,
         }}
+        colors={colors.flatMap((color) => (color ? [color] : []))}
         categories={categoryRows.map((row) => row.category!).filter(Boolean)}
         price={{ value: prices.length === 1 ? String(prices[0]) : "", varies: prices.length > 1 }}
         tiers={{

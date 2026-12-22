@@ -9,11 +9,15 @@ Phase one connects the ERP to the online store in two directions:
   tracking; the customer is **not** emailed by Shopify).
 
 Left out on purpose: bringing in old orders, refunds, cancellations (a
-cancellation in Shopify only leaves a notice), and products or prices.
+cancellation in Shopify only leaves a notice), and keeping products and prices
+the same afterwards (a new product can be created in Shopify, see below).
 
-Everything is on the **Settings → Shopify** page (Owners only). Each part is
-switched on by itself, and nothing is ever written to the store until an
-Owner has approved the mappings and the dry-run results.
+Everything is on the **Settings → Shopify** page (Owners only), but for
+**Create in Shopify**, which is on a product's own page. Each part is switched
+on by itself. Stock and fulfillments are sent only after an Owner has approved
+the mappings and the dry-run results. Two things are sent only when an Owner
+presses their button: **Send past orders**, and **Create in Shopify** (one
+draft product).
 
 ## 1. In Shopify: make the app (once)
 
@@ -34,6 +38,7 @@ chat, an email or a ticket**: they go only into Vercel (step 2).
    | `read_inventory`, `write_inventory` | read, then set, the stock at that location |
    | `read_merchant_managed_fulfillment_orders`, `write_merchant_managed_fulfillment_orders` | mark orders as sent, with tracking |
    | `write_orders` | only for "Send past orders" below (add it when you use that page) |
+   | `write_products`, `write_files` | only for **Create in Shopify** on a product (the product, and its photos) |
 
    Leave the *App URL* as it is (the app has no screen in Shopify) and
    **Release** the version.
@@ -109,8 +114,10 @@ Each step reads the store only, unless it says otherwise.
    order import is on: the ERP's stock only counts store sales once their
    orders are imported.)
 
-Any change to a mapping or the location takes the approval back and puts
-live sending back to a dry run, until an Owner approves again. To stop
+Changing a mapping on that page, or the location, takes the approval back and
+puts live sending back to a dry run, until an Owner approves again. (A product
+made with **Create in Shopify** does not, nor do sizes that are gone from the
+store or removed from the ERP: they are only unlinked.) To stop
 everything at once, remove `SHOPIFY_STORE_WRITES` (or switch the modes off).
 
 ## Sending past orders to Shopify (for an app such as Zoko)
@@ -139,6 +146,44 @@ store as finished sales (dated as they were taken, paid, fulfilled).
 - A fault on the way (answer lost) is not repeated blindly: the next try first
   looks for the tag in Shopify and takes the order if it is already there.
 - These orders will appear in the store's sales reports and customer list.
+
+## Creating a new product in Shopify
+
+A product made in the ERP that the store does not have yet: open it in the ERP
+and press **Create in Shopify** (Owner / System Admin only).
+
+- First a pop-up shows what will be made: name, price, sizes, colors with
+  their photo, pieces, category, brand, the description (**customers read it
+  in the store**), and every SKU with its price (**the same as in the ERP**).
+  Nothing is sent until **Create the draft** is pressed, and nothing at all if
+  the product was changed since it was shown.
+- **It is made as a draft**: no customer sees it. Press **Open in Shopify** on
+  the product's page, look it over, set it to *Active* there and tick
+  *Online Store* under *Publishing*. (*Active* alone does not put it on the
+  website.)
+- **A photo for each color:** on the photo (product page or Add product),
+  choose **Which color?**. The main photo comes first. Videos are
+  not sent, nor photos that are not JPG, PNG, WebP or GIF. Shopify fetches the photos in the next minute; if it can't use
+  one, a note says so on the product's page.
+- **Linked at once:** each size and color is linked to the one made from it, so
+  its stock follows the ERP (when sending stock is live) and its orders come in
+  right. The approval of the other mappings is not taken back.
+- **Never twice:** if the store already has a product with one of these SKUs,
+  nothing is made and that product is named. One with the same name but other
+  SKUs is pointed out first (if it was added there since the list was last
+  loaded, nothing is made either: **Load from Shopify** first). If Shopify's answer is lost, the product is looked
+  for there (by its tag `erp-product-…`) and linked as it is.
+- **To start over:** delete the draft in Shopify, press **Load from Shopify** on
+  Settings → Shopify (it is unlinked then; the other products are not
+  touched), and create it again.
+- Not sent: the prices for 2, 3 or 4 pieces, and the cost. Later changes to the
+  name, price, SKUs or photos are not sent either: change them in both places.
+  Sizes and colors added later are to be added in Shopify too, then loaded and
+  approved on Settings → Shopify. (Approving a mapping puts live sending back to
+  a dry run until an Owner approves it again.)
+- Needs the permissions **`write_products`** and **`write_files`** (a new
+  version of the app, approved on the store), then **Test the connection**.
+  Also needs `SHOPIFY_STORE_WRITES=on`.
 
 ## Who owns what
 
