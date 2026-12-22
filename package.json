@@ -11,7 +11,7 @@
     "db:migrate": "tsx scripts/migrate.ts",
     "db:restore": "tsx scripts/restore.ts",
     "typecheck": "tsc --noEmit",
-    "vercel-build": "tsx scripts/migrate.ts && next build"
+    "vercel-build": "tsx scripts/migrate.ts && tsx scripts/add-prepared.ts && next build"
   },
   "dependencies": {
     "@fontsource-variable/plus-jakarta-sans": "^5.3.0",

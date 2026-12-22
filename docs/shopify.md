@@ -185,6 +185,10 @@ and press **Create in Shopify** (Owner / System Admin only).
   version of the app, approved on the store), then **Test the connection**.
   Also needs `SHOPIFY_STORE_WRITES=on`.
 
+A product prepared with its photos in `scripts/prepared` is added to the ERP by
+the update that brings it (`scripts/add-prepared.ts`), once, without pieces or
+cost. It reaches the store like any other: with the button.
+
 ## Products whose customers choose a print
 
 A plain piece that is printed after the order comes in (a hoodie, say): the

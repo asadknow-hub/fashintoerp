@@ -27,6 +27,7 @@ import { audit, productSubject } from "@/lib/audit";
 import { requireUser } from "@/lib/auth";
 import { amount, isUuid, optional, text, variantLabel, wholeNumber } from "@/lib/format";
 import { inFolder, isOurUrl, removeFile, sameStore } from "@/lib/media";
+import { code, productCode, skuFor } from "@/lib/sku";
 import { ownAddress } from "@/lib/own-address";
 import { openOrders, shelfHeld } from "@/lib/shelf";
 import { cleanTag } from "@/lib/media-rules";
@@ -38,30 +39,6 @@ import { changeStock, putBackDamaged, StockError } from "@/lib/stock";
 // Admin. Staff can look at them, and can save a fresh count of the shelf for
 // an Owner to use; everything else here is refused for them.
 const NOT_FOR_STAFF = { error: "Only an Owner or the System Admin can do this." };
-
-const code = (value: string, length: number) =>
-  value
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, "")
-    .slice(0, length);
-
-// A short code made from the product's name, e.g. "Linen Shirt" → LINSHI.
-function productCode(name: string) {
-  const words = name.split(/\s+/).filter(Boolean);
-  const made =
-    words.length > 1
-      ? words
-          .slice(0, 3)
-          .map((w) => code(w, 3))
-          .join("")
-      : code(name, 6);
-  return made || "ITEM";
-}
-
-// The SKU of one size and color: the product's code plus the color and size.
-function skuFor(base: string, size: string | null, color: string | null) {
-  return [base, color && code(color, 3), size && code(size, 4)].filter(Boolean).join("-");
-}
 
 // Makes sure a SKU isn't already used by adding -2, -3… when needed.
 async function uniqueSku(base: string, taken: Set<string>) {

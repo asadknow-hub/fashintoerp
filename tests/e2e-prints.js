@@ -6,6 +6,7 @@
 const { chromium } = require("playwright");
 const { execSync } = require("child_process");
 const crypto = require("crypto");
+const path = require("path");
 const BASE = process.env.BASE ?? "http://localhost:3000";
 const results = [];
 const check = (name, ok, detail = "") => {
@@ -336,6 +337,35 @@ const ALL = "GZM SND QMR SNW VLT FSWF KHR HZE XYM DNE";
   check("prints: …and when the size is changed then", linesOf(order) === "PRHT-BLA-M:1:SND PRHT-BLA-S:1:HZE", linesOf(order) + " / " + kinds.join(","));
   // (Left on, for the safety copy: a product with prints, and orders with them.)
   sql(`update products set printed = true where id = '${product}'`);
+
+  /* ---------- A product prepared with its photos (scripts/add-prepared.ts) ---------- */
+  {
+    const HOODIE = "6b0f3a52-7c1e-4d0b-9a44-2f5f0c8e1d10";
+    const DATABASE = "postgres://erp:erp@127.0.0.1:5432/fashinto";
+    const update = () =>
+      execSync("npx tsx scripts/add-prepared.ts", { cwd: path.join(__dirname, ".."), env: { ...process.env, DATABASE_URL: DATABASE, BLOB_READ_WRITE_TOKEN: "" } }).toString().trim();
+    sql(`delete from products where id = '${HOODIE}'`);
+    const first = update();
+    await boss.goto(BASE + "/inventory/" + HOODIE);
+    await flip(boss).waitFor();
+    const main = boss.locator("main:visible");
+    const pictures = await main.locator("[data-gallery-thumbs] img").evaluateAll((all) => Promise.all(all.map((one) => one.decode().then(() => one.naturalWidth > 0, () => false))));
+    const made = sql(`select count(*) || ' ' || count(distinct color) || ' ' || count(distinct size) || ' ' || min(price) || ' ' || max(price) || ' ' || sum(stock) || ' ' || sum(cost) from variants where product_id = '${HOODIE}'`);
+    check("prepared: the update adds it with its colors, sizes, price and prints, no pieces and no cost",
+      first === "Added Graphic Hoodie." && made === "30 6 5 110.00 110.00 0 0.00" && (await flip(boss).getAttribute("data-printed")) === "yes" && (await flat(main)).includes("Graphic Hoodie"), first + " / " + made);
+    const marked = sql(`select string_agg(tag || ' ' || color, ', ' order by created_at) from product_media where product_id = '${HOODIE}'`);
+    check("prepared: it has a photo for each color, the first one as its main photo",
+      pictures.length === 6 && pictures.every(Boolean) && marked === "Main photo Black, Gallery Gray, Gallery Navy, Gallery Blue, Gallery Green, Gallery Maroon", pictures.join() + " / " + marked);
+    sql(`update products set name = 'Printed Hoodie', archived = true where id = '${HOODIE}'`);
+    const second = update();
+    check("prepared: it is never added twice, also when it was renamed or archived since", second === "" && sql("select count(*) from products where name in ('Graphic Hoodie', 'Printed Hoodie')") === "1", second);
+    sql(`delete from products where id = '${HOODIE}'`);
+    sql("insert into products (name) values (' graphic hoodie')");
+    const third = update();
+    check("prepared: one added by hand is left alone", third === "" && sql("select count(*) from products where lower(name) like '%graphic hoodie%'") === "1", third);
+    sql("delete from products where name = ' graphic hoodie'");
+    sql(`delete from audit_log where product_id = '${HOODIE}'`);
+  }
 
   check("prints: no errors on the pages", errors.length === 0, errors.slice(0, 3).join(" | "));
   await browser.close();
