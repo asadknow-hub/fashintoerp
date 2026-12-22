@@ -128,8 +128,11 @@ export async function OrdersBoard({
       select to_char((min(created_at) at time zone ${timezone})::date, 'YYYY-MM-DD') as first
       from orders where exchange_of_id is null`),
     // The parcels Delivery Status says were delivered in this time.
-    db.execute<{ all: number; swaps: number }>(sql`
-      select count(*)::int as "all", (count(*) filter (where orders.exchange_of_id is not null))::int as swaps
+    db.execute<{ all: number; swaps: number; back: number }>(sql`
+      select count(*)::int as "all", (count(*) filter (where orders.exchange_of_id is not null))::int as swaps,
+        -- (…and the ones that arrived in this time and were sent back later)
+        (select count(*)::int from orders r where r.status = 'returned' and r.delivered_at is not null
+          and ${within(sql`r.delivered_at`, since, until)}) as back
       from orders
       where orders.status = 'delivered'
         and ${days.since ? sql`${actionDay(timezone)} >= ${days.since}::date` : sql`true`}
@@ -283,6 +286,8 @@ export async function OrdersBoard({
             Delivery Status shows <b>{few(parcels.all, "parcel", "parcels")} delivered</b> for the same days. It counts parcels on
             the day they arrived ({few(parcels.all - parcels.swaps, "customer order", "customer orders")} +{" "}
             {few(parcels.swaps, "exchange parcel", "exchange parcels")}); this board counts orders on the day they were taken.
+            {parcels.back > 0 &&
+              ` ${few(parcels.back, "more parcel", "more parcels")} arrived in these days and ${parcels.back === 1 ? "was" : "were"} sent back later: Delivery Status has ${parcels.back === 1 ? "it" : "them"} under Return.`}
           </p>
         )}
       </div>

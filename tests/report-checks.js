@@ -90,7 +90,23 @@ module.exports = async function reportChecks({ page, BASE, check, sql, label }) 
     say("overview: accepted statements not paid yet, with their money", many === 0 ? (await need.count()) === 0 : near(num(await need.innerText()), unpaid) && (await need.innerText()).includes(`on ${many} accepted statement`), `${many} / ${unpaid}`);
   }
 
+  // Stock: what all of it cost, and the part of the bills not paid yet.
+  {
+    const line = async (name) => num(await main.locator("dl a", { hasText: name }).locator("dd").innerText());
+    const all = n("select coalesce(sum(total_cost), 0) from stock_purchases");
+    const left = n("select coalesce(sum(greatest(p.total_cost - coalesce((select sum(t.amount) from transactions t where t.stock_purchase_id = p.id), 0), 0)), 0) from stock_purchases p");
+    say("overview: what the stock bought cost, and what is still to pay for it", near(await line("Stock bought, at cost"), all) && near(await line("Still to pay for it"), left), `${await line("Stock bought, at cost")} / ${all}, ${await line("Still to pay for it")} / ${left}`);
+  }
+  // The parcels delivered are the customers' orders and the exchanges.
+  if (bridge.sales >= 0.005) {
+    const parcels = n("select count(*) from orders where delivered_at is not null and status in ('delivered', 'returned')");
+    const swaps = n("select count(*) from orders where delivered_at is not null and status in ('delivered', 'returned') and exchange_of_id is not null");
+    const said = await flat(main.locator('[data-sum="sales"] dt'));
+    say("overview: the parcels delivered, with how many of them are exchanges", said.includes(`${parcels} ${parcels === 1 ? "parcel" : "parcels"}`) && (swaps === 0 || said.includes(`(${parcels - swaps} ${parcels - swaps === 1 ? "order" : "orders"} + ${swaps} ${swaps === 1 ? "exchange" : "exchanges"})`)), `${said} / ${parcels} ${swaps}`);
+  }
+
   /* ---------- the board at the top: every order counted once ---------- */
+  let returnsOnBoard = 0;
   {
     // Every order as the database holds it, and what became of it, worked
     // out here on its own: an exchange's new order is never an order; it
@@ -123,6 +139,7 @@ module.exports = async function reportChecks({ page, BASE, check, sql, label }) 
     const shown = { total: await cardOf("total"), cancelled: await cardOf("cancelled"), exchanged: await cardOf("exchanged"), returned: await cardOf("returned") };
     const exchanges = all.filter((one) => one.of).length;
     say("board: Total Orders is every order a customer placed, with no exchange order among them", same(shown.total, sums.total) && shown.total[0] === all.length - exchanges, `${JSON.stringify(shown.total)} / ${JSON.stringify(sums.total)} of ${all.length} with ${exchanges} exchange orders`);
+    returnsOnBoard = shown.returned[0];
     say("board: cancelled, exchanged and returned orders are what the database holds", same(shown.cancelled, sums.cancelled) && same(shown.exchanged, sums.exchanged) && same(shown.returned, [sums.returned[0] + sums.both[0], sums.returned[1] + sums.both[1]]), JSON.stringify(shown) + " / " + JSON.stringify(sums));
     // The picture of sets: every order is in one place only, and the
     // places add up to the total, to the order.
@@ -146,6 +163,8 @@ module.exports = async function reportChecks({ page, BASE, check, sql, label }) 
     const swapped = n("select count(*) from orders where status = 'delivered' and exchange_of_id is not null");
     const why = parcels ? await flat(board.locator("[data-genius-parcels]")) : "";
     say("board: it says how the number on Delivery Status is made up", parcels === 0 || why.startsWith(`Delivery Status shows ${parcels} ${parcels === 1 ? "parcel" : "parcels"} delivered for the same days. It counts parcels on the day they arrived (${parcels - swapped} customer ${parcels - swapped === 1 ? "order" : "orders"} + ${swapped} exchange ${swapped === 1 ? "parcel" : "parcels"})`), `${parcels} ${swapped} ${why}`);
+    const later = n("select count(*) from orders where status = 'returned' and delivered_at is not null");
+    say("board: it says how many more arrived and were sent back later", parcels === 0 || later === 0 ? !why.includes("sent back later") : why.includes(`${later} more ${later === 1 ? "parcel" : "parcels"} arrived in these days and ${later === 1 ? "was" : "were"} sent back later`), `${later} ${why}`);
     // The chart: each row adds up to its sum, and the rows to every order.
     const rows = {};
     for (const key of ["delivered", "exchanged", "returned", "cancelled", "open"]) {
@@ -221,9 +240,12 @@ module.exports = async function reportChecks({ page, BASE, check, sql, label }) 
   }
   say("orders: each step of what became of them is right", wrong.length === 0, wrong.join(", "));
   say("orders: the steps add up to the orders taken", funnel === received, `${funnel} / ${received}`);
-  const swaps = n("select count(*) from orders where exchange_of_id is not null");
+  const swaps = n("select count(*) from orders where exchange_of_id is not null and status <> 'cancelled'");
   say("orders: exchanges are counted apart", (await tile("orders", "exchanges")) === swaps, swaps);
   say("orders: sales that stand match the overview", near(await tile("orders", "sales"), overview.sales), `${await tile("orders", "sales")} / ${overview.sales}`);
+  // The same returns as on the board: the orders sent back, or whose exchange was.
+  const rate = await flat(main.locator('[data-rate="return"]'));
+  say("orders: the orders returned after delivery are the board's returns", Number((/ (\d+) of \d+ delivered$/.exec(rate) || [0, NaN])[1]) === returnsOnBoard, `${rate} / ${returnsOnBoard}`);
   const cityFoot = await foot("cities");
   const cityRows = (await main.locator('[data-report-table="cities"] tbody tr [data-label="Orders"]').allInnerTexts()).reduce((sum, text) => sum + Number(text.trim()), 0);
   say("orders: the cities add up to the orders taken", cityRows === received, `${cityRows} / ${received} ${cityFoot.join("|")}`);
@@ -241,8 +263,10 @@ module.exports = async function reportChecks({ page, BASE, check, sql, label }) 
   const rows = main.locator('[data-report-table="products"] tbody tr[data-row]');
   const column = async (name) => (await rows.locator(`[data-label="${name}"]`).allInnerTexts()).map((text) => num(text) || 0);
   const soldRows = (await column("Sold")).reduce((sum, value) => sum + value, 0);
-  const inStock = (await column("In stock")).reduce((sum, value) => sum + value, 0);
+  const inStock = (await column("In stock now")).reduce((sum, value) => sum + value, 0);
   say("products: the rows add up to the tile", soldRows === sold, `${soldRows} / ${sold}`);
+  const onOrders = Number((/on (\d+) orders?$/.exec(await flat(main.locator('[data-tile="units"]'))) || [0, NaN])[1]);
+  say("products: the pieces were sold on the orders that stand", onOrders === overview.saleOrders && num((await foot("products"))[1]) === overview.saleOrders, `${onOrders} / ${overview.saleOrders} ${(await foot("products"))[1]}`);
   const shelf = n("select coalesce(sum(greatest(v.stock, 0)), 0) from variants v join products p on p.id = v.product_id where p.archived = false");
   say("products: stock in the table is the stock on the shelf", inStock === shelf, `${inStock} / ${shelf}`);
   const sizes = (await main.locator("[data-by-size] [data-share] b").allInnerTexts()).reduce((sum, text) => sum + Number(text.trim()), 0);
@@ -270,6 +294,12 @@ module.exports = async function reportChecks({ page, BASE, check, sql, label }) 
   };
   const backShown = { returned: await tile("returns", "returned"), refused: await tile("returns", "refused"), cancelled: await tile("returns", "cancelled"), exchanges: await tile("returns", "exchanges") };
   say("returns: returned, refused, cancelled and exchanged are counted right", JSON.stringify(back) === JSON.stringify(backShown), JSON.stringify(backShown) + " / " + JSON.stringify(back));
+  // On their way back: what Delivery Status has as not returned yet.
+  const pending = n(`select coalesce(sum(i.quantity), 0) from order_items i join orders o on o.id = i.order_id left join orders f on f.id = i.back_for
+    where i.back_state is null and case when i.back_for is not null then (case when i.back_return then f.returned_at else f.delivered_at end)
+      when o.status = 'returned' then o.returned_at when o.status = 'cancelled' and o.dispatched_at is not null then o.cancelled_at end is not null`);
+  const awaited = num(await main.locator('[data-back-piece="awaited"] dd').first().innerText());
+  say("returns: the pieces on their way back", awaited === pending, `${awaited} / ${pending}`);
   say("returns: refunds are the refunds of the overview", near(await tile("returns", "refunds"), -bridge.refunds), `${await tile("returns", "refunds")} / ${bridge.refunds}`);
   if (await main.locator("[data-back-cost]").count()) {
     const parts = {};
@@ -287,6 +317,10 @@ module.exports = async function reportChecks({ page, BASE, check, sql, label }) 
   say("delivery: parcels sent out is every order that left", (await tile("delivery", "handed")) === handed, `${await tile("delivery", "handed")} / ${handed}`);
   const out = n("select count(*) from orders where status = 'shipped'");
   say("delivery: still on the way is every parcel dispatched and not finished", (await tile("delivery", "out")) === out, out);
+  const long = n("select count(*) from orders where status = 'shipped' and dispatched_at < now() - interval '7 days'");
+  const saidOut = await flat(main.locator('[data-tiles="delivery"] [data-tile="out"]'));
+  const listed = await main.locator("[data-stuck] tbody tr").count();
+  say("delivery: every parcel out for over a week is counted, and the oldest 30 are listed", saidOut.includes(`${long} ${long === 1 ? "has" : "have"} been out over 7 days`) && listed === Math.min(long, 30), `${saidOut} / ${long}, ${listed} listed`);
   const collected = n("select coalesce(sum(cod_amount), 0) from orders where delivered_at is not null and status in ('delivered', 'returned')") - uncollected;
   const companyRows = main.locator('[data-report-table="companies"] tbody tr[data-row]');
   const collectedShown = (await companyRows.locator('[data-label="Collected"]').allInnerTexts()).reduce((sum, text) => sum + num(text), 0);
@@ -335,6 +369,18 @@ module.exports = async function reportChecks({ page, BASE, check, sql, label }) 
   say("people: customers who ordered, and those who ordered more than once", (await tile("people", "buyers")) === buyers && (await tile("people", "twice")) === twice && (await tile("people", "ever")) === buyers, `${await tile("people", "buyers")} / ${buyers}, ${await tile("people", "twice")} / ${twice}`);
   const staffOrders = (await main.locator('[data-report-table="staff"] tbody tr[data-row] [data-label="Orders"]').allInnerTexts()).reduce((sum, text) => sum + Number(text.trim()), 0);
   say("people: the orders of the staff add up to the orders taken", staffOrders === taken, `${staffOrders} / ${taken}`);
+  // Repeat customers, and the orders of the best ones, are those of the Customers page.
+  {
+    const again = await flat(main.locator('[data-tile="repeat"]'));
+    const swapsBy = (await main.locator('[data-report-table="staff"] tbody tr[data-row] [data-label="Exchanges"]').allInnerTexts()).reduce((sum, text) => sum + Number(text.trim()), 0);
+    const returnedBy = (await main.locator('[data-report-table="staff"] tbody tr[data-row] [data-label="Returned"]').allInnerTexts()).reduce((sum, text) => sum + Number(text.trim()), 0);
+    say("people: the staff's exchanges and returns are those of the Orders tab", swapsBy === swaps && returnedBy === returnsOnBoard, `${swapsBy} / ${swaps}, ${returnedBy} / ${returnsOnBoard}`);
+    await page.goto(BASE + "/customers");
+    await main.locator("h1").waitFor();
+    const there = await flat(main);
+    const found = /Repeat customers (\d+) (\d+)% of those who bought/i.exec(there);
+    say("people: repeat customers are those of the Customers page", !found || (again.includes(`${found[1]} of the `) && again.includes(` ${found[2]}% `)), `${again} / ${found && found[0]}`);
+  }
   // Over a week, new customers and returning ones make up everyone who ordered.
   await open("?period=7&tab=people", "[data-report-people]");
   const week = { buyers: await tile("people", "buyers"), fresh: await tile("people", "fresh"), again: await tile("people", "again") };
@@ -351,6 +397,8 @@ module.exports = async function reportChecks({ page, BASE, check, sql, label }) 
   const lowOut = n("select count(*) from variants v join products p on p.id = v.product_id where p.archived = false and v.stock <= v.low_stock_at");
   say("stock: sizes and colors low or out", (await tile("stock", "low")) === lowOut, `${await tile("stock", "low")} / ${lowOut}`);
   const bought = n("select coalesce(sum(total_cost), 0) from stock_purchases");
+  const stillToPay = n("select coalesce(sum(greatest(p.total_cost - coalesce((select sum(t.amount) from transactions t where t.stock_purchase_id = p.id), 0), 0)), 0) from stock_purchases p");
+  say("stock: what is still to pay of it", near(await sumLine("left"), stillToPay), `${await sumLine("left")} / ${stillToPay}`);
   say("stock: what was bought is every batch", near(await sumLine("bought"), bought), `${await sumLine("bought")} / ${bought}`);
 
   /* ---------- a day, a range, and nonsense ---------- */
@@ -379,7 +427,7 @@ module.exports = async function reportChecks({ page, BASE, check, sql, label }) 
       const answer = await page.goto(`${BASE}/reports?${query}&tab=${tab}`);
       await main.locator("[data-report-tabs]").waitFor();
       const text = await main.innerText();
-      if (answer.status() !== 200 || /NaN|undefined|Infinity|went wrong|couldn't be loaded/i.test(text)) broken.push(`${tab} ${query}`);
+      if (answer.status() !== 200 || /NaN|undefined|Infinity|-0\.00|went wrong|couldn't be loaded/i.test(text)) broken.push(`${tab} ${query}`);
     }
   }
   say("every tab opens for every stretch of time, with no broken figure", broken.length === 0, broken.join(", "));

@@ -1,6 +1,17 @@
 import "server-only";
 import { sql } from "drizzle-orm";
 
+// When a piece (order_items as `i`, its order as `o`) started on its way
+// back; nothing while it is still with the customer, or never left.
+export const backSince = sql`case
+        when i.back_for is not null then (
+          select case when i.back_return then f.returned_at else f.delivered_at end
+          from orders f where f.id = i.back_for
+        )
+        when o.status = 'returned' then o.returned_at
+        when o.status = 'cancelled' and o.dispatched_at is not null then o.cancelled_at
+      end`;
+
 // The parcels that come back to us (RTO), one line for each order whose
 // parcel it is: a return, an order cancelled or refused after it left, or
 // the pieces an exchange brings back (they come with the exchange's order).
@@ -23,14 +34,7 @@ export const parcelsBack = sql`
     max(w.back_at) as got_at
   from (
     select coalesce(i.back_for, o.id) as home, i.quantity, i.back_state as state, i.back_at,
-      case
-        when i.back_for is not null then (
-          select case when i.back_return then f.returned_at else f.delivered_at end
-          from orders f where f.id = i.back_for
-        )
-        when o.status = 'returned' then o.returned_at
-        when o.status = 'cancelled' and o.dispatched_at is not null then o.cancelled_at
-      end as since
+      ${backSince} as since
     from order_items i
     join orders o on o.id = i.order_id
     where coalesce(i.back_state, '') <> 'kept'

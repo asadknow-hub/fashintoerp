@@ -15,6 +15,9 @@ import { SortTable } from "./sort-table";
 
 const OWN_RIDERS = "Our own riders";
 
+// How many of the parcels out for over a week are listed.
+const STUCK_SHOWN = 30;
+
 // The delivery companies: how the parcels handed to each one fared, what
 // each one collected and kept, what they still owe, and the parcels that
 // have been out too long.
@@ -47,10 +50,13 @@ export async function DeliveryTab({
   const n = (where: ReturnType<typeof sql>) => sql<number>`(count(*) filter (where ${where}))::int`;
   // A cancelled parcel that had left: refused at the door, or sent back.
   const refused = sql`(${orders.status} = 'cancelled' and (${orders.dispatchedAt} is not null or ${stageOf} in ('opened', 'returned')))`;
+  const lateStatement = sql`${deliveryReceipts.acceptedAt} < now() - interval '${sql.raw(String(LATE_MONEY_DAYS))} days'`;
   // (Both at the very same moment: only one of the two days was known.)
   const timed = sql`(${orders.status} in ('delivered', 'returned') and ${orders.deliveredAt} > ${orders.dispatchedAt})`;
 
-  const [fared, paid, owing, unpaid, [cash], [claims], stuck, uploads, companies] = await Promise.all([
+  const outLong = sql`${orders.status} = 'shipped' and ${orders.dispatchedAt} < now() - interval '7 days'`;
+
+  const [fared, paid, owing, unpaid, [cash], [claims], stuck, [stuckAll], uploads, companies] = await Promise.all([
     // The parcels that went out, by where they stand today.
     db
       .select({
@@ -99,6 +105,9 @@ export async function DeliveryTab({
         company: deliveryCompanies.name,
         statements: sql<number>`count(*)::int`,
         owed: sql<string>`sum(${deliveryReceipts.statedTotal})`,
+        // (accepted that long ago, and the money is still not in)
+        late: sql<number>`(count(*) filter (where ${lateStatement}))::int`,
+        lateMoney: sql<string>`coalesce(sum(${deliveryReceipts.statedTotal}) filter (where ${lateStatement}), 0)`,
       })
       .from(deliveryReceipts)
       .innerJoin(deliveryCompanies, eq(deliveryCompanies.id, deliveryReceipts.companyId))
@@ -129,9 +138,11 @@ export async function DeliveryTab({
       .from(orders)
       .innerJoin(customers, eq(customers.id, orders.customerId))
       .leftJoin(deliveryCompanies, eq(deliveryCompanies.id, orders.deliveryCompanyId))
-      .where(sql`${orders.status} = 'shipped' and ${orders.dispatchedAt} < now() - interval '7 days'`)
+      .where(outLong)
       .orderBy(asc(orders.dispatchedAt))
-      .limit(30),
+      .limit(STUCK_SHOWN),
+    // …and how many there are in all.
+    db.select({ n: sql<number>`count(*)::int` }).from(orders).where(outLong),
     lastUploads(),
     db
       .select({ id: deliveryCompanies.id, name: deliveryCompanies.name })
@@ -192,7 +203,7 @@ export async function DeliveryTab({
   const theyOwe = all.owed - (names.includes(OWN_RIDERS) ? holds : 0);
   const statements = unpaid.reduce((total, row) => total + row.statements, 0);
   const owedOrders = owing.reduce((total, row) => total + row.orders, 0);
-  const late = owing.reduce((total, row) => ({ orders: total.orders + row.late, money: total.money + Number(row.lateMoney) }), { orders: 0, money: 0 });
+  const late = [...owing, ...unpaid].reduce((total, row) => ({ n: total.n + row.late, money: total.money + Number(row.lateMoney) }), { n: 0, money: 0 });
 
   return (
     <div className="space-y-3" data-report-delivery>
@@ -200,9 +211,9 @@ export async function DeliveryTab({
         <Tile name="handed" label="Parcels sent out" value={String(all.parcels)} note={range.label} tone="brand" />
         <Tile name="success" label="Reached the customer" value={pct(all.reached, all.done)} note={`${all.reached} of ${all.done} that are finished`} tone="green" />
         <Tile name="refused" label="Refused at the door" value={String(all.refused)} note={`${pct(all.refused, all.done)} of those finished`} tone={all.refused > 0 ? "rose" : "plain"} />
-        <Tile name="out" label="Still on the way" value={String(all.out)} note={`${stuck.length}${stuck.length === 30 ? "+" : ""} of all parcels out over 7 days`} />
-        <Tile name="owed" label="They still owe you" value={signed(theyOwe)} note={`${few(owedOrders, "order", "orders")}${statements > 0 ? ` and ${few(statements, "statement", "statements")}` : ""} · ${late.orders} over ${LATE_MONEY_DAYS} days (${signed(late.money)})`} tone={late.orders > 0 ? "rose" : "amber"} href="/accounts/receipts" />
-        <Tile name="claims" label="To claim back" value={show(claims.claim)} note={`${few(claims.lines, "statement line", "statement lines")} · ${claims.unpaid} unpaid, ${claims.to_check} to check`} tone={Number(claims.claim) > 0 ? "rose" : "plain"} href="/accounts/receipts" />
+        <Tile name="out" label="Still on the way" value={String(all.out)} note={`Of all parcels, ${few(stuckAll.n, "has", "have")} been out over 7 days`} />
+        <Tile name="owed" label="They still owe you" value={signed(theyOwe)} note={`${few(owedOrders, "order", "orders")}${statements > 0 ? ` and ${few(statements, "statement", "statements")}` : ""}${late.n > 0 ? ` · ${signed(late.money)} of it waiting over ${LATE_MONEY_DAYS} days` : ""}`} tone={late.n > 0 ? "rose" : "amber"} href="/accounts/receipts" />
+        <Tile name="claims" label="To claim back" value={show(claims.claim)} note={`on ${few(claims.lines, "statement line", "statement lines")} · ${few(claims.unpaid, "statement", "statements")} not paid yet, ${claims.to_check} to check`} tone={Number(claims.claim) > 0 ? "rose" : "plain"} href="/accounts/receipts" />
       </Tiles>
 
       <Block title="Each delivery company" subtitle={`Every parcel that went out · ${range.label}`} icon={<Truck />} flush>
@@ -220,9 +231,9 @@ export async function DeliveryTab({
               { label: "Success", align: "center", hint: "Reached, of those that are finished" },
               { label: "Days to deliver", align: "center", hint: "From dispatch to delivery, on average" },
               { label: "Charge", align: "right", hint: "Their average charge for a delivery" },
-              { label: "Collected", align: "right", hint: "COD they collected in this time" },
+              { label: "Collected", align: "right", hint: "What customers paid on their deliveries in this time" },
               { label: "They kept", align: "right", hint: "Their charges in this time" },
-              { label: "Owes now", align: "right", hint: "Not paid to you yet: a company's orders and statements, the cash our riders hold" },
+              { label: "Owes now", align: "right", hint: "Not paid to you yet: a company's orders and statements, the cash our riders hold (without what they say they handed over and nobody confirmed yet)" },
             ]}
             rows={shown.map((row) => ({
               key: row.name,
@@ -279,7 +290,7 @@ export async function DeliveryTab({
         </div>
       </Block>
 
-      <Block title="Out for over a week" subtitle="Dispatched and not delivered yet, the oldest first" icon={<Hourglass />} flush>
+      <Block title="Out for over a week" subtitle={`Dispatched and not delivered yet, the oldest first${stuckAll.n > stuck.length ? ` · the oldest ${stuck.length} of ${stuckAll.n}` : ""}`} icon={<Hourglass />} flush>
         {stuck.length === 0 ? (
           <p className="px-4 pb-4 text-sm text-stone-600" data-stuck-none>
             No parcel has been out for more than 7 days.

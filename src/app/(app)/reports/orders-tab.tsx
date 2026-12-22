@@ -4,9 +4,9 @@ import { Block } from "@/components/ui";
 import { db } from "@/db";
 import { orders } from "@/db/schema";
 import { formatMoney } from "@/lib/format";
-import { countsAsSale, orderAmount, soldAmount, within } from "@/lib/order-amount";
+import { countsAsSale, exchangeCameBack, itemShares, orderAmount, soldAmount, within } from "@/lib/order-amount";
 import type { ReportRange } from "@/lib/report-range";
-import { How, pct, ShareRow, Tile, Tiles } from "./report-ui";
+import { few, How, pct, ShareRow, Tile, Tiles } from "./report-ui";
 import { SortTable } from "./sort-table";
 
 // Hours as people say them: "5 hours", "1.4 days".
@@ -35,13 +35,16 @@ export async function OrdersTab({
   const mine = sql`${orders.exchangeOfId} is null`;
   const n = (where: ReturnType<typeof sql>) => sql<number>`(count(*) filter (where ${mine} and ${where}))::int`;
   const left = sql`${orders.dispatchedAt} is not null`;
+  // Sent back after delivery: the order itself, or the exchange made of it
+  // (the Overview counts both as returned).
+  const cameBack = sql`(${orders.status} = 'returned' or (${orders.status} = 'delivered' and ${exchangeCameBack}))`;
 
   const [[all], [pieces], cities, weekdays] = await Promise.all([
     db
       .select({
         received: n(sql`true`),
         value: sql<string>`coalesce(sum(${orderAmount}) filter (where ${mine}), 0)`,
-        exchanges: sql<number>`(count(*) filter (where not (${mine})))::int`,
+        exchanges: sql<number>`(count(*) filter (where not (${mine}) and ${orders.status} <> 'cancelled'))::int`,
         fresh: n(sql`${orders.status} = 'new'`),
         portal: n(sql`${orders.status} in ('confirmed', 'packed')`),
         shipped: n(sql`${orders.status} = 'shipped'`),
@@ -54,6 +57,7 @@ export async function OrdersTab({
         exchanged: n(sql`${orders.status} = 'delivered' and exists (
           select 1 from orders x where x.exchange_of_id = "orders"."id" and x.status <> 'cancelled'
         )`),
+        swappedBack: n(sql`${orders.status} = 'delivered' and ${exchangeCameBack}`),
         sales: sql<number>`(count(*) filter (where ${countsAsSale}))::int`,
         revenue: sql<string>`coalesce(sum(${soldAmount}) filter (where ${countsAsSale}), 0)`,
         cod: n(sql`${orders.payment} = 'cod'`),
@@ -62,19 +66,18 @@ export async function OrdersTab({
       })
       .from(orders)
       .where(taken),
-    // The pieces on those orders (cancelled ones left out).
+    // The pieces those sales sold, as on the Products tab.
     db.execute<{ pieces: number }>(sql`
-      select coalesce(sum(i.quantity), 0)::int as pieces
-      from order_items i
-      join orders on orders.id = i.order_id
-      where ${and(taken, mine)} and orders.status <> 'cancelled'`),
+      select coalesce(sum(s.quantity), 0)::int as pieces
+      from (${itemShares}) s
+      where s.counts and ${within(sql`s.created_at`, range.since, range.until)}`),
     db
       .select({
         city: sql<string>`coalesce(nullif(trim(${orders.city}), ''), 'No city')`,
         orders: n(sql`true`),
         reached: n(sql`${orders.status} in ('delivered', 'returned')`),
         refused: n(sql`${orders.status} = 'cancelled' and ${left}`),
-        returned: n(sql`${orders.status} = 'returned'`),
+        returned: n(cameBack),
         open: n(sql`${orders.status} in ('new', 'confirmed', 'packed', 'shipped')`),
         revenue: sql<string>`coalesce(sum(${soldAmount}) filter (where ${countsAsSale}), 0)`,
       })
@@ -95,6 +98,7 @@ export async function OrdersTab({
   // Orders that left and are finished one way or the other.
   const finishedOut = all.delivered + returned + all.refused;
   const reached = all.delivered + returned;
+  const sentBack = returned + all.swappedBack;
   const revenue = Number(all.revenue);
   const dayNames = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
   const mostInADay = Math.max(0, ...weekdays.map((row) => row.n));
@@ -106,21 +110,21 @@ export async function OrdersTab({
           name="received"
           label="Orders taken"
           value={String(all.received)}
-          note={`${show(all.value)} to collect · ${all.cod} COD, ${all.received - all.cod} paid before`}
+          note={`worth ${show(all.value)} · ${all.cod} COD, ${all.received - all.cod} paid before`}
           tone="brand"
         />
         <Tile
           name="sales"
           label="Sales that stand"
           value={show(revenue)}
-          note={`${all.sales} ${all.sales === 1 ? "order" : "orders"} not cancelled or returned`}
+          note={`${few(all.sales, "order", "orders")}: cancelled and returned ones left out`}
           tone="green"
         />
         <Tile
           name="average"
           label="Average order"
           value={all.sales > 0 ? show(revenue / all.sales) : "—"}
-          note={all.received - all.cancelledEarly - all.refused > 0 ? `${(pieces.pieces / Math.max(1, all.received - all.cancelledEarly - all.refused)).toFixed(1)} pieces an order` : "no orders"}
+          note={all.sales > 0 ? `${(pieces.pieces / all.sales).toFixed(1)} pieces an order` : "no orders"}
         />
         <Tile
           name="reached"
@@ -164,6 +168,10 @@ export async function OrdersTab({
           <How>
             Orders taken in this time, by where they stand today. An order taken at the end of the
             period may simply not have arrived yet.
+            {all.swappedBack > 0 &&
+              ` ${few(all.swappedBack, "exchanged order was", "exchanged orders were")} sent back in the end: here under Delivered, and counted with the returned ones on the Overview and in the percent beside.`}{" "}
+            In &quot;Sales that stand&quot; an order returned in part counts for what the customer
+            kept, and one whose exchange came back whole does not count.
           </How>
         </Block>
 
@@ -173,7 +181,7 @@ export async function OrdersTab({
               {[
                 ["success", "Reached the customer", pct(reached, finishedOut), `${reached} of ${finishedOut} that left`],
                 ["refusal", "Refused at the door", pct(all.refused, finishedOut), `${all.refused} of ${finishedOut}`],
-                ["return", "Returned after delivery", pct(returned, reached), `${returned} of ${reached} delivered`],
+                ["return", "Returned after delivery", pct(sentBack, reached), `${sentBack} of ${reached} delivered`],
                 ["exchange", "Exchanged", pct(all.exchanged, reached), `${all.exchanged} of ${reached} delivered`],
               ].map(([key, label, value, note]) => (
                 <div key={key} data-rate={key} className="rounded-lg bg-brand-50 px-3 py-2">
@@ -197,7 +205,8 @@ export async function OrdersTab({
             </dl>
             <How>
               A delivery marked from a statement carries the statement&apos;s day, not the hour, so
-              the second figure is to the nearest day.
+              the second figure is to the nearest day. Orders marked as sent and as delivered at the
+              same moment are left out of it: only one of their two days is known.
             </How>
           </Block>
         </div>
@@ -214,7 +223,7 @@ export async function OrdersTab({
                 { label: "Orders", align: "center" },
                 { label: "Reached", align: "center", hint: "Delivered, including those returned afterwards" },
                 { label: "Refused", align: "center", hint: "Sent out and not accepted" },
-                { label: "Returned", align: "center" },
+                { label: "Returned", align: "center", hint: "Sent back after delivery, the order or its exchange" },
                 { label: "Still open", align: "center" },
                 { label: "Success", align: "center", hint: "Reached, of those that left and are finished" },
                 { label: "Sales", align: "right", hint: "What the orders that stand bring in" },

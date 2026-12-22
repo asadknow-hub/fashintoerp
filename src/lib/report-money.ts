@@ -30,6 +30,8 @@ export async function reportMoney({ since, until }: ReportRange, timezone: strin
       .select({
         income: money.income,
         delivered: money.deliveredOrders,
+        // (of them the parcels of an exchange, which are no new orders)
+        swaps: sql<number>`(count(*) filter (where ${money.delivered} and ${orders.exchangeOfId} is not null))::int`,
         returnedSince: money.returnedSince,
         sales: money.sales,
         short: money.short,
@@ -46,14 +48,18 @@ export async function reportMoney({ since, until }: ReportRange, timezone: strin
       .where(money.touched),
     // What the goods cost: the pieces of orders delivered in the period, less
     // the pieces that came back into stock in it. Pieces with no cost
-    // recorded can't be counted and are reported as such.
+    // recorded can't be counted and are reported as such (the same way:
+    // less the ones that came back).
     db.execute<{ out: string; back: string; unknown: number }>(sql`
       select
         coalesce(sum(i.quantity * i.unit_cost) filter (where ${money.delivered}), 0) as out,
         coalesce(sum(i.quantity * i.unit_cost) filter (
           where i.back_state = 'stock' and ${within(sql`i.back_at`, since, until)}
         ), 0) as back,
-        coalesce(sum(i.quantity) filter (where ${money.delivered} and i.unit_cost is null), 0)::int as unknown
+        greatest(coalesce(sum(i.quantity) filter (where ${money.delivered} and i.unit_cost is null), 0)
+          - coalesce(sum(i.quantity) filter (
+            where i.unit_cost is null and i.back_state = 'stock' and ${within(sql`i.back_at`, since, until)}
+          ), 0), 0)::int as unknown
       from order_items i
       join orders on orders.id = i.order_id
       where orders.delivered_at is not null`),
@@ -107,6 +113,7 @@ export async function reportMoney({ since, until }: ReportRange, timezone: strin
   const ownersIn = spentOn("owners-in");
   return {
     delivered: earned.delivered,
+    swaps: earned.swaps,
     returnedSince: earned.returnedSince,
     sales: Number(earned.sales),
     short: Number(earned.short),

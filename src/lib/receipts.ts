@@ -555,7 +555,9 @@ export async function parcelsNotBack(tx: Tx | typeof db = db) {
     days: number;
     kind: string;
   }>(sql`
-    select h.id, h.number, h.tracking_number as ref, c.name as customer, d.name as company,
+    select h.id, h.number, h.tracking_number as ref, c.name as customer,
+      -- (one of our own riders may have it)
+      coalesce(d.name, 'Rider · ' || h.rider_name) as company,
       t.pieces, extract(day from now() - t.since)::int as days,
       case when h.status = 'returned' then 'Return'
            when h.status = 'cancelled' then 'Cancelled after it left'

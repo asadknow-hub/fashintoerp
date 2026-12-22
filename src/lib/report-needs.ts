@@ -35,7 +35,7 @@ export async function reportNeeds(currency: string, timezone: string, stuckHref:
       })
       .from(orders),
     db
-      .select({ items: sql<number>`count(*)::int` })
+      .select({ items: sql<number>`count(*)::int`, products: sql<number>`count(distinct ${products.id})::int` })
       .from(variants)
       .innerJoin(products, eq(products.id, variants.productId))
       .where(and(eq(products.archived, false), lte(variants.stock, variants.lowStockAt))),
@@ -51,10 +51,13 @@ export async function reportNeeds(currency: string, timezone: string, stuckHref:
     waitingForStock(),
     parcelsNotBack(),
     // The cash our own riders have not handed over yet.
-    db.execute<{ holds: string; riders: number }>(sql`
-      select coalesce(sum(c.holds), 0) as holds, count(*)::int as riders
-      from (select collected - handed - waiting - kept as holds from (${riderCashSql}) cash) c
-      where c.holds >= 0.005`),
+    db.execute<{ holds: string; riders: number; waiting: string; givers: number }>(sql`
+      select coalesce(sum(c.holds) filter (where c.holds >= 0.005), 0) as holds,
+        (count(*) filter (where c.holds >= 0.005))::int as riders,
+        -- (…and what they say they gave, and nobody has confirmed yet)
+        coalesce(sum(c.waiting), 0) as waiting,
+        (count(*) filter (where c.waiting >= 0.005))::int as givers
+      from (select waiting, collected - handed - waiting - kept as holds from (${riderCashSql}) cash) c`),
     // What riders did not collect, and nobody said yet what it is.
     db
       .select({
@@ -95,6 +98,12 @@ export async function reportNeeds(currency: string, timezone: string, stuckHref:
     { key: "claims", n: claims.lines, text: `${show(claims.claim)} to claim back on ${few(claims.lines, "statement line", "statement lines")}`, href: "/accounts/receipts" },
     { key: "cash", n: cash.riders, text: `${show(cash.holds)} in cash still with ${few(cash.riders, "rider", "riders")}`, href: "/riders" },
     {
+      key: "handover",
+      n: cash.givers,
+      text: `${few(cash.givers, "rider says", "riders say")} they handed over ${show(cash.waiting)}: confirm that it arrived`,
+      href: "/riders",
+    },
+    {
       key: "short",
       n: short.orders,
       text: `${show(short.missing)} riders did not collect on ${few(short.orders, "order", "orders")}: say if it was a discount or the rider owes it`,
@@ -113,7 +122,7 @@ export async function reportNeeds(currency: string, timezone: string, stuckHref:
       href: "/accounts/payouts#made",
     },
     { key: "refunds", n: owed.orders, text: `${show(owed.unsent)} of refunds still to send to customers (${few(owed.orders, "return", "returns")})`, href: "/orders?status=returned" },
-    { key: "low", n: low.items, text: few(low.items, "size or color is", "sizes or colors are") + " low or out of stock", href: "/inventory?view=low" },
+    { key: "low", n: low.items, text: `${few(low.items, "size or color", "sizes or colors")} of ${few(low.products, "product", "products")} ${low.items === 1 ? "is" : "are"} low or out of stock`, href: "/inventory?view=low" },
   ];
   return {
     lines: lines.filter((line) => line.n > 0) as Need[],

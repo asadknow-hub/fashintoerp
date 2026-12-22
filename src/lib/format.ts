@@ -17,7 +17,9 @@ export function orderOfOwnAwb(typed: string) {
 
 // Money as it is shown everywhere: "AED 1,250.00".
 export function formatMoney(value: string | number | null, currency: string = CURRENCY) {
-  const amount = Number(value ?? 0);
+  // (An amount too small to show, or none taken off, is 0.00 and not -0.00.)
+  const given = Number(value ?? 0);
+  const amount = Math.abs(given) < 0.005 ? 0 : given;
   const number = new Intl.NumberFormat("en", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,

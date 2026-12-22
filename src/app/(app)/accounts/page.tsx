@@ -33,6 +33,9 @@ type PartnerRow = {
   cancelled: number;
   returned: number;
   going: number;
+  // …of them already sent out, and returns of some pieces only.
+  sent: number;
+  part: number;
   brought: string;
   paid_money: string;
   waiting_money: string;
@@ -109,6 +112,8 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
       (count(*) filter (where own and status = 'cancelled'))::int as cancelled,
       (count(*) filter (where own and status in ('delivered', 'returned') and not delivered))::int as returned,
       (count(*) filter (where own and status in ('new', 'confirmed', 'packed', 'shipped')))::int as going,
+      (count(*) filter (where own and status = 'shipped'))::int as sent,
+      (count(*) filter (where own and status = 'returned' and delivered))::int as part,
       coalesce(sum(sold) filter (where delivered), 0) as brought,
       coalesce(sum(greatest(sold - owed, 0)) filter (where delivered and paid), 0) as paid_money,
       coalesce(sum(case when paid then least(owed, sold) else sold end) filter (where delivered), 0) as waiting_money,
@@ -135,6 +140,8 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
     cancelled: add((row) => row.cancelled),
     returned: add((row) => row.returned),
     going: add((row) => row.going),
+    sent: add((row) => row.sent),
+    part: add((row) => row.part),
     brought: add((row) => Number(row.brought)),
     paidMoney: add((row) => Number(row.paid_money)),
     waitingMoney: add((row) => Number(row.waiting_money)),
@@ -142,6 +149,11 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
     charges: add((row) => Number(row.charges)),
   };
   const pct = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 100) : 0);
+  // (A small share with one decimal: 0.6% is not 1%.)
+  const share = (part: number, whole: number) => {
+    const exact = whole > 0 ? (part / whole) * 100 : 0;
+    return exact > 0 && exact < 10 ? exact.toFixed(1) : String(Math.round(exact));
+  };
   const money = (value: number | string) => formatMoney(value, currency);
   const partners = rows.filter((row) => row.kind !== "none");
   // Who did best and worst: only partners with a few orders count, so one
@@ -159,14 +171,15 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
     .filter((row) => row.days !== null && row.delivered >= 2)
     .sort((a, b) => Number(a.days) - Number(b.days))[0];
   const owing = [...partners].sort((a, b) => Number(b.waiting_money) - Number(a.waiting_money))[0];
-  const busiest = partners[0];
+  // (Two with as many orders are both named.)
+  const busiest = partners.filter((row) => row.orders > 0 && row.orders === partners[0].orders);
   const insights: string[] = [];
-  if (busiest)
+  if (busiest.length > 0 && busiest.length <= 3)
     insights.push(
-      `${busiest.name} handled the most orders: ${busiest.orders} of ${total.orders} (${pct(busiest.orders, total.orders)}%).`,
+      `${busiest.map((row) => row.name).join(" and ")} handled the most orders: ${busiest[0].orders}${busiest.length > 1 ? " each" : ""} of ${total.orders} (${pct(busiest[0].orders, total.orders)}%).`,
     );
   if (best && best.delivered > 0)
-    insights.push(`Best delivery rate: ${best.name}, ${pct(best.delivered, best.orders)}% of its orders delivered.`);
+    insights.push(`Most orders delivered and kept: ${best.name}, ${pct(best.delivered, best.orders)}% of its orders.`);
   if (worst && worst.cancelled + worst.returned > 0)
     insights.push(
       `Most cancelled or returned: ${worst.name}, ${pct(worst.cancelled + worst.returned, worst.orders)}% of its orders.`,
@@ -179,7 +192,7 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
     );
   if (total.delivered > 0 && total.charges > 0)
     insights.push(
-      `Delivery costs took ${pct(total.charges, total.brought)}% of the money brought in (${money(total.charges)}).`,
+      `Delivery costs took ${share(total.charges, total.brought)}% of the money brought in (${money(total.charges)}).`,
     );
 
   const before = stepOf(period, -1);
@@ -226,9 +239,9 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
     },
     {
       key: "going",
-      label: "Still on the way",
+      label: "Not delivered yet",
       value: money(total.goingMoney),
-      hint: `${total.going} ${total.going === 1 ? "order" : "orders"} not delivered yet`,
+      hint: `${total.going} ${total.going === 1 ? "order" : "orders"}: ${total.sent} on the way, ${total.going - total.sent} not sent out yet`,
       icon: Truck,
       tone: "bg-indigo-100 text-indigo-700",
     },
@@ -236,7 +249,7 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
       key: "lost",
       label: "Cancelled or returned",
       value: String(total.cancelled + total.returned),
-      hint: `${total.cancelled} cancelled · ${total.returned} returned · ${pct(total.cancelled + total.returned, total.orders)}% of orders`,
+      hint: `${total.cancelled} cancelled · ${total.returned} returned in full · ${pct(total.cancelled + total.returned, total.orders)}% of orders${total.part > 0 ? `. ${total.part} returned in part count as delivered` : ""}`,
       icon: Ban,
       tone: "bg-rose-100 text-rose-700",
     },
@@ -353,9 +366,9 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
                 <tr>
                   <th className="th">Delivered by</th>
                   <th className="th text-right">Orders</th>
-                  <th className="th text-right">Delivered</th>
+                  <th className="th text-right whitespace-nowrap">Delivered and kept</th>
                   <th className="th text-right whitespace-nowrap">Cancelled / returned</th>
-                  <th className="th text-right whitespace-nowrap">On the way</th>
+                  <th className="th text-right whitespace-nowrap">Not delivered yet</th>
                   <th className="th text-right whitespace-nowrap">Brought in</th>
                   <th className="th text-right">Paid</th>
                   <th className="th text-right whitespace-nowrap">Not paid yet</th>
@@ -373,13 +386,13 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
                           ? "Delivery company"
                           : row.kind === "rider"
                             ? "Our rider"
-                            : "Waiting to go out"}
+                            : "No delivery company or rider chosen"}
                       </span>
                     </td>
                     <td data-label="Orders" className="td text-right" data-partner-orders>
                       {row.orders}
                     </td>
-                    <td data-label="Delivered" className="td text-right" data-partner-delivered>
+                    <td data-label="Delivered and kept" className="td text-right" data-partner-delivered>
                       {row.delivered}
                       <span className="block text-xs text-stone-500">{pct(row.delivered, row.orders)}%</span>
                     </td>
@@ -389,8 +402,9 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
                         {pct(row.cancelled + row.returned, row.orders)}%
                       </span>
                     </td>
-                    <td data-label="On the way" className="td text-right">
+                    <td data-label="Not delivered yet" className="td text-right">
                       {row.going}
+                      {row.going > 0 && <span className="block text-xs text-stone-500">{row.sent} on the way</span>}
                     </td>
                     <td data-label="Brought in" className="td text-right font-bold whitespace-nowrap" data-partner-brought>
                       {money(row.brought)}
@@ -415,7 +429,7 @@ export default async function AccountsPage({ searchParams }: PageProps<"/account
                       {money(row.charges)}
                       {row.delivered > 0 && (
                         <span className="block text-xs text-stone-500">
-                          {money(Number(row.charges) / row.delivered)} each
+                          {money(Number(row.charges) / row.delivered)} per order kept
                         </span>
                       )}
                     </td>

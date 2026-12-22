@@ -319,6 +319,7 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
       key: "pending",
       label: "Pending Statements",
       value: String(figures.pending),
+      note: "Money not in yet",
       icon: FileText,
       tone: "bg-brand-50 text-brand",
     },
@@ -326,6 +327,7 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
       key: "received",
       label: "Amount Received",
       value: formatMoney(figures.received, currency),
+      note: "On statements, so far",
       icon: Coins,
       tone: "bg-emerald-50 text-emerald-600",
     },
@@ -333,6 +335,7 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
       key: "awaiting",
       label: "Awaiting Update",
       value: String(onTheWay.length + figures.delivered),
+      note: `${onTheWay.length} not delivered yet, ${figures.delivered} delivered but on no statement`,
       icon: RefreshCw,
       tone: "bg-amber-50 text-amber-600",
     },
@@ -340,6 +343,7 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
       key: "delivered",
       label: "Delivered Orders",
       value: String(settledCount),
+      note: "With no statement money left to ask for",
       icon: CircleCheck,
       tone: "bg-emerald-50 text-emerald-600",
     },
@@ -399,9 +403,10 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
               <span className="block truncate text-xs font-semibold text-stone-600 max-sm:leading-tight max-sm:whitespace-normal">
                 {tile.label}
               </span>
-              <b className="block truncate text-lg leading-tight font-extrabold tabular-nums max-sm:text-base">
+              <b className="block truncate text-lg leading-tight font-extrabold tabular-nums max-sm:text-[15px] max-sm:whitespace-normal">
                 {tile.value}
               </b>
+              <span className="block text-[11px] leading-snug text-stone-500">{tile.note}</span>
             </span>
           </div>
         ))}
@@ -688,7 +693,7 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
               <h2 className="text-base font-bold">Parcels not back yet</h2>
               <p className="text-xs text-stone-600">
                 Sent back over {LATE_PARCEL_DAYS} days ago, and their pieces have still not been
-                marked as received. Ask the delivery company where they are; if they did arrive,
+                marked as received. Ask the delivery company or the rider where they are; if they did arrive,
                 mark them received on the order.
               </p>
             </div>
@@ -700,7 +705,7 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
                   <th className="rounded-l-lg bg-stone-100 px-3 py-2 font-semibold">Order</th>
                   <th className="bg-stone-100 px-3 py-2 font-semibold">Customer</th>
                   <th className="bg-stone-100 px-3 py-2 font-semibold">Why it comes back</th>
-                  <th className="bg-stone-100 px-3 py-2 font-semibold">Delivery company</th>
+                  <th className="bg-stone-100 px-3 py-2 font-semibold">Who has it</th>
                   <th className="bg-stone-100 px-3 py-2 text-center font-semibold">Pieces</th>
                   <th className="rounded-r-lg bg-stone-100 px-3 py-2 text-right font-semibold">Waiting</th>
                 </tr>
@@ -715,7 +720,7 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
                     </td>
                     <td data-label="Customer" className="td">{parcel.customer}</td>
                     <td data-label="Why it comes back" className="td">{parcel.kind}</td>
-                    <td data-label="Delivery company" className="td">{parcel.company ?? "—"}</td>
+                    <td data-label="Who has it" className="td">{parcel.company ?? "—"}</td>
                     <td data-label="Pieces" className="td text-center">{parcel.pieces}</td>
                     <td data-label="Waiting" className="td text-right font-bold whitespace-nowrap text-rose-700">
                       {parcel.days} days

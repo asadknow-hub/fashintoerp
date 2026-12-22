@@ -4,7 +4,7 @@ import { Block } from "@/components/ui";
 import { db } from "@/db";
 import { orders, users } from "@/db/schema";
 import { formatMoney } from "@/lib/format";
-import { countsAsSale, orderAmount, soldAmount, within } from "@/lib/order-amount";
+import { countsAsSale, exchangeCameBack, orderAmount, soldAmount, within } from "@/lib/order-amount";
 import type { ReportRange } from "@/lib/report-range";
 import { How, pct, ShareRow, Tile, Tiles } from "./report-ui";
 import { SortTable } from "./sort-table";
@@ -43,20 +43,26 @@ export async function PeopleTab({ range, currency }: { range: ReportRange; curre
         where ${mine} and ${taken}
         group by orders.customer_id
       ) t`),
-    // Of everyone who ever ordered: how many did so more than once.
-    db.execute<{ customers: number; repeat: number }>(sql`
-      select count(*)::int as customers, (count(*) filter (where t.n > 1))::int as repeat
-      from (select customer_id, count(*) as n from orders where exchange_of_id is null group by 1) t`),
+    // Everyone who ever ordered; how many of them bought (an order that was
+    // not cancelled or returned), and how many did so more than once. The
+    // same count as on the Customers page.
+    db.execute<{ customers: number; bought: number; repeat: number }>(sql`
+      select count(*)::int as customers, (count(*) filter (where t.n > 0))::int as bought, (count(*) filter (where t.n > 1))::int as repeat
+      from (
+        select orders.customer_id, count(*) filter (where ${countsAsSale}) as n
+        from orders where ${mine} group by 1
+      ) t`),
     db.execute<{ id: string; name: string; phone: string | null; orders: number; revenue: string }>(sql`
       select c.id, c.name, c.phone, t.n::int as orders, t.revenue
       from (
-        select orders.customer_id, count(*) as n,
+        select orders.customer_id, count(*) filter (where ${countsAsSale}) as n,
           coalesce(sum(${soldAmount}) filter (where ${countsAsSale}), 0) as revenue
         from orders
         where ${mine} and ${taken}
         group by orders.customer_id
       ) t
       join customers c on c.id = t.customer_id
+      where t.n > 0
       order by t.revenue desc, t.n desc, c.name
       limit 15`),
     db
@@ -68,8 +74,9 @@ export async function PeopleTab({ range, currency }: { range: ReportRange; curre
         reached: sql<number>`(count(*) filter (where ${mine} and ${orders.status} in ('delivered', 'returned')))::int`,
         refused: sql<number>`(count(*) filter (where ${mine} and ${orders.status} = 'cancelled' and ${left}))::int`,
         cancelled: sql<number>`(count(*) filter (where ${mine} and ${orders.status} = 'cancelled' and not (${left})))::int`,
-        returned: sql<number>`(count(*) filter (where ${mine} and ${orders.status} = 'returned'))::int`,
-        exchanges: sql<number>`(count(*) filter (where not (${mine})))::int`,
+        // (the order itself, or the exchange made of it: as on the Overview)
+        returned: sql<number>`(count(*) filter (where ${mine} and (${orders.status} = 'returned' or (${orders.status} = 'delivered' and ${exchangeCameBack}))))::int`,
+        exchanges: sql<number>`(count(*) filter (where not (${mine}) and ${orders.status} <> 'cancelled'))::int`,
       })
       .from(orders)
       .leftJoin(users, eq(users.id, orders.createdBy))
@@ -88,7 +95,7 @@ export async function PeopleTab({ range, currency }: { range: ReportRange; curre
         <Tile name="again" label="Came back" value={String(buyers.again)} note={range.since === null ? "pick a time to see who came back" : `had ordered before · ${buyers.from_again} of the orders`} />
         <Tile name="twice" label="Ordered more than once" value={String(buyers.twice)} note="within this time" />
         <Tile name="ever" label="Customers in all" value={String(ever.customers)} note="everyone who ever ordered" />
-        <Tile name="repeat" label="Repeat customers" value={pct(ever.repeat, ever.customers)} note={`${ever.repeat} ordered more than once, ever`} tone="amber" />
+        <Tile name="repeat" label="Repeat customers" value={pct(ever.repeat, ever.bought)} note={`${ever.repeat} of the ${ever.bought} who ever bought came back for more`} tone="amber" />
       </Tiles>
 
       <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)]">
@@ -112,11 +119,11 @@ export async function PeopleTab({ range, currency }: { range: ReportRange; curre
               <SortTable
                 name="customers"
                 by={2}
-                empty="No customer ordered in this time."
+                empty="No customer bought in this time."
                 columns={[
                   { label: "Customer" },
-                  { label: "Orders", align: "center" },
-                  { label: "Sales", align: "right", hint: "What their orders that stand brought in" },
+                  { label: "Orders", align: "center", hint: "Without cancelled and returned ones" },
+                  { label: "Sales", align: "right", hint: "What those orders are worth, delivered or not yet" },
                 ]}
                 rows={best.map((row) => ({
                   key: row.id,
@@ -143,12 +150,12 @@ export async function PeopleTab({ range, currency }: { range: ReportRange; curre
                 { label: "Taken by" },
                 { label: "Orders", align: "center" },
                 { label: "Share", align: "center", hint: "Of all the orders taken in this time" },
-                { label: "To collect", align: "right", hint: "The COD of those orders" },
-                { label: "Sales", align: "right", hint: "What their orders that stand brought in" },
+                { label: "Worth", align: "right", hint: "All those orders, COD and paid before" },
+                { label: "Sales", align: "right", hint: "Without cancelled and returned orders; delivered or not yet" },
                 { label: "Reached", align: "center", hint: "Delivered, including those returned afterwards" },
                 { label: "Refused", align: "center" },
                 { label: "Cancelled", align: "center", hint: "Before it left" },
-                { label: "Returned", align: "center" },
+                { label: "Returned", align: "center", hint: "Sent back after delivery, the order or its exchange" },
                 { label: "Exchanges", align: "center", hint: "Replacement orders they made" },
               ]}
               rows={staff.map((row) => ({
@@ -168,7 +175,8 @@ export async function PeopleTab({ range, currency }: { range: ReportRange; curre
               }))}
             />
             <How>
-              Each order counts for whoever entered it. A refused or returned order is not
+              Each order counts for whoever entered it. &quot;Sales&quot; leaves out cancelled and returned
+              orders, and includes the ones not delivered yet. A refused or returned order is not
               necessarily their doing; a pattern over many orders is what is worth a look.
             </How>
           </div>

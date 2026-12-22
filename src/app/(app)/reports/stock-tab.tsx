@@ -5,6 +5,7 @@ import { db } from "@/db";
 import { formatMoney } from "@/lib/format";
 import { within } from "@/lib/order-amount";
 import type { ReportRange } from "@/lib/report-range";
+import { stockBought } from "@/lib/stock-bought";
 import { few, How, SumLine, Tile, Tiles } from "./report-ui";
 import { SortTable } from "./sort-table";
 
@@ -26,12 +27,13 @@ export async function StockTab({
   const { since, until } = range;
   const movedIn = within(sql`m.created_at`, since, until);
 
-  const [products, [bought], moved, [thrown], [paid]] = await Promise.all([
+  const [products, [bought], moved, [thrown], paid] = await Promise.all([
     db.execute<{
       id: string;
       name: string;
       units: number;
       cost: string;
+      unknown: number;
       selling: string;
       low: number;
       out: number;
@@ -42,6 +44,7 @@ export async function StockTab({
       select p.id, p.name,
         coalesce(sum(greatest(v.stock, 0)), 0)::int as units,
         coalesce(sum(greatest(v.stock, 0) * v.cost), 0) as cost,
+        coalesce(sum(greatest(v.stock, 0)) filter (where coalesce(v.cost, 0) = 0), 0)::int as unknown,
         coalesce(sum(greatest(v.stock, 0) * v.price), 0) as selling,
         (count(*) filter (where v.stock > 0 and v.stock <= v.low_stock_at))::int as low,
         (count(*) filter (where v.stock <= 0))::int as out,
@@ -63,8 +66,8 @@ export async function StockTab({
       group by p.id
       order by p.name`),
     // What was bought in the period.
-    db.execute<{ batches: number; units: number; cost: string }>(sql`
-      select count(*)::int as batches, coalesce(sum(units), 0)::int as units, coalesce(sum(total_cost), 0) as cost
+    db.execute<{ batches: number; units: number; cost: string; unpriced: number }>(sql`
+      select count(*)::int as batches, (count(*) filter (where total_cost is null))::int as unpriced, coalesce(sum(units), 0)::int as units, coalesce(sum(total_cost), 0) as cost
       from stock_purchases
       where ${within(sql`created_at`, since, until)}`),
     // Every other change to stock in the period, by kind.
@@ -79,8 +82,7 @@ export async function StockTab({
       select coalesce(sum(i.quantity), 0)::int as units, coalesce(sum(i.quantity * i.unit_cost), 0) as cost
       from order_items i
       where i.back_state = 'discarded' and ${within(sql`i.back_at`, since, until)}`),
-    db.execute<{ total: string; units: number }>(sql`
-      select coalesce(sum(total_cost), 0) as total, coalesce(sum(units), 0)::int as units from stock_purchases`),
+    stockBought(),
   ]);
 
   const show = (value: number | string) => formatMoney(value, currency);
@@ -89,6 +91,7 @@ export async function StockTab({
   const total = {
     units: sum((row) => row.units),
     cost: sum((row) => Number(row.cost)),
+    unknown: sum((row) => row.unknown),
     selling: sum((row) => Number(row.selling)),
     low: sum((row) => row.low),
     out: sum((row) => row.out),
@@ -124,11 +127,11 @@ export async function StockTab({
     <div className="space-y-3" data-report-stock>
       <Tiles name="stock">
         <Tile name="units" label="Pieces on the shelf" value={String(total.units)} note={`${products.length} products on sale`} tone="brand" href="/inventory" />
-        <Tile name="cost" label="Worth, at cost" value={show(total.cost)} note="what you paid for what is there" tone="amber" />
-        <Tile name="selling" label="Worth, if all sold" value={show(total.selling)} note={`${show(total.selling - total.cost)} above its cost`} tone="green" />
+        <Tile name="cost" label="Worth, at cost" value={show(total.cost)} note={`at today's cost of each size${total.unknown > 0 ? `. ${few(total.unknown, "piece has", "pieces have")} no cost recorded and count as 0` : ""}`} tone="amber" />
+        <Tile name="selling" label="Worth, if all sold" value={show(total.selling)} note={`${show(total.selling - total.cost)} above its cost${total.unknown > 0 ? ", less in truth: some have no cost" : ""}`} tone="green" />
         <Tile name="low" label="Low or out" value={String(total.low + total.out)} note={`${total.out} sizes or colors out, ${total.low} low`} tone={total.out > 0 ? "rose" : "plain"} href="/inventory?view=low" />
         <Tile name="short" label="Owed to orders" value={String(total.short)} note="pieces sold that are not in stock yet" tone={total.short > 0 ? "rose" : "plain"} href="/orders?status=nostock" />
-        <Tile name="slow" label="Not selling" value={show(slowCost)} note={`${few(slow.length, "product", "products")} with stock, nothing out in ${PACE_DAYS} days`} />
+        <Tile name="slow" label="Not selling" value={show(slowCost)} note={`${few(slow.length, "product", "products")} with stock, nothing sold in ${PACE_DAYS} days`} />
       </Tiles>
 
       <Block title="Every product on the shelf" subtitle="As things stand now · click a heading to sort" icon={<Boxes />} flush>
@@ -142,7 +145,7 @@ export async function StockTab({
               { label: "In stock", align: "center" },
               { label: "Worth at cost", align: "right" },
               { label: "Worth if sold", align: "right" },
-              { label: `Went out in ${PACE_DAYS} days`, align: "center", hint: "Pieces that left the shelf on orders, less what came back into stock" },
+              { label: `Sold in ${PACE_DAYS} days`, align: "center", hint: "Pieces taken by orders, also those not sent out yet, less what came back into stock" },
               { label: "Lasts", align: "center", hint: "How long the stock lasts at that pace" },
               { label: "Low", align: "center", hint: "Sizes or colors that are low" },
               { label: "Out", align: "center", hint: "Sizes or colors with nothing left" },
@@ -155,7 +158,9 @@ export async function StockTab({
               cells: [
                 { text: row.name, sort: row.name },
                 { text: String(row.units), sort: row.units, tone: row.units === 0 ? ("bad" as const) : undefined },
-                { text: show(row.cost), sort: Number(row.cost) },
+                row.unknown > 0 && Number(row.cost) === 0
+                  ? { text: "not recorded", sort: 0, tone: "soft" as const }
+                  : { text: show(row.cost), sort: Number(row.cost), tone: row.unknown > 0 ? ("soft" as const) : undefined },
                 { text: show(row.selling), sort: Number(row.selling) },
                 { text: String(Math.max(row.pace, 0)), sort: row.pace },
                 lasts(row),
@@ -179,9 +184,9 @@ export async function StockTab({
             ]}
           />
           <How>
-            &quot;Went out&quot; counts the pieces that left the shelf on orders in the last{" "}
-            {PACE_DAYS} days, less what came back into stock. It includes orders still on their way,
-            so it can be more than &quot;Sold&quot; on the Products tab.
+            &quot;Sold in {PACE_DAYS} days&quot; counts the pieces orders took from the shelf in the last{" "}
+            {PACE_DAYS} days, also on orders not sent out yet and on exchanges, less what came back into
+            stock. So it can differ from &quot;Sold&quot; on the Products tab.
           </How>
         </div>
       </Block>
@@ -189,9 +194,16 @@ export async function StockTab({
       <div className="grid items-start gap-3 lg:grid-cols-2">
         <Block title="What came in" subtitle={range.label} icon={<PackagePlus />}>
           <dl className="space-y-0.5" data-stock-in>
-            <SumLine name="bought" label="Bought" sub={`${few(bought.batches, "batch", "batches")}, ${few(bought.units, "piece", "pieces")}`} value={show(bought.cost)} />
+            <SumLine name="bought" label="Bought" sub={`${few(bought.batches, "batch", "batches")}, ${few(bought.units, "piece", "pieces")}${bought.unpriced > 0 ? `. ${few(bought.unpriced, "batch has", "batches have")} no amount typed yet` : ""}`} value={show(bought.cost)} />
             <SumLine name="back" label="Came back into stock" sub={few(of("return").units + of("cancelled").units, "piece", "pieces") + " from returns and cancellations"} value={show(Number(of("return").cost) + Number(of("cancelled").cost))} />
-            <SumLine name="ever" label="Paid for stock, ever" sub={few(paid.units, "piece", "pieces")} total value={show(paid.total)} />
+            <SumLine
+              name="ever"
+              label="All stock ever bought"
+              sub={`${few(paid.units, "piece", "pieces")}${paid.unpriced > 0 ? `. ${few(paid.unpriced, "batch has", "batches have")} no amount typed yet` : ""}`}
+              total
+              value={show(paid.total)}
+            />
+            <SumLine name="left" label="Of it still to pay" sub="The stock bills on Accounts, Transactions" value={show(paid.left)} />
           </dl>
           <How>Pieces that came back are valued at what the product costs today.</How>
         </Block>

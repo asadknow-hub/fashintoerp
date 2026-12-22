@@ -18,6 +18,7 @@ import { updatesFromFile } from "@/lib/roles";
 import { type DeliveryStage, deliveryStages } from "@/lib/delivery-stages";
 import { actionDay, lastUploads, stageOf } from "@/lib/delivery-status";
 import { formatDateTime, formatMoney, isUuid, orderName } from "@/lib/format";
+import { riderShort } from "@/lib/order-amount";
 import { builtAt, heldPage } from "@/lib/page-life";
 import { parcelsBack } from "@/lib/parcels-back";
 import { realDay } from "@/lib/salary";
@@ -171,7 +172,8 @@ export default async function DeliveryStatusPage({ searchParams }: PageProps<"/d
       .select({
         stage: sql<DeliveryStage>`${stageOf}`.as("stage"),
         orders: sql<number>`count(*)::int`,
-        cod: sql<string>`coalesce(sum(${cod}), 0)`,
+        // (Of a delivered one, what our rider did not collect is taken off.)
+        cod: sql<string>`coalesce(sum(${cod} - case when ${orders.status} = 'delivered' then ${riderShort} else 0 end), 0)`,
       })
       .from(orders)
       .where(where)

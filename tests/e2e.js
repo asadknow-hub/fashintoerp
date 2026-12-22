@@ -2199,11 +2199,11 @@ const waMessage = (id, text) => ({
   await page.waitForSelector("[data-report-cards]");
   const report = (await page.locator("[data-report-cards]").innerText()).replace(/\s+/g, " ");
   const sellers = (await page.locator("[data-best-sellers] tbody").innerText()).replace(/\s+/g, " ");
-  check("reports show sales, units sold and stock value", report.includes("Sales AED 3,500.00 1 order") && report.includes("Income AED 0.00 0 delivered") && report.includes("Units Sold 1 units") && report.includes("Stock on hand 69 units"), report);
+  check("reports show sales, units sold and stock value", report.includes("Sales AED 3,500.00 1 order") && report.includes("Income AED 0.00 0 parcels delivered") && report.includes("Units Sold 1 units") && report.includes("Stock on hand 69 units"), report);
   check("reports list the best sellers", sellers.includes("Linen Shirt 1 AED 3,500.00"), sellers);
   await page.click('a:has-text("All time")');
   await page.waitForURL("**/reports?period=all");
-  check("the report period can be changed", (await page.locator("[data-report-cards]").innerText()).includes("All time"));
+  check("the report period can be changed", (await page.locator("main:visible").innerText()).replace(/\s+/g, " ").includes("From sales to profit All time"));
 
   // every sidebar item opens its page
   const crumbs = async () => (await page.locator("[data-crumbs]").innerText()).replace(/\s+/g, " ").trim();
@@ -2953,7 +2953,7 @@ const waMessage = (id, text) => ({
   await money.goto(BASE + "/reports");
   await money.locator("[data-payouts]:visible").waitFor();
   const payoutRows = (await money.locator("[data-payouts]:visible").innerText()).replace(/\s+/g, " ");
-  check("reports: income is the COD of delivered orders less their delivery charges", (await money.locator("[data-report-cards]:visible").innerText()).replace(/\s+/g, " ").includes("Income AED 8,482.00 1 delivered"));
+  check("reports: income is the COD of delivered orders less their delivery charges", (await money.locator("[data-report-cards]:visible").innerText()).replace(/\s+/g, " ").includes("Income AED 8,482.00 1 parcel delivered"));
   check("reports: COD collected, less the delivery charges, is what you receive", payoutRows.includes("Aramex 1 AED 8,500.00 − AED 18.00 AED 8,482.00") && payoutRows.includes("Total 1 AED 8,500.00 − AED 18.00 AED 8,482.00"), payoutRows);
 
   // revenue is what the customer pays (the COD), not the price list: the
@@ -2964,7 +2964,7 @@ const waMessage = (id, text) => ({
   const codCards = (await money.locator("[data-report-cards]:visible").innerText()).replace(/\s+/g, " ");
   const codSellers = (await money.locator("[data-best-sellers]:visible tbody").innerText()).replace(/\s+/g, " ");
   check("revenue: best sellers show the COD, not the items' price", codSellers.includes("Linen Shirt 4 AED 3,610.00"), codSellers);
-  check("revenue: sales is the COD and income is the COD less the delivery charge", codCards.includes("Sales AED 3,610.00 2 orders") && codCards.includes("Income AED 92.00 1 delivered"), codCards);
+  check("revenue: sales is the COD and income is the COD less the delivery charge", codCards.includes("Sales AED 3,610.00 2 orders") && codCards.includes("Income AED 92.00 1 parcel delivered"), codCards);
   await money.goto(productUrl);
   await money.locator("[data-sales-summary]:visible").waitFor();
   const codSummary = (await money.locator("[data-sales-summary]:visible").innerText()).replace(/\s+/g, " ");
@@ -3292,10 +3292,10 @@ const waMessage = (id, text) => ({
   const endPayouts = await flat(money.locator("[data-payouts]:visible"));
   const endReturns = await flat(money.locator("[data-returns]:visible"));
   check("reports: an order whose exchange was returned in the end is no sale", endCards.includes("Sales AED 0.00 0 orders"), endCards);
-  check("reports: profit is income less what the goods cost (3 pieces out, 2 back in stock)", endCards.includes("Profit AED -1,858.11 Income less AED 1,804.11 cost of goods"), endCards);
-  check("reports: the delivery company's account adds up (collected 156, charges 100)", endPayouts.includes("Aramex 1 AED 156.00 − AED 100.00 AED 56.00"), endPayouts);
-  check("reports: income counts the charges and the refunds (51 - 26 - 69 - 10)", endCards.includes("Income AED -54.00 1 delivered"), endCards);
-  check("reports: returns show the refunds, what is still to send, and who paid for the delivery", endReturns.includes("Returned orders 2") && endReturns.includes("Refunds to customers AED 110.00") && endReturns.includes("Refunds still to send (all time) AED 51.00") && endReturns.includes("Return charges AED 36.00") && endReturns.includes("Covered by customers AED 28.00"), endReturns);
+  check("reports: profit is income less what the goods cost (3 pieces out, 2 back in stock)", endCards.includes("Profit − AED 1,858.11 Income less AED 1,804.11 cost of goods"), endCards);
+  check("reports: the delivery company's account adds up (collected 156, charges 100)", endPayouts.includes("Aramex 3 AED 156.00 − AED 100.00 AED 56.00"), endPayouts);
+  check("reports: income counts the charges and the refunds (51 - 26 - 69 - 10)", endCards.includes("Income − AED 54.00 3 parcels delivered"), endCards);
+  check("reports: returns show the refunds, what is still to send, and who paid for the delivery", endReturns.includes("Parcels returned 2") && endReturns.includes("Refunds to customers AED 110.00") && endReturns.includes("Refunds still to send (all time) AED 51.00") && endReturns.includes("Return charges AED 36.00") && endReturns.includes("Covered by customers AED 28.00"), endReturns);
   // Each amount lands in the period it happened in: an order delivered 40
   // days ago and returned today brings only the return's cost into this week.
   {
@@ -3306,10 +3306,10 @@ const waMessage = (id, text) => ({
     const weekCards = await flat(money.locator("[data-report-cards]:visible"));
     const weekReturns = await flat(money.locator("[data-returns]:visible"));
     // all time: 51 - 26 - 69 - 10 = -54. FO779's delivery (+69 - 18 = +51) is outside the week: -105.
-    check("reports: a return counts in the week it was returned, its delivery in the week it was delivered", weekCards.includes("Income AED -105.00") && weekReturns.includes("Returned orders 2") && weekReturns.includes("Refunds still to send (all time) AED 51.00"), weekCards + " | " + weekReturns);
+    check("reports: a return counts in the week it was returned, its delivery in the week it was delivered", weekCards.includes("Income − AED 105.00") && weekReturns.includes("Parcels returned 2") && weekReturns.includes("Refunds still to send (all time) AED 51.00"), weekCards + " | " + weekReturns);
     await money.goto(BASE + "/reports?period=all");
     await money.locator("[data-payouts]:visible").waitFor();
-    check("reports: over all time the same order still adds up as before", (await flat(money.locator("[data-report-cards]:visible"))).includes("Income AED -54.00 1 delivered"));
+    check("reports: over all time the same order still adds up as before", (await flat(money.locator("[data-report-cards]:visible"))).includes("Income − AED 54.00 3 parcels delivered"));
     ask("update orders set delivered_at = now() where tracking_number = 'FO779'");
   }
   // Every tab of the report, against the database (with returns, an exchange
@@ -3771,7 +3771,7 @@ const waMessage = (id, text) => ({
       const everDelivered = Number(one("select count(*) from orders where status = 'delivered'"));
       // marked delivered, but on no statement yet: on this page they still count as on their way
       const unsettled = Number((/^(\d+) marked delivered, not on a statement yet$/.exec(await flatText(top.locator('[data-board-column="dispatched"] [data-board-waiting]'))) ?? [0, 0])[1]);
-      check("receipts: the page opens with its four figures", (await flatText(top.locator("h1"))) === "Delivery Receipts" && (await tile("pending")) === "Pending Statements 0" && (await tile("received")) === "Amount Received AED 0.00" && unsettled > 0 && (await tile("awaiting")) === `Awaiting Update ${onTheWay + unsettled}` && (await tile("delivered")) === `Delivered Orders ${everDelivered - unsettled}`, [await tile("pending"), await tile("received"), await tile("awaiting"), await tile("delivered")].join(" | "));
+      check("receipts: the page opens with its four figures", (await flatText(top.locator("h1"))) === "Delivery Receipts" && (await tile("pending")).startsWith("Pending Statements 0 ") && (await tile("received")).startsWith("Amount Received AED 0.00 ") && unsettled > 0 && (await tile("awaiting")) === `Awaiting Update ${onTheWay + unsettled} ${onTheWay} not delivered yet, ${unsettled} delivered but on no statement` && (await tile("delivered")).startsWith(`Delivered Orders ${everDelivered - unsettled} `), [await tile("pending"), await tile("received"), await tile("awaiting"), await tile("delivered")].join(" | "));
       check("receipts: the upload card is called 'Upload a Statement', with a box to choose or drop the file", (await flatText(top.locator("[data-statements] h2"))) === "Upload a Statement" && (await flatText(top.locator("[data-statements] [data-drop]"))).includes("Choose file or drag and drop") && (await top.locator("text=Check a statement").count()) === 0 && (await flatText(top.locator("[data-receipt-list]"))).includes("No statements yet"));
       const columns = await top.locator("[data-update-board] [data-board-column]").evaluateAll((els) => els.map((el) => el.dataset.boardColumn + ":" + el.querySelector("h3").innerText.trim() + ":" + el.querySelector("[data-board-count]").innerText.trim()).join(" | "));
       const inPortal = one("select count(*) from orders where status in ('confirmed', 'packed')");

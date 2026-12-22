@@ -28,6 +28,13 @@ export const exchangeReturned = (id: SQL) => sql`exists (
   select 1 from chain where status = 'returned' and return_amount is null
 )`;
 
+// Was anything of an order's exchange sent back in the end, all of it or
+// some pieces? The order was then exchanged and returned.
+export const exchangeCameBack = sql`exists (
+  ${below(sql.raw('"orders"."id"'))}
+  select 1 from chain where status = 'returned'
+)`;
+
 // What came back to the customer for a return of some pieces, made on an
 // order further down the chain of exchanges.
 const returnedBelow = (id: SQL) => sql`coalesce((

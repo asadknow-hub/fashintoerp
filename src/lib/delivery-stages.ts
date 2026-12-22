@@ -5,7 +5,8 @@ export const deliveryStages = [
   { key: "dispatched", label: "Dispatched", money: "COD on its way" },
   { key: "cancelled", label: "Cancelled", money: "COD not collected" },
   { key: "opened", label: "Open and cancel", money: "COD not collected" },
-  { key: "returned", label: "Return", money: "COD not collected" },
+  // (Refused parcels, and orders sent back after they were paid at the door.)
+  { key: "returned", label: "Return", money: "COD of these orders" },
   { key: "exchanged", label: "Exchanged", money: "COD collected" },
   { key: "delivered", label: "Delivered", money: "COD collected" },
 ] as const;

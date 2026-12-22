@@ -5,6 +5,7 @@ import { db } from "@/db";
 import { orders } from "@/db/schema";
 import { formatMoney } from "@/lib/format";
 import { customerRefund, periodMoney, within } from "@/lib/order-amount";
+import { backSince } from "@/lib/parcels-back";
 import { pieceExchanged, pieceRefused, pieceReturned, pieceSent } from "@/lib/report-pieces";
 import type { ReportRange } from "@/lib/report-range";
 import { few, How, pct, ShareRow, SumLine, Tile, Tiles } from "./report-ui";
@@ -23,7 +24,6 @@ export async function ReturnsTab({ range, currency }: { range: ReportRange; curr
   const [[events], [pieces], [awaited], [unsent], products] = await Promise.all([
     db
       .select({
-        delivered: sql<number>`(count(*) filter (where ${money.delivered}))::int`,
         returnedAll: sql<number>`(count(*) filter (where ${money.returned} and ${orders.returnAmount} is null))::int`,
         returnedPart: sql<number>`(count(*) filter (where ${money.returned} and ${orders.returnAmount} is not null))::int`,
         refunds: sql<string>`coalesce(sum(${customerRefund}) filter (where ${money.returned}), 0)`,
@@ -41,8 +41,10 @@ export async function ReturnsTab({ range, currency }: { range: ReportRange; curr
       .from(orders)
       .where(or(money.touched, madeIn)),
     // Pieces received back in the period: put into stock, or thrown away.
-    db.execute<{ stocked: number; stocked_cost: string; discarded: number; discarded_cost: string }>(sql`
+    db.execute<{ stocked: number; stocked_cost: string; stocked_unknown: number; discarded: number; discarded_cost: string; discarded_unknown: number }>(sql`
       select
+        coalesce(sum(i.quantity) filter (where i.back_state = 'stock' and i.unit_cost is null), 0)::int as stocked_unknown,
+        coalesce(sum(i.quantity) filter (where i.back_state = 'discarded' and i.unit_cost is null), 0)::int as discarded_unknown,
         coalesce(sum(i.quantity) filter (where i.back_state = 'stock'), 0)::int as stocked,
         coalesce(sum(i.quantity * i.unit_cost) filter (where i.back_state = 'stock'), 0) as stocked_cost,
         coalesce(sum(i.quantity) filter (where i.back_state = 'discarded'), 0)::int as discarded,
@@ -52,15 +54,17 @@ export async function ReturnsTab({ range, currency }: { range: ReportRange; curr
       where i.back_state in ('stock', 'discarded') and ${within(sql`i.back_at`, since, until)}
         -- (an order cancelled before it was sent out never left the shelf)
         and (o.dispatched_at is not null or o.status = 'returned')`),
-    // Pieces on their way back right now, whatever the period.
-    db.execute<{ units: number; cost: string; orders: number }>(sql`
+    // Pieces on their way back right now, whatever the period: the ones
+    // Delivery Status has under "Not returned yet". (The old pieces of an
+    // exchange that has not arrived are still with the customer.)
+    db.execute<{ units: number; cost: string; unknown: number; orders: number }>(sql`
       select coalesce(sum(i.quantity), 0)::int as units,
+        coalesce(sum(i.quantity) filter (where i.unit_cost is null), 0)::int as unknown,
         coalesce(sum(i.quantity * i.unit_cost), 0) as cost,
         count(distinct coalesce(i.back_for, o.id))::int as orders
       from order_items i
       join orders o on o.id = i.order_id
-      where i.back_state is null
-        and (i.back_for is not null or o.status = 'returned' or ${pieceRefused})`),
+      where i.back_state is null and ${backSince} is not null`),
     db
       .select({
         orders: sql<number>`count(*)::int`,
@@ -85,6 +89,9 @@ export async function ReturnsTab({ range, currency }: { range: ReportRange; curr
   ]);
 
   const show = (value: number | string) => formatMoney(value, currency);
+  // Their worth at cost, saying how many have none recorded.
+  const atCost = (cost: string, unknown: number) =>
+    `${show(cost)} at cost${unknown > 0 ? ` (${few(unknown, "piece has", "pieces have")} no cost recorded)` : ""}`;
   const returned = events.returnedAll + events.returnedPart;
   const cameBack = returned + events.refused;
   // What all of it cost: the trips paid for nothing, less what customers
@@ -100,7 +107,7 @@ export async function ReturnsTab({ range, currency }: { range: ReportRange; curr
   return (
     <div className="space-y-3" data-report-returns>
       <Tiles name="returns">
-        <Tile name="returned" label="Returned orders" value={String(returned)} note={`${events.returnedAll} whole, ${events.returnedPart} in part · ${pct(returned, events.delivered)} of ${events.delivered} delivered`} tone={returned > 0 ? "rose" : "plain"} href="/orders?status=returned" />
+        <Tile name="returned" label="Parcels returned" value={String(returned)} note={`${events.returnedAll} whole, ${events.returnedPart} in part`} tone={returned > 0 ? "rose" : "plain"} href="/orders?status=returned" />
         <Tile name="refused" label="Refused at the door" value={String(events.refused)} note={`${events.opened} after opening the parcel`} tone={events.refused > 0 ? "rose" : "plain"} href="/orders?status=cancelled" />
         <Tile name="cancelled" label="Cancelled before it left" value={String(events.cancelledEarly)} note="no delivery was paid for" href="/orders?status=cancelled" />
         <Tile name="exchanges" label="Exchanges" value={String(events.exchanges)} note="replacement orders made" />
@@ -125,16 +132,17 @@ export async function ReturnsTab({ range, currency }: { range: ReportRange; curr
           )}
           <How>
             Counted on the day it happened: a return on the day it was made, a cancellation on the
-            day it was cancelled, an exchange on the day its order was taken.
+            day it was cancelled, an exchange on the day its order was taken. The parcels of
+            exchanges are counted here too; the Orders tab and the Overview count customer orders only.
           </How>
         </Block>
 
         <Block title="What it cost" subtitle={range.label} icon={<Coins />}>
           <dl className="space-y-0.5" data-back-cost>
-            <SumLine name="return-charges" label="Delivery companies' charges for returns" value={show(events.returnCharges)} />
+            <SumLine name="return-charges" label="Charges for returns" sub="Delivery companies and riders" value={show(events.returnCharges)} />
             <SumLine name="covered" label="Covered by the customers" sign="−" value={show(events.covered)} />
             <SumLine name="first-trips" label="First delivery of orders that came back whole" sign="+" value={show(events.firstTrips)} />
-            <SumLine name="fees" label="Charges for refused parcels" sign="+" value={show(events.fees)} />
+            <SumLine name="fees" label="Charges for refused parcels" sub="Delivery companies and riders" sign="+" value={show(events.fees)} />
             <SumLine name="discarded" label="Goods thrown away" sub={few(pieces.discarded, "piece", "pieces") + ", at what they cost you"} sign="+" value={show(pieces.discarded_cost)} />
             <SumLine name="total" label="Cost of what came back" strong={cost > 0 ? "bad" : "good"} value={show(cost)} />
           </dl>
@@ -149,9 +157,9 @@ export async function ReturnsTab({ range, currency }: { range: ReportRange; curr
         <Block title="The pieces that came back" icon={<PackageCheck />}>
           <dl className="space-y-2 text-sm" data-back-pieces>
             {[
-              ["stocked", "Put back into stock", few(pieces.stocked, "piece", "pieces"), show(pieces.stocked_cost) + " at cost · " + range.label],
-              ["discarded", "Thrown away", few(pieces.discarded, "piece", "pieces"), show(pieces.discarded_cost) + " at cost · " + range.label],
-              ["awaited", "Still on their way back", few(awaited.units, "piece", "pieces"), `${show(awaited.cost)} at cost · ${few(awaited.orders, "order", "orders")} · right now`],
+              ["stocked", "Put back into stock", few(pieces.stocked, "piece", "pieces"), atCost(pieces.stocked_cost, pieces.stocked_unknown) + " · " + range.label],
+              ["discarded", "Thrown away", few(pieces.discarded, "piece", "pieces"), atCost(pieces.discarded_cost, pieces.discarded_unknown) + " · " + range.label],
+              ["awaited", "Still on their way back", few(awaited.units, "piece", "pieces"), `${atCost(awaited.cost, awaited.unknown)} · ${few(awaited.orders, "parcel", "parcels")} · right now`],
             ].map(([key, label, value, note]) => (
               <div key={key} data-back-piece={key} className="rounded-lg bg-brand-50 px-3 py-2">
                 <dt className="text-xs font-semibold text-stone-600">{label}</dt>
@@ -162,7 +170,7 @@ export async function ReturnsTab({ range, currency }: { range: ReportRange; curr
           </dl>
         </Block>
 
-        <Block title="Products that come back" subtitle={`Of the pieces sent on orders taken · ${range.label}`} icon={<Shirt />} flush>
+        <Block title="Products that come back" subtitle={`Of the pieces sent on orders and exchanges taken · ${range.label}`} icon={<Shirt />} flush>
           <div className="px-4 pb-4">
             <SortTable
               name="back-products"
@@ -170,7 +178,7 @@ export async function ReturnsTab({ range, currency }: { range: ReportRange; curr
               empty="Nothing was sent out on orders taken in this time."
               columns={[
                 { label: "Product" },
-                { label: "Sent", align: "center", hint: "Pieces that left on orders taken in this time" },
+                { label: "Sent", align: "center", hint: "Pieces that left on orders and exchanges taken in this time" },
                 { label: "Refused", align: "center", hint: "Not accepted at the door" },
                 { label: "Returned", align: "center", hint: "Came back after delivery" },
                 { label: "Exchanged", align: "center", hint: "Swapped for something else" },

@@ -15,7 +15,7 @@ import {
 import { IntentLink as Link } from "@/components/intent-link";
 import { Block } from "@/components/ui";
 import { db } from "@/db";
-import { deliveryCompanies, orders, products, stockPurchases, variants } from "@/db/schema";
+import { deliveryCompanies, orders, products, variants } from "@/db/schema";
 import { formatMoney } from "@/lib/format";
 import { countsAsSale, customerRefund, itemShares, periodMoney, soldAmount, within } from "@/lib/order-amount";
 import { reportMoney } from "@/lib/report-money";
@@ -23,6 +23,7 @@ import { reportNeeds } from "@/lib/report-needs";
 import { type ReportRange, reportHref } from "@/lib/report-range";
 import { seriesPlan } from "@/lib/report-series";
 import { spendKind } from "@/lib/spend-kinds";
+import { stockBought } from "@/lib/stock-bought";
 import { OrdersBoard } from "./orders-board";
 import { few, How, PairBars, SumLine } from "./report-ui";
 
@@ -51,7 +52,7 @@ export async function Overview({
     [sales],
     [pieces],
     [stock],
-    [paid],
+    bought,
     best,
     payouts,
     [returns],
@@ -79,17 +80,13 @@ export async function Overview({
         units: sql<number>`coalesce(sum(greatest(${variants.stock}, 0)), 0)::int`,
         cost: sql<string>`coalesce(sum(greatest(${variants.stock}, 0) * ${variants.cost}), 0)`,
         selling: sql<string>`coalesce(sum(greatest(${variants.stock}, 0) * ${variants.price}), 0)`,
+        unknown: sql<number>`coalesce(sum(greatest(${variants.stock}, 0)) filter (where coalesce(${variants.cost}, 0) = 0), 0)::int`,
       })
       .from(variants)
       .innerJoin(products, eq(products.id, variants.productId))
       .where(eq(products.archived, false)),
-    db
-      .select({
-        total: sql<string>`coalesce(sum(${stockPurchases.totalCost}), 0)`,
-        units: sql<number>`coalesce(sum(${stockPurchases.units}), 0)::int`,
-      })
-      .from(stockPurchases),
-    // What each product brought in: its share of what customers paid (COD).
+    stockBought(),
+    // What each product brought in: its share of what customers pay.
     db.execute<{ id: string; name: string; units: number; revenue: string }>(sql`
       select p.id, p.name, sum(s.quantity)::int as units, coalesce(sum(s.share), 0) as revenue
       from (${itemShares}) s
@@ -180,7 +177,7 @@ export async function Overview({
     {
       label: "Sales",
       value: show(sales.revenue),
-      note: `${sales.orders} ${sales.orders === 1 ? "order" : "orders"} · what customers pay (COD)`,
+      note: `${few(sales.orders, "order", "orders")} taken, delivered or not. Cancelled and returned ones are left out`,
       icon: TrendingUp,
       tone: "bg-brand-50 border-brand-100",
       iconTone: "bg-brand-100 text-brand",
@@ -189,7 +186,7 @@ export async function Overview({
     {
       label: "Income",
       value: signed(sums.income),
-      note: `${sums.delivered} delivered · less charges and refunds`,
+      note: `${few(sums.delivered, "parcel", "parcels")} delivered, less charges and refunds`,
       icon: Wallet,
       tone: "bg-emerald-50 border-emerald-100",
       iconTone: "bg-emerald-100 text-emerald-600",
@@ -200,7 +197,7 @@ export async function Overview({
       value: signed(sums.profit),
       note:
         `Income less ${show(sums.goodsCost)} cost of goods` +
-        (sums.unknown > 0 ? ` · ${sums.unknown} pcs have no cost` : ""),
+        (sums.unknown > 0 ? `. Too high: ${few(sums.unknown, "piece has", "pieces have")} no cost` : ""),
       icon: PiggyBank,
       tone: "bg-amber-50 border-amber-100",
       iconTone: "bg-amber-100 text-amber-600",
@@ -209,7 +206,7 @@ export async function Overview({
     {
       label: "Units Sold",
       value: `${pieces.units} units`,
-      note: range.label,
+      note: "The pieces of the orders in Sales",
       icon: ShoppingCart,
       tone: "bg-rose-50 border-rose-100",
       iconTone: "bg-rose-100 text-rose-600",
@@ -218,7 +215,7 @@ export async function Overview({
     {
       label: "Stock on hand",
       value: `${stock.units} units`,
-      note: `${needs.low} low or out`,
+      note: `${few(needs.low, "size or color", "sizes or colors")} low or out`,
       icon: Package,
       tone: "bg-brand-50 border-brand-100",
       iconTone: "bg-brand-100 text-brand",
@@ -244,11 +241,15 @@ export async function Overview({
               <span className="block text-base leading-tight font-extrabold tabular-nums">
                 {card.value}
               </span>
-              <span className="block truncate text-[11px] text-stone-500">{card.note}</span>
+              <span className="block text-[11px] leading-snug text-stone-500">{card.note}</span>
             </span>
           </Link>
         ))}
       </div>
+      <p className="mb-3 px-1 text-xs text-stone-600" data-cards-how>
+        <b>Sales</b> and <b>Units Sold</b> count the orders taken in this time, also the ones not delivered yet.{" "}
+        <b>Income</b> and <b>Profit</b> count the parcels delivered in this time, whenever the order was taken.
+      </p>
 
       <div className="mb-3 grid items-start gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
         <Block
@@ -264,9 +265,12 @@ export async function Overview({
           <dl className="space-y-0.5" data-bridge>
             <SumLine
               name="sales"
-              label="Delivered orders brought in"
+              label="Delivered parcels brought in"
               sub={
-                few(sums.delivered, "order", "orders") +
+                few(sums.delivered, "parcel", "parcels") +
+                (sums.swaps > 0
+                  ? ` (${few(sums.delivered - sums.swaps, "order", "orders")} + ${few(sums.swaps, "exchange", "exchanges")})`
+                  : "") +
                 (sums.returnedSince > 0 ? `, ${sums.returnedSince} of them returned since` : "")
               }
               value={show(sums.sales)}
@@ -341,7 +345,7 @@ export async function Overview({
           )}
           {sums.sales >= 0.005 && (
             <p className="mt-2 px-3 text-xs text-stone-700" data-money-paid>
-              Of the {show(sums.sales)} delivered orders brought in, <b className="text-emerald-700">{show(sums.paid)}</b> is
+              Of the {show(sums.sales)} delivered parcels brought in, <b className="text-emerald-700">{show(sums.paid)}</b> is
               from orders already paid to you and{" "}
               <b className="text-amber-700">{show(sums.sales - sums.paid)}</b> is from orders not paid to you yet.
             </p>
@@ -396,7 +400,7 @@ export async function Overview({
                 <tr>
                   <th className="th rounded-l-lg">Product</th>
                   <th className="th text-center">Units Sold</th>
-                  <th className="th rounded-r-lg text-right">Revenue (COD)</th>
+                  <th className="th rounded-r-lg text-right">Revenue</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-stone-100">
@@ -415,7 +419,7 @@ export async function Overview({
                       </Link>
                     </td>
                     <td data-label="Units sold" className="td text-center font-bold">{row.units}</td>
-                    <td data-label="Revenue (COD)" className="td text-right">{show(row.revenue)}</td>
+                    <td data-label="Revenue" className="td text-right">{show(row.revenue)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -426,11 +430,12 @@ export async function Overview({
         <Block title="Money in stock" icon={<Coins />}>
           <dl className="space-y-2 text-sm">
             {[
-              ["Total paid for stock", show(paid.total), "/accounts/transactions?cat=stock&p=all"],
-              ["Units purchased", String(paid.units), "/accounts/transactions?cat=stock&p=all"],
+              ["Stock bought, at cost", show(bought.total), "/accounts/transactions?cat=stock&p=all"],
+              ["Still to pay for it", show(bought.left), "/accounts/transactions?cat=stock&p=all"],
+              ["Pieces bought", String(bought.units), "/accounts/transactions?cat=stock&p=all"],
               ["Inventory value (at cost)", show(stock.cost), "/inventory"],
               ["Inventory value (at selling price)", show(stock.selling), "/inventory"],
-              ["Items low or out of stock", String(needs.low), "/inventory?view=low"],
+              ["Sizes or colors low or out", String(needs.low), "/inventory?view=low"],
             ].map(([label, value, href]) => (
               <Link key={label} href={href} className="flex items-center gap-3 hover:text-brand">
                 <dt className="min-w-0 flex-1 font-semibold">{label}</dt>
@@ -440,6 +445,14 @@ export async function Overview({
               </Link>
             ))}
           </dl>
+          {(bought.unpriced > 0 || stock.unknown > 0) && (
+            <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900" data-stock-unpriced>
+              {bought.unpriced > 0 &&
+                `${few(bought.unpriced, "purchase", "purchases")} (${few(bought.unpricedUnits, "piece", "pieces")}) ${bought.unpriced === 1 ? "has" : "have"} no amount typed yet, so the stock cost more than this. `}
+              {stock.unknown > 0 &&
+                `${stock.unknown} of the ${stock.units} pieces in stock have no cost recorded and count as worth nothing at cost.`}
+            </p>
+          )}
         </Block>
       </div>
 
@@ -455,7 +468,7 @@ export async function Overview({
               <thead>
                 <tr>
                   <th className="th rounded-l-lg">Delivery company</th>
-                  <th className="th text-center">Delivered orders</th>
+                  <th className="th text-center">Parcels delivered</th>
                   <th className="th text-right">Collected from customers</th>
                   <th className="th text-right">Their delivery charges</th>
                   <th className="th rounded-r-lg text-right">What is left for you</th>
@@ -472,11 +485,11 @@ export async function Overview({
                 {payouts.map((row) => (
                   <tr key={row.company} className="hover:bg-stone-50">
                     <td data-main className="td font-semibold">{row.company}</td>
-                    <td data-label="Delivered orders" className="td text-center font-bold">{row.orders}</td>
+                    <td data-label="Parcels delivered" className="td text-center font-bold">{row.orders}</td>
                     <td data-label="Collected from customers" className="td text-right">{show(row.cod)}</td>
                     <td data-label="Their delivery charges" className="td text-right">− {show(row.charges)}</td>
                     <td data-label="What is left for you" className="td text-right font-bold">
-                      {show(Number(row.cod) - Number(row.charges))}
+                      {signed(Number(row.cod) - Number(row.charges))}
                     </td>
                   </tr>
                 ))}
@@ -485,11 +498,11 @@ export async function Overview({
                 <tfoot>
                   <tr className="bg-brand-100 font-bold">
                     <td className="td rounded-l-lg">Total</td>
-                    <td data-label="Delivered orders" className="td text-center">{payoutTotal.orders}</td>
+                    <td data-label="Parcels delivered" className="td text-center">{payoutTotal.orders}</td>
                     <td data-label="Collected from customers" className="td text-right">{show(payoutTotal.cod)}</td>
                     <td data-label="Their delivery charges" className="td text-right">− {show(payoutTotal.charges)}</td>
                     <td data-label="What is left for you" className="td rounded-r-lg bg-brand text-right text-white">
-                      {show(payoutTotal.cod - payoutTotal.charges)}
+                      {signed(payoutTotal.cod - payoutTotal.charges)}
                     </td>
                   </tr>
                 </tfoot>
@@ -500,10 +513,10 @@ export async function Overview({
       </div>
 
       <div className="mt-3">
-        <Block title="Returns" subtitle={range.label} icon={<Undo2 />}>
+        <Block title="Returns" subtitle={`Sent back in this time, whenever they were ordered · ${range.label}`} icon={<Undo2 />}>
           <dl className="grid gap-2 text-sm sm:grid-cols-2 lg:grid-cols-5" data-returns>
             {[
-              ["Returned orders", String(returns.orders)],
+              ["Parcels returned", String(returns.orders)],
               ["Refunds to customers", show(returns.refunds)],
               ["Refunds still to send (all time)", show(needs.unsent)],
               ["Return charges", show(returns.charges)],

@@ -282,6 +282,10 @@ export async function ReturnsWatch({
               </tfoot>
             )}
           </table>
+          <p className="mt-2 px-1 text-[11px] leading-snug text-stone-500" data-holders-how>
+            &quot;Delivered&quot; here is the Delivered and Exchanged lists of the board together. &quot;Not returned
+            yet&quot; and &quot;Longest wait&quot; are as things stand now, whatever the dates.
+          </p>
         </div>
       )}
     </section>

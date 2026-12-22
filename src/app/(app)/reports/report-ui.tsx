@@ -80,7 +80,7 @@ export function ShareRow({
     <li data-share={name} className="grid grid-cols-[minmax(0,11rem)_minmax(0,1fr)_5.5rem] items-center gap-2 text-sm">
       <span className="min-w-0">
         <span className="block truncate font-semibold">{label}</span>
-        {note && <span className="block truncate text-[11px] text-stone-500">{note}</span>}
+        {note && <span className="block text-[11px] leading-snug text-stone-500">{note}</span>}
       </span>
       <span className="h-2.5 overflow-hidden rounded-full bg-stone-200/70">
         <span className={"block h-full rounded-full " + tone} style={{ width: `${share}%` }} />

@@ -6,7 +6,7 @@ import { formatMoney } from "@/lib/format";
 import { itemShares, within } from "@/lib/order-amount";
 import { pieceExchanged, pieceRefused, pieceReturned, pieceSent } from "@/lib/report-pieces";
 import type { ReportRange } from "@/lib/report-range";
-import { How, pct, ShareRow, Tile, Tiles } from "./report-ui";
+import { few, How, pct, ShareRow, Tile, Tiles } from "./report-ui";
 import { SortTable } from "./sort-table";
 
 // Every product in the period: how much of it sold and in how many orders,
@@ -16,7 +16,7 @@ export async function ProductsTab({ range, currency }: { range: ReportRange; cur
   const saleIn = within(sql`s.created_at`, range.since, range.until);
   const takenIn = within(sql`o.created_at`, range.since, range.until);
 
-  const [sold, fate, stock, bySize, byColor, [life]] = await Promise.all([
+  const [sold, fate, stock, bySize, byColor, [life], [stands]] = await Promise.all([
     // What stayed sold, by product: pieces, sales, their share of the money
     // and what the pieces cost when the order was taken.
     db.execute<{
@@ -69,14 +69,20 @@ export async function ProductsTab({ range, currency }: { range: ReportRange; cur
       join variants v on v.id = s.variant_id
       where s.counts and ${saleIn}
       group by 1 order by 2 desc limit 10`),
-    // How many days of selling "all time" is: since the first order.
+    // How many days of selling this is: from the first day of the period (or
+    // the first order, when that came later) to its last day, or to now.
     db.execute<{ days: number }>(sql`
-      select greatest(1, ceil(extract(epoch from (now() - coalesce(min(created_at), now()))) / 86400))::int as days
+      select greatest(1, ceil(extract(epoch from (
+        least(now(), ${range.until ?? sql`now()`}) - greatest(coalesce(min(created_at), now()), ${range.since ?? sql`min(created_at)`})
+      )) / 86400))::int as days
       from orders`),
+    // The orders those sales are. (One with three products is a sale of each.)
+    db.execute<{ orders: number }>(sql`
+      select count(distinct s.root)::int as orders from (${itemShares}) s where s.counts and ${saleIn}`),
   ]);
 
   const show = (value: number | string) => formatMoney(value, currency);
-  const days = range.days ?? life.days;
+  const days = life.days;
   const rows = stock
     .map((product) => {
       const sale = sold.find((row) => row.id === product.id);
@@ -110,7 +116,7 @@ export async function ProductsTab({ range, currency }: { range: ReportRange; cur
   const sum = (pick: (row: (typeof rows)[number]) => number) => rows.reduce((total, row) => total + pick(row), 0);
   const total = {
     units: sum((row) => row.units),
-    orders: sum((row) => row.orders),
+    orders: stands.orders,
     revenue: sum((row) => row.revenue),
     cost: sum((row) => row.cost),
     unknown: sum((row) => row.unknown),
@@ -130,21 +136,23 @@ export async function ProductsTab({ range, currency }: { range: ReportRange; cur
         ? { text: "Not selling", sort: 999_998, tone: "soft" as const }
         : row.cover < 1
           ? { text: "Under a day", sort: row.cover, tone: "bad" as const }
-          : { text: `${Math.round(row.cover)} days`, sort: row.cover, tone: row.cover <= 7 ? ("bad" as const) : undefined };
+          : { text: few(Math.round(row.cover), "day", "days"), sort: row.cover, tone: row.cover <= 7 ? ("bad" as const) : undefined };
+  // None of the pieces it sold has a cost recorded.
+  const noCost = (row: (typeof rows)[number]) => row.units > 0 && row.unknown >= row.units;
   // By category, when the products are sorted into more than one.
   const categories = [...new Set(rows.map((row) => row.category ?? ""))];
   const byCategory = categories
     .map((category) => {
       const inIt = rows.filter((row) => (row.category ?? "") === category);
       const add = (pick: (row: (typeof rows)[number]) => number) => inIt.reduce((all, row) => all + pick(row), 0);
-      return { category: category || "No category", units: add((row) => row.units), revenue: add((row) => row.revenue), profit: add((row) => row.profit) };
+      return { category: category || "No category", units: add((row) => row.units), revenue: add((row) => row.revenue), profit: add((row) => row.profit), unknown: add((row) => row.unknown) };
     })
     .filter((row) => row.units > 0);
 
   return (
     <div className="space-y-3" data-report-products>
       <Tiles name="products">
-        <Tile name="units" label="Pieces sold" value={String(total.units)} note={`in ${total.orders} ${total.orders === 1 ? "sale" : "sales"} of a product`} tone="brand" />
+        <Tile name="units" label="Pieces sold" value={String(total.units)} note={`on ${few(total.orders, "order", "orders")}`} tone="brand" />
         <Tile name="revenue" label="They brought in" value={show(total.revenue)} note="their share of what customers paid" tone="green" />
         <Tile
           name="cost"
@@ -156,10 +164,14 @@ export async function ProductsTab({ range, currency }: { range: ReportRange; cur
           name="profit"
           label="Profit on the goods"
           value={show(total.revenue - total.cost)}
-          note={`${pct(total.revenue - total.cost, total.revenue)} of what they brought in`}
+          note={
+            total.unknown > 0
+              ? `${pct(total.revenue - total.cost, total.revenue)} of what they brought in. Too high: those ${few(total.unknown, "piece", "pieces")} count as free`
+              : `${pct(total.revenue - total.cost, total.revenue)} of what they brought in`
+          }
           tone="amber"
         />
-        <Tile name="sent" label="Pieces sent out" value={String(total.sent)} note="on orders taken in this time" />
+        <Tile name="sent" label="Pieces sent out" value={String(total.sent)} note="on orders and exchanges taken in this time" />
         <Tile
           name="back"
           label="Pieces that came back"
@@ -177,16 +189,16 @@ export async function ProductsTab({ range, currency }: { range: ReportRange; cur
             empty="Nothing was sold or sent in this time."
             columns={[
               { label: "Product" },
-              { label: "Sales", align: "center", hint: "Orders that sold it and still stand" },
+              { label: "Orders", align: "center", hint: "Orders that sold it and still stand. One with two products counts for each, and once in the total." },
               { label: "Sold", align: "center", hint: "Pieces customers kept" },
-              { label: "Brought in", align: "right", hint: "Its share of what customers paid (COD)" },
+              { label: "Brought in", align: "right", hint: "Its share of what customers pay" },
               { label: "Cost", align: "right", hint: "What those pieces cost you" },
               { label: "Profit", align: "right", hint: "Brought in, less cost. Before delivery charges." },
               { label: "Margin", align: "center", hint: "Profit as a share of what it brought in" },
-              { label: "Sent", align: "center", hint: "Pieces that left on orders taken in this time" },
+              { label: "Sent", align: "center", hint: "Pieces that left on orders and exchanges taken in this time" },
               { label: "Came back", align: "center", hint: "Refused at the door, returned, or exchanged" },
               { label: "Back %", align: "center", hint: "Came back, of what was sent" },
-              { label: "In stock", align: "center" },
+              { label: "In stock now", align: "center", hint: "Today, whatever the dates" },
               { label: "Lasts", align: "center", hint: "How long the stock lasts at this pace" },
             ]}
             rows={rows.map((row) => ({
@@ -197,9 +209,14 @@ export async function ProductsTab({ range, currency }: { range: ReportRange; cur
                 { text: String(row.orders), sort: row.orders },
                 { text: String(row.units), sort: row.units },
                 { text: show(row.revenue), sort: row.revenue },
-                { text: row.unknown > 0 && row.cost === 0 ? "not recorded" : show(row.cost), sort: row.cost, tone: row.unknown > 0 ? ("soft" as const) : undefined },
-                { text: show(row.profit), sort: row.profit, tone: row.profit < 0 ? ("bad" as const) : undefined },
-                { text: pct(row.profit, row.revenue), sort: row.revenue > 0 ? row.profit / row.revenue : -9 },
+                { text: noCost(row) ? "not recorded" : show(row.cost), sort: row.cost, tone: row.unknown > 0 ? ("soft" as const) : undefined },
+                // (With no cost at all there is no profit to speak of.)
+                noCost(row)
+                  ? { text: "not known", sort: -999_999_999, tone: "soft" as const }
+                  : { text: show(row.profit), sort: row.profit, tone: row.profit < 0 ? ("bad" as const) : row.unknown > 0 ? ("soft" as const) : undefined },
+                noCost(row)
+                  ? { text: "—", sort: -9, tone: "soft" as const }
+                  : { text: pct(row.profit, row.revenue), sort: row.revenue > 0 ? row.profit / row.revenue : -9, tone: row.unknown > 0 ? ("soft" as const) : undefined },
                 { text: String(row.sent), sort: row.sent },
                 {
                   text: row.back > 0 ? `${row.back}` : "0",
@@ -230,7 +247,9 @@ export async function ProductsTab({ range, currency }: { range: ReportRange; cur
             &quot;Sold&quot; counts every order that stands (not cancelled or returned), dated by the
             day it was taken, so it includes orders still on their way. &quot;Came back&quot; is{" "}
             {total.refused} refused at the door, {total.returned} returned and {total.exchanged}{" "}
-            exchanged. Profit here is before the delivery companies&apos; charges, and on every
+            exchanged.{" "}
+            {total.unknown > 0 && "A profit in pale letters includes pieces with no cost recorded, so it looks higher than it is. "}
+            Profit here is before the delivery companies&apos; charges, and on every
             standing order; the Overview&apos;s profit counts only what was delivered, and takes those
             charges off.
           </How>
@@ -278,7 +297,7 @@ export async function ProductsTab({ range, currency }: { range: ReportRange; cur
                   { text: row.category, sort: row.category },
                   { text: String(row.units), sort: row.units },
                   { text: show(row.revenue), sort: row.revenue },
-                  { text: show(row.profit), sort: row.profit, tone: row.profit < 0 ? ("bad" as const) : undefined },
+                  { text: show(row.profit), sort: row.profit, tone: row.profit < 0 ? ("bad" as const) : row.unknown > 0 ? ("soft" as const) : undefined },
                 ],
               }))}
             />
