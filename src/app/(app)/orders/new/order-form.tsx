@@ -61,6 +61,7 @@ import { type HeldPiece, piecesOf, piecesPicked } from "@/lib/held";
 import { pieceCost } from "@/lib/offer";
 import { pinHref, readPin } from "@/lib/pin";
 import { PrintPicker, type PrintChoice } from "@/components/prints";
+import { NO_PRINT } from "@/lib/prints-look";
 import { PiecePicker } from "../order-actions";
 import type { PinAddress } from "@/lib/pin-address";
 import {
@@ -1265,7 +1266,9 @@ function Editor({
     const price = Number(priceText);
     // (A print kept in an unfinished order may not be offered any more.)
     const print =
-      product?.printed && row.print && prints.some((one) => one.name === row.print) ? row.print : null;
+      product?.printed && row.print && (prints.some((one) => one.name === row.print) || (defaults.exchange && row.print === NO_PRINT))
+        ? row.print
+        : null;
     const problem = !product
       ? null
       : !variant
@@ -2324,6 +2327,8 @@ function Editor({
                       <div className="mt-2 md:pl-10">
                         <PrintPicker
                           prints={prints}
+                          // (What is exchanged may have been sold plain.)
+                          plain={Boolean(defaults.exchange)}
                           value={print}
                           color={row.color}
                           onChange={(chosen) => update(row.key, { print: chosen })}

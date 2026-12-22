@@ -207,13 +207,14 @@ export default async function ProductPage({
     // Every stock change ever made to this product, added up by kind.
     db
       .select({
+        variantId: stockMovements.variantId,
         reason: stockMovements.reason,
         total: sql<number>`sum(${stockMovements.change})::int`,
       })
       .from(stockMovements)
       .innerJoin(variants, eq(variants.id, stockMovements.variantId))
       .where(eq(variants.productId, id))
-      .groupBy(stockMovements.reason),
+      .groupBy(stockMovements.variantId, stockMovements.reason),
     // Money this product brought in, on orders that were not cancelled or
     // returned: its share of what the customers paid (the COD).
     db.execute<{ revenue: string }>(sql`
@@ -314,7 +315,7 @@ export default async function ProductPage({
   /* ---------- The numbers ---------- */
 
   const moved = (reason: (typeof movementTotals)[number]["reason"]) =>
-    movementTotals.find((row) => row.reason === reason)?.total ?? 0;
+    movementTotals.reduce((sum, row) => sum + (row.reason === reason ? row.total : 0), 0);
   // Stock that came in, stock that went out on orders (returns and cancelled
   // orders put some back), and everything else: damage and count corrections.
   const purchased = moved("opening") + moved("purchase");
@@ -495,6 +496,7 @@ export default async function ProductPage({
               stock: v.stock,
               gone: goneOf.get(v.id)?.gone ?? 0,
               waiting: goneOf.get(v.id)?.waiting ?? 0,
+              lost: -(movementTotals.find((row) => row.variantId === v.id && row.reason === "damage")?.total ?? 0),
               lowStockAt: v.lowStockAt,
             }))}
             orders={waitingOrders.map((order) => ({
@@ -629,7 +631,7 @@ export default async function ProductPage({
                     {h.change > 0 ? "+" : ""}
                     {h.change}
                   </span>
-                  <span className="w-32 shrink-0 text-sm font-bold">{reasonLabel[h.reason]}</span>
+                  <span className="w-32 shrink-0 text-sm font-bold">{h.reason === "damage" && h.change > 0 ? "Put back" : reasonLabel[h.reason]}</span>
                   <span className="min-w-0 flex-1 truncate border-l border-stone-200 pl-3 text-stone-600">
                     {variantLabel(h)}
                     {h.note ? ` · ${h.note}` : ""}

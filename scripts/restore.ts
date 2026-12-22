@@ -35,6 +35,14 @@ type Copy = { takenAt?: string; takenBy?: string; formatVersion?: number; tables
 
 class Stop extends Error {}
 
+// What drizzle/0082_damage_cost.sql did to the stock there was: damaged and
+// lost pieces keep what they had cost, and the ones that no longer counted
+// are put back as such. (Read from there, so that the two are the same.)
+const damageKept = () =>
+  readFileSync(new URL("../drizzle/0082_damage_cost.sql", import.meta.url), "utf8")
+    .split("--> statement-breakpoint")
+    .slice(1);
+
 // The copy as text, whichever of the three shapes the file has.
 function open(path: string): Copy {
   let file = readFileSync(path);
@@ -361,6 +369,11 @@ async function main() {
             from salary_payments x left join users u on u.id = x.user_id
           ) one
           where one.id = s.id and s.kind = 'salary' and s.month is null`);
+      }
+      // …and one from before a damaged piece kept its cost, the same as the
+      // update of the database did (drizzle/0082).
+      if (tables.includes("stock_movements") && !copy.tables.stock_movements.some((row) => "unitCost" in row)) {
+        for (const step of damageKept()) await tx.unsafe(step);
       }
     });
 

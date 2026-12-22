@@ -122,6 +122,8 @@ export type GridVariant = {
   // came back; and pieces on orders not sent out yet.
   gone: number;
   waiting: number;
+  // Taken off as damaged or lost, less what was put back.
+  lost: number;
   lowStockAt: number;
 };
 
@@ -207,6 +209,8 @@ export function StockGrid({
   const [view, setView] = useState<View>("stock");
   const [typed, setTyped] = useState<Record<string, string>>({});
   const [note, setNote] = useState("");
+  // While taking pieces off: some that were taken off go back instead.
+  const [putBack, setPutBack] = useState(false);
   // The count being edited, if any.
   const [editing, setEditing] = useState<CountSnapshot | null>(null);
   // While counting: the orders not sent out yet that are packed in parcels
@@ -253,6 +257,7 @@ export function StockGrid({
         : {},
     );
     setNote(snapshot?.note ?? "");
+    setPutBack(false);
     setEditing(snapshot);
     setParcels(orders.filter((order) => order.packed).map((order) => order.id));
     setStopTick(stopAtZero);
@@ -295,7 +300,7 @@ export function StockGrid({
   const after = (v: GridVariant) => {
     const n = typedNumber(v);
     if (n === null || mode !== "damaged") return v.stock;
-    return v.stock - n;
+    return putBack ? v.stock + n : v.stock - n;
   };
 
   // What a cell shows. While counting, the totals add up what was typed.
@@ -313,6 +318,7 @@ export function StockGrid({
   const heldAll = sumOver(variants, (v) => v.waiting);
   const forOrdersAll = sumOver(variants, forOrders);
   const inParcelsAll = sumOver(variants, (v) => inParcels(v));
+  const lostAll = sumOver(variants, (v) => Math.max(0, v.lost));
 
   // A number that was clicked: the orders behind it (sold and gone), or
   // everything behind it (stock and shelf).
@@ -362,7 +368,7 @@ export function StockGrid({
   const save = () => {
     if (!mode) return;
     const data = new FormData();
-    data.set("kind", mode);
+    data.set("kind", mode === "damaged" && putBack ? "undamaged" : mode);
     data.set("note", note);
     if (editing) data.set("countId", editing.id);
     if (mode === "count" && canEdit) data.set("stopAtZero", stopTick ? "1" : "0");
@@ -422,9 +428,32 @@ export function StockGrid({
         flush
         aside={
           mode ? (
-            <span className="text-xs text-stone-600" data-mode-hint>
+            <span className="flex flex-wrap items-center gap-2 text-xs text-stone-600" data-mode-hint>
+              {mode === "damaged" && lostAll > 0 && (
+                <span role="group" aria-label="Take off or put back" className="flex gap-1">
+                  {[false, true].map((back) => (
+                    <button
+                      key={String(back)}
+                      type="button"
+                      data-put-back={back}
+                      aria-pressed={putBack === back}
+                      onClick={() => {
+                        if (back === putBack) return;
+                        setPutBack(back);
+                        setTyped({});
+                        setError(null);
+                      }}
+                      className={viewButton + viewTone(putBack === back)}
+                    >
+                      {back ? "Put back" : "Take off"}
+                    </button>
+                  ))}
+                </span>
+              )}
               {mode === "damaged"
-                ? "Type how many to take off."
+                ? putBack
+                  ? "Taken off by mistake, or found again: type how many to put back."
+                  : "Type how many to take off."
                 : (editing ? `Editing the count from ${editing.when}. ` : "") +
                   "Count the shelf and type what is there. " +
                   (canEdit
@@ -670,7 +699,9 @@ export function StockGrid({
                             `${color ?? ""} ${size ?? ""}`.trim() || "Quantity"
                           }
                           value={typed[v.id] ?? ""}
-                          placeholder={mode === "count" ? "?" : "0"}
+                          placeholder={mode === "count" ? "?" : putBack && v.lost <= 0 ? "" : "0"}
+                          // (Nothing of it was taken off: nothing to put back.)
+                          disabled={mode === "damaged" && putBack && v.lost <= 0}
                           onChange={(event) =>
                             setTyped((current) => ({
                               ...current,
@@ -678,7 +709,7 @@ export function StockGrid({
                             }))
                           }
                           className={
-                            "input mx-auto w-16 px-1 py-1 text-center " +
+                            "input mx-auto w-16 px-1 py-1 text-center disabled:bg-stone-100 " +
                             (next < 0 && next < v.stock ? "border-rose-500 text-rose-700" : "")
                           }
                         />
@@ -710,7 +741,11 @@ export function StockGrid({
                         ) : (
                           <span className="mt-0.5 block text-[11px] text-stone-400">
                             {next === v.stock
-                              ? `has ${v.stock}`
+                              ? putBack
+                                ? v.lost > 0
+                                  ? `of ${v.lost}`
+                                  : "none"
+                                : `has ${v.stock}`
                               : `${v.stock} → ${next}`}
                           </span>
                         )}

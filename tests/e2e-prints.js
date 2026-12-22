@@ -268,8 +268,41 @@ const ALL = "GZM SND QMR SNW VLT FSWF KHR HZE XYM DNE";
     await boss.locator("[data-duplicates] [data-duplicates-count]").waitFor();
     return (await boss.locator('[data-duplicate-group="same"] [data-duplicate-order="FOPRT3"]').count()) > 0;
   };
+  // (An older order of the same with another print does not hide them.)
+  const older = sql(`insert into orders (customer_id, payment, total, cod_amount, tracking_number, status, created_at) values ('${who}', 'cod', 110, 110, 'FOPRT4', 'delivered', now() - interval '30 days') returning id`).split("\n")[0];
+  sql(`insert into order_items (order_id, variant_id, quantity, unit_price, print) select '${older}', id, 1, 110, 'SND' from variants where sku = 'PRHT-GRA-S'`);
   const seenTwice = [await twins("null"), await twins("'VLT'"), await twins("'SND'")];
   check("prints: the same pieces ordered twice are noticed, also when one of the two has no print yet; not with two different prints", seenTwice.join() === "true,true,false", seenTwice.join());
+
+  // Set to a print by mistake: it can be set back to "No print" afterwards.
+  await staff.goto(BASE + "/orders/" + third);
+  await page.locator('[data-order-items] button:has-text("Edit items")').click();
+  await editor.waitFor();
+  await editor.locator('[data-prints] button[aria-label="No print"]').click();
+  await editor.locator('button:has-text("Save items")').click();
+  await editor.waitFor({ state: "detached" });
+  check("prints: a print chosen by mistake can be set back to \"No print\"", linesOf(third) === "PRHT-GRA-S:1:Plain", linesOf(third));
+  // The look-up finds it by the words the pages use.
+  await staff.goto(BASE + "/orders");
+  await staff.locator("main:visible [data-order-lookup]").click();
+  const look = staff.locator("[data-order-lookup-box]");
+  await look.locator("[data-order-lookup-input]").fill("no print");
+  const hit = look.locator('[data-order-lookup-hit="FOPRT3"]');
+  await hit.waitFor({ timeout: 10_000 }).catch(() => {});
+  const how = (await hit.count()) ? await flat(hit) : "not found";
+  check("prints: the order look-up finds \"no print\"", how.includes("no print") && !how.includes("Plain"), how);
+  await staff.keyboard.press("Escape");
+  // A piece that was sold plain is exchanged for a plain one.
+  sql(`update orders set status = 'delivered', dispatched_at = now() - interval '2 days', delivered_at = now() - interval '1 day' where id = '${third}'`);
+  await staff.goto(BASE + "/orders/new?exchange=" + third);
+  await staff.locator("[data-exchange-back]:visible").waitFor();
+  await fill(0, "Gray", "M");
+  await line(0).locator('[data-prints] button[aria-label="No print"]').click();
+  await staff.locator('input[aria-label="COD"]:visible').fill("20");
+  await staff.locator('button:has-text("Create order"):visible').click({ timeout: 8000 });
+  await staff.waitForURL(/\/orders\/[0-9a-f-]{36}$/);
+  const swap = staff.url().split("/").pop();
+  check("prints: a piece that was sold plain can be exchanged for a plain one", linesOf(swap) === "PRHT-GRA-M:1:Plain", linesOf(swap));
 
   /* ---------- Taking a print away ---------- */
   await openProduct(boss);

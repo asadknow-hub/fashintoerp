@@ -6,6 +6,7 @@ import { marketingTotals } from "@/lib/marketing";
 import { dayWithin, orderAmount, periodMoney, riderShort, within } from "@/lib/order-amount";
 import { matchedOf } from "@/lib/payout-match";
 import { owedStill, paidOrderIds } from "@/lib/payouts";
+import { damageCost } from "@/lib/report-pieces";
 import type { ReportRange } from "@/lib/report-range";
 import type { SpendKind } from "@/lib/spend-kinds";
 
@@ -67,14 +68,19 @@ export async function reportMoney({ since, until }: ReportRange, timezone: strin
       from order_items i
       join orders on orders.id = i.order_id
       where orders.delivered_at is not null`),
-    db.execute<{ damaged: string; damaged_units: number; gone: string; gone_units: number }>(sql`
-      select d.cost as damaged, d.units as damaged_units, g.cost as gone, g.units as gone_units
+    // (At what a piece had cost by then. The ones that were put back, typed by
+    // mistake or found again, are taken off again on the day of that.)
+    db.execute<{ damaged: string; damaged_units: number; gone: string; gone_units: number; unknown: number }>(sql`
+      select d.cost as damaged, d.units as damaged_units, g.cost as gone, g.units as gone_units,
+        greatest(d.unknown, 0) + g.unknown as unknown
       from (
-        select coalesce(-sum(m.change * v.cost), 0) as cost, coalesce(-sum(m.change), 0)::int as units
+        select coalesce(-sum(m.change * ${damageCost}), 0) as cost, coalesce(-sum(m.change), 0)::int as units,
+          coalesce(-sum(m.change) filter (where ${damageCost} = 0), 0)::int as unknown
         from stock_movements m join variants v on v.id = m.variant_id
         where m.reason = 'damage' and ${within(sql`m.created_at`, since, until)}
       ) d, (
-        select coalesce(sum(i.quantity * i.unit_cost), 0) as cost, coalesce(sum(i.quantity), 0)::int as units
+        select coalesce(sum(i.quantity * i.unit_cost), 0) as cost, coalesce(sum(i.quantity), 0)::int as units,
+          coalesce(sum(i.quantity) filter (where i.unit_cost is null), 0)::int as unknown
         from order_items i join orders on orders.id = i.order_id
         where i.back_state in ('discarded', 'none') and ${within(sql`i.back_at`, since, until)}
           and orders.dispatched_at is not null
@@ -146,6 +152,8 @@ export async function reportMoney({ since, until }: ReportRange, timezone: strin
     lostGoods,
     damagedUnits: lost.damaged_units,
     goneUnits: lost.gone_units,
+    // Of all the lost ones: with no cost recorded, so they count as nothing.
+    lostUnknown: lost.unknown,
     marketing: marketingSpent,
     salaries,
     expenses,

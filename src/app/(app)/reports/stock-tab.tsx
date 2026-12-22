@@ -4,6 +4,7 @@ import { Block } from "@/components/ui";
 import { db } from "@/db";
 import { formatMoney } from "@/lib/format";
 import { within } from "@/lib/order-amount";
+import { damageCost } from "@/lib/report-pieces";
 import type { ReportRange } from "@/lib/report-range";
 import { stockBought } from "@/lib/stock-bought";
 import { few, How, SumLine, Tile, Tiles } from "./report-ui";
@@ -71,8 +72,10 @@ export async function StockTab({
       from stock_purchases
       where ${within(sql`created_at`, since, until)}`),
     // Every other change to stock in the period, by kind.
-    db.execute<{ reason: string; units: number; cost: string }>(sql`
-      select m.reason, coalesce(sum(m.change), 0)::int as units, coalesce(sum(m.change * v.cost), 0) as cost
+    // (Damaged pieces at what they had cost by then, the rest at today's.)
+    db.execute<{ reason: string; units: number; cost: string; unknown: number }>(sql`
+      select m.reason, coalesce(sum(m.change), 0)::int as units, coalesce(sum(m.change * ${damageCost}), 0) as cost,
+        coalesce(sum(m.change) filter (where ${damageCost} = 0), 0)::int as unknown
       from stock_movements m
       join variants v on v.id = m.variant_id
       where ${movedIn}
@@ -90,7 +93,8 @@ export async function StockTab({
   ]);
 
   const show = (value: number | string) => formatMoney(value, currency);
-  const of = (reason: string) => moved.find((row) => row.reason === reason) ?? { units: 0, cost: "0" };
+  const signed = (value: number) => `${value < 0 ? "− " : ""}${show(Math.abs(value))}`;
+  const of = (reason: string) => moved.find((row) => row.reason === reason) ?? { units: 0, cost: "0", unknown: 0 };
   const sum = (pick: (row: (typeof products)[number]) => number) => products.reduce((total, row) => total + pick(row), 0);
   const total = {
     units: sum((row) => row.units),
@@ -213,7 +217,7 @@ export async function StockTab({
         </Block>
         <Block title="What was lost" subtitle={range.label} icon={<PackageMinus />}>
           <dl className="space-y-0.5" data-stock-lost>
-            <SumLine name="damage" label="Damaged" sub={few(-damage.units, "piece", "pieces")} value={show(-Number(damage.cost))} />
+            <SumLine name="damage" label="Damaged" sub={(damage.units > 0 ? `${few(damage.units, "piece", "pieces")} written off earlier, put back` : few(-damage.units, "piece", "pieces")) + (damage.unknown < 0 ? `, ${-damage.unknown} with no cost recorded` : "")} value={signed(-Number(damage.cost) || 0)} />
             <SumLine name="discarded" label="Came back and thrown away" sub={few(thrown.units, "piece", "pieces")} sign="+" value={show(thrown.cost)} />
             {thrown.gone > 0 && (
               <SumLine name="gone" label="Sent out and never came back" sub={few(thrown.gone, "piece", "pieces")} sign="+" value={show(thrown.gone_cost)} />

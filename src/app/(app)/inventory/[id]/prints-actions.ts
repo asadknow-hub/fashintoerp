@@ -74,22 +74,25 @@ export async function sendPrintsToShop(productId: string): Promise<ActionState> 
   const site = await ownAddress();
   if (!site) return { error: "Open the system at its https address to do this." };
   const sent = await sendPrints(productId, site);
-  if ("ok" in sent) {
+  const said = "ok" in sent ? sent.ok : "error" in sent ? sent.replaced : undefined;
+  if (said) {
     await audit(user, {
       area: "products",
       action: "product.prints_sent",
       subject: await productSubject(productId),
-      summary: sent.ok,
+      summary: said,
       productId,
     });
+  }
+  if ("ok" in sent) {
     after(async () => {
       for (const other of await sendPrintsEverywhere(site, productId).catch(() => [])) {
         await audit(user, {
           area: "products",
           action: "product.prints_sent",
-          subject: await productSubject(other),
-          summary: "The shop has the prints. (Sent along with another product's: the list is the same.)",
-          productId: other,
+          subject: await productSubject(other.id),
+          summary: `${other.said} (Sent along with another product's: the list is the same.)`,
+          productId: other.id,
         });
       }
     });

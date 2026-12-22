@@ -162,7 +162,7 @@ export async function stockStory(productId: string, variantIds: string[]): Promi
       .map((move, index) => ({
         key: `${move.reason}:${move.stamp}:${index}`,
         day: move.day,
-        what: move.note ?? names[move.reason as keyof typeof names],
+        what: move.note ?? (move.reason === "damage" && Number(move.pieces) > 0 ? "Put back" : names[move.reason as keyof typeof names]),
         by: move.by,
         pieces: Number(move.pieces),
       }));

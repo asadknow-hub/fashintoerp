@@ -295,16 +295,18 @@ export async function Overview({
               value={show(sums.goodsCost)}
             />
             <SumLine name="gross" label="Profit on the goods" total value={signed(sums.profit)} />
-            {Math.abs(sums.lostGoods) >= 0.005 && (
+            {(Math.abs(sums.lostGoods) >= 0.005 || sums.damagedUnits !== 0 || sums.goneUnits > 0) && (
               <SumLine
                 name="lost"
                 label="Goods lost or thrown away"
                 sub={[
                   sums.damagedUnits > 0 && `${few(sums.damagedUnits, "piece", "pieces")} damaged`,
+                  sums.damagedUnits < 0 && `${few(-sums.damagedUnits, "piece", "pieces")} written off earlier, put back`,
                   sums.goneUnits > 0 && `${few(sums.goneUnits, "piece", "pieces")} of refused parcels`,
+                  sums.lostUnknown > 0 && `${sums.lostUnknown} with no cost recorded`,
                 ].filter(Boolean).join(" · ") || undefined}
-                sign="−"
-                value={show(sums.lostGoods)}
+                sign={sums.lostGoods < 0 ? "+" : "−"}
+                value={show(Math.abs(sums.lostGoods))}
               />
             )}
             <SumLine name="marketing" label="Marketing" sign="−" value={show(sums.marketing)} />

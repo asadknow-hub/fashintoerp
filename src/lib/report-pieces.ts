@@ -10,8 +10,13 @@ import { sql } from "drizzle-orm";
 //               whole
 //   exchanged – it came back because the customer swapped it for another
 // Everything else that was sent stayed with the customer.
-export const pieceSent = sql`(o.dispatched_at is not null)`;
-export const pieceRefused = sql`(o.status = 'cancelled' and o.dispatched_at is not null)`;
+//
+// (Refused as in refusedParcel of delivery-status.ts, in every report the
+// same: the company's file can say so for an order never marked as sent.)
+export const pieceRefused = sql`(o.status = 'cancelled' and (
+  o.dispatched_at is not null or coalesce(o.courier_kind, '') in ('opened', 'returned') or coalesce(o.cancel_fee, 0) > 0
+))`;
+export const pieceSent = sql`(o.dispatched_at is not null or ${pieceRefused})`;
 export const pieceReturned = sql`(
   o.status <> 'cancelled' and (
     i.back_return
@@ -19,5 +24,8 @@ export const pieceReturned = sql`(
   )
 )`;
 export const pieceExchanged = sql`(o.status <> 'cancelled' and i.back_for is not null and not i.back_return)`;
+// What one piece that was damaged or lost had cost by then. Written for a
+// query that reads stock_movements as `m` and its size and color as `v`.
+export const damageCost = sql`coalesce(m.unit_cost, v.cost)`;
 // Any of the three.
 export const pieceBack = sql`(${pieceRefused} or ${pieceReturned} or ${pieceExchanged})`;

@@ -1288,6 +1288,8 @@ const writes = () => store.calls.filter((c) => ["ErpSetStock", "ErpFulfil", "Erp
     check("shopify prints: created in Shopify, the product gets the prints with their pictures, how each color looks, and the page called print",
       printNote.includes("Customers choose one of 10 prints") && printSaid.includes("as a draft") && field.namespace === "fashinto" && field.key === "prints" && field.type === "json" &&
         given().prints.map((one) => one.name).join(" ") === names && given().prints.every((one) => one.image === `https://cdn.shopify.com/${one.name.toLowerCase()}.png`) &&
+        // (Each size and color by its number too, for a shop read in another language.)
+        Object.keys(given().variants).length === 4 && Object.keys(given().variants).every((id) => /^\d+$/.test(id)) && [...new Set(Object.values(given().variants))].sort().join() === "Black,Gray" &&
         JSON.stringify(given().colors.Black) === '["#1a1a1b","#f4f2ec"]' && JSON.stringify(given().colors.Gray) === '["#a8abb1","#161616"]' &&
         store.templates.get(printGid) === "print" && store.files.length === 10 && store.files.every((one) => one.source.startsWith(BASE + "/prints/")),
       [printNote, printSaid, JSON.stringify(field), store.templates.get(printGid), store.files.length, sql(`select shopify_prints_note from products where id = '${printed}'`)].join(" / ").slice(0, 900));
@@ -1321,7 +1323,13 @@ const writes = () => store.calls.filter((c) => ["ErpSetStock", "ErpFulfil", "Erp
       JSON.stringify(given().colors.Stone) === '["#a8abb1","#161616"]' && store.templates.get(printGid) === "print" && told.includes("hoodie"), JSON.stringify(given().colors) + told);
     check("shopify prints: a product whose prints were never sent is left alone",
       sql(`select p.shopify_prints is null and p.shopify_prints_note is null and exists (select 1 from shopify_variant_links l join variants v on v.id = l.variant_id where v.product_id = p.id and l.state = 'approved') from products p where p.id = '${second}'`) === "t" && [...store.fields.keys()].join() === printGid, [...store.fields.keys()].join());
-    sql(`update products set printed = false where id = '${second}'`);
+    // Sent with a press on another product: the page it used is said there too.
+    store.templates.set(printGid, "hoodie2");
+    await boss.goto(BASE + "/inventory/" + second);
+    await main.locator("[data-prints-send]").click();
+    const along = await until(`select coalesce(string_agg(summary, ' ' order by at desc), '') from audit_log where action = 'product.prints_sent' and product_id = '${printed}'`, (x) => x.includes("hoodie2"), 30);
+    check("shopify prints: a product brought up to date along with another one also says the page it used before", along.includes('Its page in the shop was "hoodie2" before') && along.includes("Sent along with another product's") && store.templates.get(printGid) === "print", along);
+    sql(`update products set printed = false, shopify_prints = null, shopify_prints_note = null where id = '${second}'`);
     store.renamed = {};
 
     // Orders with a print come in with it; without one it has to be asked.
@@ -1382,7 +1390,7 @@ const writes = () => store.calls.filter((c) => ["ErpSetStock", "ErpFulfil", "Erp
   const log = fs.existsSync("tests/shots/server.log") ? fs.readFileSync("tests/shots/server.log", "utf8") : "";
   const events = sql("select string_agg(payload::text, ' ') from shopify_events");
   check("shopify: the secret and the token are never on the page or in the server's log; webhooks keep no customer details",
-    !html.includes(SECRET) && !html.includes(TOKEN) && !log.includes(SECRET) && !log.includes(TOKEN) && !/Buyer|Villa|971/.test(events),
+    !html.includes(SECRET) && !html.includes(TOKEN) && !log.includes(SECRET) && !log.includes(TOKEN) && !/Buyer|Villa|971\d{3}/.test(events), // (a moment can end in .971)
     events.slice(0, 200));
 
   check("shopify: no errors on the pages", errors.length === 0, errors.slice(0, 3).join(" | "));

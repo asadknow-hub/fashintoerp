@@ -147,15 +147,20 @@ async function storeProduct(gid: string) {
     : [];
   // Its name of each color → what the ERP calls it (nothing: not linked).
   const colors = new Map<string, string>();
+  // The color of each of its sizes and colors, by their number: the same
+  // when the shop is read in another language, where the names are not.
+  const variantColors: Record<string, string> = {};
   for (const one of nodes) {
     const name = one.selectedOptions.find((option) => /colou?r|لون/i.test(option.name))?.value;
+    if (name) variantColors[one.id.split("/").pop()!] = name;
     const ownName = ours.find((link) => link.gid === one.id)?.color;
     if (name && !colors.get(name)) colors.set(name, ownName ?? "");
   }
-  return { template: data.product.templateSuffix ?? "", colors };
+  return { template: data.product.templateSuffix ?? "", colors, variantColors };
 }
 
-export type PrintsSent = { ok: string } | { error: string } | { skipped: true };
+// `replaced`: something was changed there though it did not end well.
+export type PrintsSent = { ok: string } | { error: string; replaced?: string } | { skipped: true };
 
 // Gives the store the prints of one product (or, when it is no longer
 // printed to order, takes them away). Skipped for a product that is not in
@@ -176,12 +181,16 @@ export async function sendPrints(productId: string, site: string): Promise<Print
     await say(why);
     return { error: why };
   }
+  // The pages it used in the shop until now. Not given back by itself when
+  // the prints are taken off: said, so that they can be chosen again there.
+  const pages: string[] = [];
+  const before = () => (pages.length ? ` (Its page in the shop was "${pages.join('", "')}" before.)` : "");
   try {
     const list = product.printed ? await offered() : [];
     const colors = await colorsOf(productId);
     await sendPictures(list, site);
     // (One that is no longer in the store has nothing to be told.)
-    const there: { gid: string; template: string; colors: Map<string, string> }[] = [];
+    const there: ({ gid: string } & NonNullable<Awaited<ReturnType<typeof storeProduct>>>)[] = [];
     for (const { gid } of theirs) {
       const found = gid ? await storeProduct(gid) : null;
       if (gid && found) there.push({ gid, ...found });
@@ -206,13 +215,13 @@ export async function sendPrints(productId: string, site: string): Promise<Print
                 return [name, [cloth, inkOn(cloth)]];
               }),
             ),
+            variants: one.variantColors,
           }),
         })),
       },
       { write: "products", safeToRepeat: true },
     );
     refused(data.metafieldsSet);
-    const pages: string[] = [];
     for (const { gid, template: has } of there) {
       const wants = product.printed ? PRINT_TEMPLATE : has === PRINT_TEMPLATE ? "" : has;
       if (has === wants) continue;
@@ -224,27 +233,24 @@ export async function sendPrints(productId: string, site: string): Promise<Print
         { write: "products", safeToRepeat: true },
       );
       refused(done.productUpdate);
-      // (Not given back by itself when the prints are taken off: said, so
-      // that it can be chosen again in Shopify.)
       if (product.printed && has) pages.push(has);
     }
     await db
       .update(products)
       .set({ shopifyPrints: printsFor(product.printed, list, colors, theirs.flatMap(({ gid }) => gid ?? [])), shopifyPrintsNote: null })
       .where(eq(products.id, productId));
-    const before = pages.length ? ` (Its page in the shop was "${pages.join('", "')}" before.)` : "";
-    return { ok: product.printed ? `The shop has the prints.${before}` : "The shop no longer offers prints on it." };
+    return { ok: product.printed ? `The shop has the prints.${before()}` : "The shop no longer offers prints on it." };
   } catch (err) {
     const error = err instanceof ShopifyError ? err.message : "Something went wrong while sending the prints. Try again in a few minutes.";
     if (!(err instanceof ShopifyError)) console.error("Sending prints failed", err);
-    await say(error);
-    return { error };
+    await say(error + before());
+    return { error: error + before(), ...(pages.length && { replaced: before().trim() }) };
   }
 }
 
 // The same for the other products whose prints were sent before, after the
 // list of prints was changed. (Never one that was not: its first time is
-// for the Owner to press.) Says which ones were brought up to date.
+// for the Owner to press.) Says which ones were brought up to date, and how.
 export async function sendPrintsEverywhere(site: string, but: string) {
   const list = await db
     .select({ id: products.id })
@@ -258,7 +264,11 @@ export async function sendPrintsEverywhere(site: string, but: string) {
         ne(products.shopifyPrints, NOTHING),
       ),
     );
-  const done: string[] = [];
-  for (const one of list) if ("ok" in (await sendPrints(one.id, site))) done.push(one.id);
+  const done: { id: string; said: string }[] = [];
+  for (const one of list) {
+    const sent = await sendPrints(one.id, site);
+    const said = "ok" in sent ? sent.ok : "error" in sent ? sent.replaced : undefined;
+    if (said) done.push({ id: one.id, said });
+  }
   return done;
 }

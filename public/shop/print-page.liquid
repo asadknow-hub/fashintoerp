@@ -174,10 +174,16 @@ html{overscroll-behavior-y:none}
     const of = (variant, option) => (option < 0 ? '' : variant.options[option]);
     const all = (option) => [...new Set(data.variants.map((variant) => of(variant, option)))];
     const store = data.store || {}, prints = store.prints || [], cloth = store.colors || {};
+    // How a color looks: by its name, or (its name is another one when the
+    // shop is read in another language) by what the store calls one of its pieces.
+    const look = (name) => {
+      const known = data.variants.find((variant) => of(variant, C) === name && cloth[(store.variants || {})[variant.id]]);
+      return cloth[name] || (known && cloth[store.variants[known.id]]) || [];
+    };
     const colors = all(C).map((name) => ({
       name,
-      hex: (cloth[name] || [])[0] || '#8c9099',
-      ink: (cloth[name] || [])[1] || '#f4f2ec',
+      hex: look(name)[0] || '#8c9099',
+      ink: look(name)[1] || '#f4f2ec',
       photo: (data.variants.find((variant) => of(variant, C) === name && variant.photo) || { photo: data.main }).photo,
     }));
     // A choice that this page can't offer: then nothing is sold here, rather
@@ -433,7 +439,7 @@ html{overscroll-behavior-y:none}
       const own = document.querySelector('.fx-pdp[hidden]'), line = document.querySelector('.fx-mq[hidden]');
       if (document.querySelector('.product-details')) return;
       if (own) {
-        own.querySelectorAll('.fx-eb,.fx-fd,.fx-shr,.fx-inf').forEach((el) => el.remove());
+        own.querySelectorAll('.fx-eb,.fx-fd,.fx-shr,.fx-inf,.fx-ctl').forEach((el) => el.remove());
         $('text').before(own);
         const about = own.querySelector('.fx-ad');
         if (about) about.append($('text'));

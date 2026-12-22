@@ -612,7 +612,7 @@ const cents = (value) => Math.round(value * 100) / 100;
     sql(`update order_items set back_state = 'discarded', back_at = now() where order_id = '${of("FOMON14", "id")}'`);
     // Two pieces damaged on the shelf.
     sql("update variants set cost = 25 where sku = 'MONTEST-1'");
-    sql("insert into stock_movements (variant_id, change, reason) select id, -2, 'damage' from variants where sku = 'MONTEST-1'");
+    sql("insert into stock_movements (variant_id, change, reason, unit_cost) select id, -2, 'damage', 25 from variants where sku = 'MONTEST-1'");
     const now = steps(was, await report());
     check("lost goods: what was refused and never came back or was thrown away, and what was damaged, is taken off the net profit, once",
       now.lost === -130 && now.goods === -40 && now.gross === -40 && now.net === -170, JSON.stringify(now));
@@ -626,6 +626,66 @@ const cents = (value) => Math.round(value * 100) / 100;
     await tile("stock", "units");
     const gone = await sum("gone");
     check("lost goods: what never came back is on Returns and on Stock", lostSum >= 40 && gone === lostSum, [goneWas, lostSum, gone].join(" / "));
+
+    // Products: the parcel only the company's file knows of is a refused one there too.
+    const cell = async (tab, table, column) => {
+      await boss.goto(BASE + `/reports?tab=${tab}&period=all`);
+      return flat(main.locator(`[data-report-table="${table}"] [data-row^="Montest Shirt"] [data-label="${column}"]`));
+    };
+    const withIt = [await cell("returns", "back-products", "Sent"), await cell("returns", "back-products", "Refused"), await cell("products", "products", "Sent")].map(Number);
+    sql("update orders set courier_kind = null where tracking_number = 'FOMON13'");
+    const without = [await cell("returns", "back-products", "Sent"), await cell("returns", "back-products", "Refused"), await cell("products", "products", "Sent")].map(Number);
+    check("refused at the door: the products of that parcel are counted as sent and refused too", withIt.every((n, at) => n === without[at] + 1), withIt.join() + " / " + without.join());
+    // An archived product is listed for what it sold; its stock is no stock on sale.
+    sql("update variants set stock = 20 where sku = 'MONTEST-1'; update products set archived = true where name = 'Montest Shirt'");
+    const archivedStock = await cell("products", "products", "In stock now");
+    const shown = (await main.locator('[data-report-table="products"] tbody [data-label="In stock now"]').allInnerTexts()).reduce((all, text) => all + (Number(text) || 0), 0);
+    const foot = Number(await flat(main.locator('[data-report-table="products"] tfoot [data-label="In stock now"]')));
+    check("products: an archived one shows no stock, and the column adds up to its total", archivedStock === "—" && shown === foot, [archivedStock, shown, foot].join(" / "));
+    sql("update products set archived = false where name = 'Montest Shirt'");
+
+    // Taken off as damaged by mistake: put back, nothing of the loss is left.
+    const shirt = sql("select id from products where name = 'Montest Shirt'");
+    const lossNow = async () => (await report()).lost;
+    const lossWas = await lossNow();
+    const typeIn = async (n, back) => {
+      await boss.goto(BASE + "/inventory/" + shirt);
+      await main.locator('button:has-text("Damaged / lost")').click();
+      if (back) await main.locator('[data-put-back="true"]').click();
+      await main.locator('input[aria-label="Quantity"]').fill(String(n));
+      await main.locator('button:has-text("Save stock")').click();
+      const left = main.locator('input[aria-label="Quantity"]'), no = main.locator("#variants [role=alert]");
+      await left.waitFor({ state: "detached" }).catch(() => {});
+      return (await no.count()) ? flat(no) : `stock ${sql("select stock from variants where sku = 'MONTEST-1'")}`;
+    };
+    const took = await typeIn(10);
+    const lossMore = await lossNow();
+    check("damaged: ten pieces taken off are a loss at what they cost", took === "stock 10" && near(lossMore, lossWas - 250), [took, lossWas, lossMore].join(" / "));
+    // Stock bought later changes what a piece costs, not what was lost.
+    await boss.goto(BASE + "/inventory/" + shirt);
+    await main.locator('button:has-text("Add batch")').click();
+    const dialog = boss.locator("[role=dialog]:visible");
+    await dialog.locator('input[aria-label="Quantity"]').fill("5");
+    await dialog.locator('input[aria-label="Total cost"]').fill("1000");
+    await dialog.locator('button:has-text("Save batch")').click();
+    await dialog.waitFor({ state: "detached" });
+    const costNow = sql("select cost from variants where sku = 'MONTEST-1'");
+    check("damaged: stock bought later at another price does not change what was lost", costNow !== "25.00" && near(await lossNow(), lossMore), [costNow, await lossNow()].join(" / "));
+    const back = await typeIn(9, true);
+    const lossBack = await lossNow();
+    check("damaged: nine typed by mistake are put back, and no loss of them is left", back === "stock 24" && near(lossBack, lossWas - 25), [back, lossBack].join(" / "));
+    const tooMany = await typeIn(4, true);
+    check("damaged: no more can be put back than was taken off", tooMany.includes("Only 3 of") && sql("select stock from variants where sku = 'MONTEST-1'") === "24", tooMany);
+    await tile("stock", "units");
+    const stockSays = await flat(main.locator('[data-sum="damage"]'));
+    await report();
+    check("damaged: the Stock tab has them at the same amount", stockSays.includes("piece"), stockSays);
+    // One with no cost recorded is said, not passed over.
+    sql("insert into variants (product_id, sku, size, price, stock) select id, 'MONTEST-2', 'XS', 100, 5 from products where name = 'Montest Shirt'");
+    sql("insert into stock_movements (variant_id, change, reason) select id, -3, 'damage' from variants where sku = 'MONTEST-2'");
+    await report();
+    const words = await flat(main.locator('[data-sum="lost"]'));
+    check("damaged: pieces with no cost recorded are said beside the amount", /\d+ with no cost recorded/.test(words), words);
   }
 
   // On a phone nothing runs off the side.

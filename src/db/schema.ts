@@ -262,6 +262,9 @@ export const stockMovements = pgTable(
       .references(() => variants.id, { onDelete: "cascade" }),
     change: integer("change").notNull(),
     reason: stockReason("reason").notNull(),
+    // Of pieces that were damaged or lost: what one had cost by then, so that
+    // stock bought later does not change what was lost. (Empty: not known.)
+    unitCost: money("unit_cost"),
     note: text("note"),
     orderId: uuid("order_id"),
     userId: uuid("user_id").references(() => users.id, {

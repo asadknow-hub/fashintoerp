@@ -1591,6 +1591,9 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
     await asked.locator("[data-ask-yes]").click();
     await boss.locator("main:visible [data-pending-allocation]").waitFor();
     const formula = await flat(boss.locator("main:visible [data-stock-formula]"));
+    // (Of the 5 damaged pieces 2 were of the batch that is gone: no loss any more.)
+    const lossLeft = sql(`select string_agg(v.size || ' ' || t.n, ', ' order by v.size) from (select variant_id, -sum(change) as n from stock_movements where reason = 'damage' group by variant_id) t join variants v on v.id = t.variant_id where v.product_id = '${tee}'`);
+    check("delete batch: the damaged pieces it takes with it are no loss any more", lossLeft === "L 0, M 3", lossLeft);
     check("delete batch: the pieces go, the sold ones stay as pending allocation", stock() === "L 0, M 0, S -3" && (await lots.count()) === 1 && (await flat(boss.locator("main:visible [data-pending-allocation]"))).startsWith("3 pieces pending allocation.") && formula.includes("3 purchased − 3 sold − 3 damaged or corrected = 0 available − 3 pending allocation") && sql(`select summary from audit_log where action = 'stock.batch_deleted' and product_id = '${tee}'`) === "Deleted a purchase batch of 25 pieces (Opening stock); 3 pieces sold on orders are pending allocation", stock() + " | " + formula);
     await boss.goto(BASE + "/orders?status=nostock");
     await boss.locator("main:visible [data-orders]").waitFor();

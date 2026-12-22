@@ -226,8 +226,11 @@ export async function ProductsTab({ range, currency }: { range: ReportRange; cur
                   tone: row.back > 0 ? ("bad" as const) : ("soft" as const),
                 },
                 { text: pct(row.back, row.sent), sort: row.sent > 0 ? row.back / row.sent : -1 },
-                { text: String(row.stock), sort: row.stock, tone: row.stock === 0 ? ("bad" as const) : undefined },
-                lasts(row),
+                // (Pieces of an archived product are not on sale: not in the total either.)
+                row.archived
+                  ? { text: "—", sort: -1, tone: "soft" as const }
+                  : { text: String(row.stock), sort: row.stock, tone: row.stock === 0 ? ("bad" as const) : undefined },
+                row.archived ? { text: "—", sort: 999_999, tone: "soft" as const } : lasts(row),
               ],
             }))}
             foot={[

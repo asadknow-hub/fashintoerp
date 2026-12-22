@@ -81,8 +81,11 @@ import type { Tx } from "@/db";
 // A pop-up was saved after someone else had changed the order under it.
 // "Stop orders at zero" is on for the product: what Staff are told when an
 // order asks for more of a size and color than there is.
-const outOfStock = (item: { name: string; size: string | null; color: string | null }, left: number) =>
-  `Out of stock: ${item.name} · ${variantLabel(item)} has ${left > 0 ? `only ${left}` : "none"} left. ` +
+type Sized = { name: string; size: string | null; color: string | null };
+// (Its size and color only: stock is not kept by print.)
+const sizeOf = (item: Sized) => `${item.name} · ${variantLabel({ size: item.size, color: item.color })}`;
+const outOfStock = (item: Sized, left: number) =>
+  `Out of stock: ${sizeOf(item)} has ${left > 0 ? `only ${left}` : "none"} left. ` +
   "Orders for this product stop at zero: lower the quantity, pick another size or color, or ask an Owner.";
 
 class StaleError extends StockError {
@@ -302,13 +305,15 @@ async function checkPrints(
   lines: Line[],
   found: { id: string; name: string; size: string | null; color: string | null; printed: boolean }[],
   before: { variantId: string; print: string | null }[] | null,
+  // "No print" may be chosen: on an order there is, and on an exchange (the
+  // piece that comes back may have been sold plain).
+  plain = before !== null,
 ) {
   if (!lines.some((line) => line.print) && !found.some((item) => item.printed)) return;
   const offered = await tx.select({ name: prints.name, active: prints.active }).from(prints);
   const known = new Set([
     ...offered.filter((one) => one.active).map((one) => one.name),
-    // "No print": for a piece that was sold plain, on an order there is.
-    ...(before ? [NO_PRINT] : []),
+    ...(plain ? [NO_PRINT] : []),
     ...(before ?? []).flatMap((one) => one.print ?? []),
   ]);
   for (const line of lines) {
@@ -321,13 +326,13 @@ async function checkPrints(
       continue;
     }
     if (line.print && !known.has(line.print)) {
-      throw new StockError(`The ${line.print} print is no longer offered. Pick another one for ${item.name} · ${variantLabel(item)}.`);
+      throw new StockError(`The ${line.print} print is no longer offered. Pick another one for ${sizeOf(item)}.`);
     }
     // An order that came in without its print (from the online store) can
     // have its other items changed before the customer has been asked. A
     // print that was there is never dropped by a screen that didn't send it.
     if (!line.print && !before?.some((one) => one.variantId === line.variantId && !one.print)) {
-      throw new StockError(`Choose the print for ${item.name} · ${variantLabel(item)}.`);
+      throw new StockError(`Choose the print for ${sizeOf(item)}.`);
     }
   }
 }
@@ -506,7 +511,7 @@ export async function createOrder(
           throw new StockError(`${item.name} is no longer on sale. Take it off the order.`);
         }
       }
-      await checkPrints(tx, lines, found, null);
+      await checkPrints(tx, lines, found, null, Boolean(exchangeOf));
       // An order can be taken for pieces that are not in stock: the stock
       // number then goes below zero by what is owed, and the order says so.
 
@@ -593,7 +598,7 @@ export async function createOrder(
         if (missing > 0) {
           const item = found.find((one) => one.id === line.variantId)!;
           if (item.stopAtZero && !manages(user.role)) throw new StockError(outOfStock(item, line.quantity - missing));
-          notInStock.push(`${missing} × ${item.name} · ${variantLabel(item)}`);
+          notInStock.push(`${missing} × ${item.name} · ${variantLabel({ ...item, print: line.print })}`);
         }
       }
 
@@ -1173,14 +1178,20 @@ export async function findDuplicates(): Promise<DuplicateGroup[]> {
       bySignature.set(key, [...(bySignature.get(key) ?? []), row]);
     }
     for (const alike of bySignature.values()) {
-      // (The same sizes and colors with another print are other pieces.)
-      const kinds: Row[][] = [];
+      // (The same sizes and colors with another print are other pieces. One
+      // whose print is not known yet may be the same as either: it is listed
+      // with every order it can be a second time.)
+      let groups: Row[][] = [];
       for (const row of alike) {
-        const kind = kinds.find((list) => list.every((one) => samePieces(inside.get(one.id)!.held, inside.get(row.id)!.held)));
-        if (kind) kind.push(row);
-        else kinds.push([row]);
+        const mine = inside.get(row.id)!.held;
+        const twins = groups.filter((group) =>
+          group.some((one) => row.createdAt.getTime() - one.createdAt.getTime() <= 7 * DAY && samePieces(inside.get(one.id)!.held, mine)),
+        );
+        groups = [...groups.filter((group) => !twins.includes(group)), [...twins.flat(), row]];
       }
-      for (const kind of kinds) same.push(...runs(kind, 7 * DAY));
+      for (const group of groups) {
+        if (group.length > 1) same.push(group.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()));
+      }
     }
     for (const run of same) groups.push({ kind: "same", rows: run });
     // The same day, different pieces (a run that is not already listed whole).
@@ -1361,7 +1372,8 @@ export async function lookUpOrders(typed: string, where: string = "all"): Promis
   const words = q.split(" ").filter(Boolean).slice(0, 8);
   // (The description written out from the items is not saved: the items
   // themselves are looked in.)
-  const items = sql<string | null>`(select string_agg(concat_ws(' ', p.name, v.color, v.size, i.print), ', ')
+  const items = sql<string | null>`(select string_agg(concat_ws(' ', p.name, v.color, v.size,
+      case when i.print = ${NO_PRINT} then 'no print' else i.print || ' print' end), ', ')
     from order_items i join variants v on v.id = i.variant_id join products p on p.id = v.product_id
     where i.order_id = ${orders.id})`;
   // Each place words are looked in: what it is called, and which field it is part of.
@@ -3032,7 +3044,7 @@ export async function editOrderItems(
         if (lacking > 0 && item.stopAtZero && !manages(user.role)) {
           throw new StockError(outOfStock(item, more - lacking));
         }
-        if (lacking > 0) notThere.push(`${lacking} × ${item.name} · ${variantLabel(item)}`);
+        if (lacking > 0) notThere.push(`${lacking} × ${sizeOf(item)}`);
       }
 
       await tx.delete(orderItems).where(eq(orderItems.orderId, orderId));

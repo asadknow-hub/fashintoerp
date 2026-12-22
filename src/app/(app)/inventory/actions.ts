@@ -32,7 +32,7 @@ import { openOrders, shelfHeld } from "@/lib/shelf";
 import { cleanTag } from "@/lib/media-rules";
 import { offerTotal } from "@/lib/offer";
 import { manages } from "@/lib/roles";
-import { changeStock, StockError } from "@/lib/stock";
+import { changeStock, putBackDamaged, StockError } from "@/lib/stock";
 
 // Products, prices and stock are looked after by Owners and the System
 // Admin. Staff can look at them, and can save a fresh count of the shelf for
@@ -960,7 +960,10 @@ export async function updateVariants(
 // Pieces that come back from customers are put back on their order's page,
 // so the only thing typed straight into the grid is what was damaged or lost.
 const adjustments = {
-  damaged: { reason: "damage", sign: -1 },
+  damaged: { sign: -1 },
+  // Typed by mistake, or found again. (Not the other way of putting a stock
+  // number right, a fresh count: that says nothing about what was lost.)
+  undamaged: { sign: 1 },
 } as const;
 
 // Adds or removes the numbers typed into the stock grid, all together or not
@@ -980,7 +983,7 @@ export async function adjustStockGrid(
   try {
     const changed = await db.transaction(async (tx) => {
       const rows = await tx
-        .select({ id: variants.id })
+        .select({ id: variants.id, size: variants.size, color: variants.color })
         .from(variants)
         .where(eq(variants.productId, productId))
         .orderBy(variants.id)
@@ -993,13 +996,18 @@ export async function adjustStockGrid(
           throw new StockError("Use whole numbers, 0 or more.");
         }
         if (quantity === 0) continue;
-        await changeStock(tx, {
-          variantId: row.id,
-          change: kind.sign * quantity,
-          reason: kind.reason,
-          note,
-          userId: user.id,
-        });
+        if (kind.sign < 0) {
+          await changeStock(tx, { variantId: row.id, change: -quantity, reason: "damage", note, userId: user.id });
+        } else {
+          const back = await putBackDamaged(tx, { variantId: row.id, pieces: quantity, note, userId: user.id });
+          if (back < quantity) {
+            throw new StockError(
+              back === 0
+                ? `No pieces of ${variantLabel(row)} were taken off as damaged or lost.`
+                : `Only ${back} of ${variantLabel(row)} ${back === 1 ? "was" : "were"} taken off as damaged or lost.`,
+            );
+          }
+        }
         count++;
       }
       return count;
@@ -1014,7 +1022,7 @@ export async function adjustStockGrid(
     action: "stock." + kindName,
     subject: await productSubject(productId),
     summary:
-      (kindName === "damaged" ? "Took pieces off stock as damaged or lost" : "Added returned pieces to stock") +
+      (kindName === "damaged" ? "Took pieces off stock as damaged or lost" : "Put pieces back that were taken off as damaged or lost") +
       (note ? ` (${note})` : ""),
     productId,
   });
@@ -1050,6 +1058,17 @@ async function recost(tx: Tx, productId: string) {
         and(
           isNull(orderItems.unitCost),
           sql`${orderItems.variantId} in (select id from variants where product_id = ${productId})`,
+        ),
+      );
+    // (And so do pieces that were damaged or lost before it was known.)
+    await tx
+      .update(stockMovements)
+      .set({ unitCost: cost })
+      .where(
+        and(
+          eq(stockMovements.reason, "damage"),
+          isNull(stockMovements.unitCost),
+          sql`${stockMovements.variantId} in (select id from variants where product_id = ${productId})`,
         ),
       );
   }
@@ -1197,13 +1216,7 @@ export async function saveBatch(
           userId: user.id,
           short: true,
         });
-        await changeStock(tx, {
-          variantId: line.variantId,
-          change: line.dropped,
-          reason: "adjustment",
-          note: `${corrected}: pieces written off from it no longer count`,
-          userId: user.id,
-        });
+        await dropWrittenOff(tx, line, `${corrected}: pieces written off from it no longer count`, user.id);
       }
       leftPending = sumOf(effect, (line) => line.pending);
       for (const item of items) {
@@ -1420,6 +1433,25 @@ async function batchRemoval(
   });
 }
 
+// The written-off pieces a batch takes with it (`dropped`) are no loss any
+// more: the damaged or lost ones are put back as such, the rest as a
+// correction.
+async function dropWrittenOff(
+  tx: Tx,
+  line: { variantId: string; dropped: number },
+  note: string,
+  userId: string,
+) {
+  const back = await putBackDamaged(tx, { variantId: line.variantId, pieces: line.dropped, note, userId });
+  await changeStock(tx, {
+    variantId: line.variantId,
+    change: line.dropped - back,
+    reason: "adjustment",
+    note,
+    userId,
+  });
+}
+
 const sumOf = <T,>(rows: T[], pick: (row: T) => number) =>
   rows.reduce((sum, row) => sum + pick(row), 0);
 
@@ -1529,13 +1561,7 @@ export async function deletePurchase(purchaseId: string): Promise<ActionState> {
         userId: user.id,
         short: true,
       });
-      await changeStock(tx, {
-        variantId: line.variantId,
-        change: line.dropped,
-        reason: "adjustment",
-        note: `Batch deleted${name}: pieces written off from it no longer count`,
-        userId: user.id,
-      });
+      await dropWrittenOff(tx, line, `Batch deleted${name}: pieces written off from it no longer count`, user.id);
     }
     // What a payout paid on it goes with it: the payout can then be put on
     // the batch that is typed in its place.

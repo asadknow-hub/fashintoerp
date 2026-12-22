@@ -19,7 +19,6 @@ import { useActionState, useEffect, useRef, useState, useTransition } from "reac
 import { Modal } from "@/components/modal";
 import { PrintPicker, type PrintChoice } from "@/components/prints";
 import { pieceCost } from "@/lib/offer";
-import { NO_PRINT } from "@/lib/prints-look";
 import { askShortAgain } from "../../riders/actions";
 import { deleteOrder, editOrder, editOrderItems, markRefund, settleItem } from "../actions";
 import { GIFT_SIZES } from "@/lib/gift";
@@ -925,11 +924,6 @@ export function ItemsEditor({
       unitPrice: line.unitPrice === null ? "" : line.unitPrice.toFixed(2),
       was: line.was,
     }));
-  // A piece here has no print though its product has: it may have been sold
-  // plain, before its customers could choose one.
-  const soldPlain = lines.some(
-    (line) => line.print === NO_PRINT || (!line.print && productOfVariant(line.variantId)?.printed),
-  );
   const [rows, setRows] = useState<EditorLine[]>(start);
   const [codText, setCodText] = useState(cod.toFixed(2));
   if (result !== seen) {
@@ -1118,7 +1112,8 @@ export function ItemsEditor({
                     <div className="sm:col-span-6">
                       <PrintPicker
                         prints={prints}
-                        plain={soldPlain}
+                        // (It may have been sold plain.)
+                        plain
                         value={row.print}
                         color={variant?.color}
                         onChange={(chosen) => change(row.key, { print: chosen })}

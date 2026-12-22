@@ -38,7 +38,7 @@ export function PrintPicker({
   onChange,
 }: {
   prints: PrintChoice[];
-  // "No print" can be chosen too: on an order that holds a piece without one.
+  // "No print" can be chosen too: on an order there is, and on an exchange.
   plain?: boolean;
   value: string | null;
   color: string | null | undefined;

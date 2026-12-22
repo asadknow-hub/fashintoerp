@@ -118,6 +118,7 @@ export async function ReturnsTab({
   // Their worth at cost, saying how many have none recorded.
   const atCost = (cost: string, unknown: number) =>
     `${show(cost)} at cost${unknown > 0 ? ` (${few(unknown, "piece has", "pieces have")} no cost recorded)` : ""}`;
+  const noCost = (unknown: number) => (unknown > 0 ? `. ${few(unknown, "piece has", "pieces have")} no cost recorded` : "");
   const returned = events.returnedAll + events.returnedPart;
   const cameBack = returned + events.refused;
   // What all of it cost: the trips paid for nothing, less what customers
@@ -146,7 +147,9 @@ export async function ReturnsTab({
         <Block title="What happened" subtitle={range.label} icon={<Undo2 />}>
           {happened === 0 ? (
             <p className="text-sm text-stone-500" data-returns-none>
-              Nothing came back and nothing was cancelled in this time.
+              {Number(events.fees) >= 0.005
+                ? "Nothing came back in this time. The charges beside are for parcels refused on another day: a charge counts on the day the order was cancelled here."
+                : "Nothing came back and nothing was cancelled in this time."}
             </p>
           ) : (
             <ul className="space-y-2" data-back-kinds>
@@ -171,15 +174,16 @@ export async function ReturnsTab({
             <SumLine name="covered" label="Covered by the customers" sign="−" value={show(events.covered)} />
             <SumLine name="first-trips" label="First delivery of orders that came back whole" sign="+" value={show(events.firstTrips)} />
             <SumLine name="fees" label="Charges for refused parcels" sub="Delivery companies and riders" sign="+" value={show(events.fees)} />
-            <SumLine name="discarded" label="Goods thrown away" sub={few(pieces.discarded, "piece", "pieces") + ", at what they cost you"} sign="+" value={show(pieces.discarded_cost)} />
+            <SumLine name="discarded" label="Goods thrown away" sub={few(pieces.discarded, "piece", "pieces") + ", at what they cost you" + noCost(pieces.discarded_unknown)} sign="+" value={show(pieces.discarded_cost)} />
             {pieces.lost > 0 && (
-              <SumLine name="lost" label="Goods that never came back" sub={few(pieces.lost, "piece", "pieces") + ", marked as not coming back"} sign="+" value={show(pieces.lost_cost)} />
+              <SumLine name="lost" label="Goods that never came back" sub={few(pieces.lost, "piece", "pieces") + ", marked as not coming back" + noCost(pieces.lost_unknown)} sign="+" value={show(pieces.lost_cost)} />
             )}
             <SumLine name="total" label="Cost of what came back" strong={cost > 0 ? "bad" : "good"} value={show(cost)} />
           </dl>
           <How>
             Refunds are not a cost in themselves: they give back money that came in. They are taken
-            off Income on the Overview.
+            off Income on the Overview. Charges for refused parcels count on the day the order was
+            cancelled here, as on the Overview, which can be a day after the company&apos;s own.
           </How>
         </Block>
       </div>
