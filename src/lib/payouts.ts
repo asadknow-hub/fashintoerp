@@ -43,11 +43,19 @@ const deliveredLine = sql`(
   and l.status !~* '(cancel|return|\\mrto\\M|un-?delivered|not\\s+delivered)'
 )`;
 
+// Of the order `x` in a query: the part of its rider_cash the rider did not
+// collect but owes (an Owner said so: src/lib/rider-short.ts).
+const owedPart = sql`(case when x.rider_short_decision = 'owes'
+  then least(coalesce(x.rider_short_amount, 0), coalesce(x.rider_cash, 0)) else 0 end)`;
+
 // The delivered orders whose money came in, one row each (`lines`):
 //   - an order a paid statement lists as delivered, with the COD and the
 //     charges that statement (and any later one) has for it;
 //   - a rider's delivered orders, the oldest first, as far as the cash they
-//     handed over covers them (less their fee for each one).
+//     handed over covers them (less their fee for each one). What a rider
+//     owes for cash they did not collect ("owed", part of rider_cash) comes
+//     after all of that: the order counts with the cash it had, and with the
+//     rest once that is handed over too.
 const countedOrders = sql`
   with paid as (
     select l.order_id,
@@ -61,13 +69,20 @@ const countedOrders = sql`
   ),
   ridden as (
     select o.id as order_id, 'Rider ' || coalesce(o.rider_name, '') as via,
-      coalesce(o.rider_cash, 0) as cod, coalesce(o.delivery_charge, 0) as charge
+      o.own + case when o.owed_upto <= coalesce(h.handed, 0) + 0.005 then o.owed else 0 end as cod,
+      coalesce(o.delivery_charge, 0) as charge
     from (
-      select x.id, x.rider_id, x.rider_name, x.rider_cash, x.delivery_charge,
-        sum(greatest(coalesce(x.rider_cash, 0) - coalesce(x.delivery_charge, 0), 0))
-          over (partition by x.rider_id order by x.delivered_at, x.number) as upto
-      from orders x
-      where x.rider_id is not null and x.delivered_at is not null and x.status in ('delivered', 'returned')
+      select y.*,
+        sum(greatest(y.own - coalesce(y.delivery_charge, 0), 0))
+          over (partition by y.rider_id order by y.delivered_at, y.number) as upto,
+        sum(greatest(y.own - coalesce(y.delivery_charge, 0), 0)) over (partition by y.rider_id)
+          + sum(y.owed) over (partition by y.rider_id order by y.delivered_at, y.number) as owed_upto
+      from (
+        select x.id, x.number, x.delivered_at, x.rider_id, x.rider_name, x.delivery_charge,
+          coalesce(x.rider_cash, 0) - ${owedPart} as own, ${owedPart} as owed
+        from orders x
+        where x.rider_id is not null and x.delivered_at is not null and x.status in ('delivered', 'returned')
+      ) y
     ) o
     left join (
       -- A handover settled with the rider's pay says what they kept
@@ -77,7 +92,7 @@ const countedOrders = sql`
         sum(g.amount + coalesce(g.commission, 0)) - coalesce(sum(t.fees), 0) as handed
       from rider_handovers g
       left join lateral (
-        select sum(least(coalesce(x.delivery_charge, 0), coalesce(x.rider_cash, 0))) as fees
+        select sum(least(coalesce(x.delivery_charge, 0), coalesce(x.rider_cash, 0) - ${owedPart})) as fees
         from orders x
         where x.rider_handover_id = g.id and g.commission is not null
           and x.delivered_at is not null and x.status in ('delivered', 'returned')

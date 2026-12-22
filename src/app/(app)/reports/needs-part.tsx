@@ -4,7 +4,8 @@ import { IntentLink as Link } from "@/components/intent-link";
 import { db } from "@/db";
 import { customers, deliveryCompanies, orders, products, variants } from "@/db/schema";
 import { formatMoney, orderName } from "@/lib/format";
-import { customerRefund } from "@/lib/order-amount";
+import { customerRefund, riderShort } from "@/lib/order-amount";
+import { openPayouts } from "@/lib/payout-pays";
 import { expected, LATE_MONEY_DAYS, lateOwed, LATE_PARCEL_DAYS, owedWhere, parcelsNotBack, settled } from "@/lib/receipts";
 import { riderCashSql } from "@/lib/riders";
 import { waitingForStock } from "@/lib/shelf";
@@ -12,8 +13,8 @@ import { few, Part } from "./report-ui";
 
 // What is waiting for someone, as things stand right now, whatever the
 // dates of the report: only what there is something of.
-export async function NeedsPart({ currency }: { currency: string }) {
-  const [[owed], [now], [low], [claims], stuck, waiting, notBack, [cash]] = await Promise.all([
+export async function NeedsPart({ currency, timezone }: { currency: string; timezone: string }) {
+  const [[owed], [now], [low], [claims], stuck, waiting, notBack, [cash], [short], loose] = await Promise.all([
     // Refunds not sent yet, however long ago the return was: money still owed.
     db
       .select({
@@ -70,7 +71,22 @@ export async function NeedsPart({ currency }: { currency: string }) {
       select coalesce(sum(c.holds), 0) as holds, count(*)::int as riders
       from (select collected - handed - waiting - kept as holds from (${riderCashSql}) cash) c
       where c.holds >= 0.005`),
+    // What riders did not collect, and nobody said yet what it is.
+    db
+      .select({
+        orders: sql<number>`count(*)::int`,
+        missing: sql<string>`coalesce(sum(${riderShort}), 0)`,
+      })
+      .from(orders)
+      .where(sql`${orders.riderCash} is not null and ${riderShort} >= 0.01`),
+    // Payouts for stock or salaries with nothing said of what they paid.
+    openPayouts(timezone),
   ]);
+  const looseOn = (purpose: "stock" | "salaries") => {
+    const found = loose.filter((one) => one.purpose === purpose);
+    return { n: found.length, left: found.reduce((sum, one) => sum + one.left, 0) };
+  };
+  const [stockLoose, salariesLoose] = [looseOn("stock"), looseOn("salaries")];
   const show = (value: number | string) => formatMoney(value, currency);
   const signed = (value: number) => `${value < 0 ? "− " : ""}${show(Math.abs(value))}`;
 
@@ -82,6 +98,24 @@ export async function NeedsPart({ currency }: { currency: string }) {
       href: "/accounts/receipts",
     },
     { key: "cash", n: cash.riders, text: `${show(cash.holds)} in cash still with ${few(cash.riders, "rider", "riders")}`, href: "/riders" },
+    {
+      key: "short",
+      n: short.orders,
+      text: `${show(short.missing)} riders did not collect on ${few(short.orders, "order", "orders")}: say if it was a discount or the rider owes it`,
+      href: "/riders#missing",
+    },
+    {
+      key: "stock-payouts",
+      n: stockLoose.n,
+      text: `${show(stockLoose.left)} taken for stock on ${few(stockLoose.n, "payout", "payouts")}: say which bills it paid, or they still show as to pay`,
+      href: "/accounts/payouts#made",
+    },
+    {
+      key: "salary-payouts",
+      n: salariesLoose.n,
+      text: `${show(salariesLoose.left)} taken for salaries on ${few(salariesLoose.n, "payout", "payouts")}: say whose salary it was, or it still shows as to pay`,
+      href: "/accounts/payouts#made",
+    },
     { key: "check", n: claims.to_check, text: few(claims.to_check, "statement", "statements") + " to check and accept", href: "/accounts/receipts" },
     { key: "unpaid", n: claims.unpaid, text: `${signed(Number(claims.unpaid_money))} on ${few(claims.unpaid, "accepted statement", "accepted statements")} not paid yet`, href: "/accounts/receipts" },
     { key: "claims", n: claims.lines, text: `${show(claims.claim)} to claim back on ${few(claims.lines, "statement line", "statement lines")}`, href: "/accounts/receipts" },

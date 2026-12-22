@@ -7,7 +7,7 @@ import { confirmBox } from "@/components/ask";
 import { CopyButton } from "@/components/copy-button";
 import { Modal } from "@/components/modal";
 import { type CancelReason, cancelReasonLabel, cancelReasons } from "@/lib/cancel-words";
-import { plainNumber } from "@/lib/format";
+import { formatMoney, plainNumber } from "@/lib/format";
 import {
   type HeldPiece,
   paidForPicked,
@@ -1035,6 +1035,12 @@ export function StepsModal({
                   <span className="mt-1 block text-xs text-stone-500">
                     It is with {rider ? rider.name : "the rider"} until they hand it over.
                   </span>
+                  {(order.codDue ?? 0) - Number(plainNumber(cashShown) || 0) >= 0.01 && (
+                    <span className="mt-1 block text-xs font-semibold text-rose-700" data-cash-short>
+                      Less than the COD of {formatMoney(order.codDue ?? 0, currency)}: it goes on the list &quot;Cash
+                      missing&quot; on Riders, for an Owner to say what the rest is.
+                    </span>
+                  )}
                 </label>
               )}
               {delivered && (

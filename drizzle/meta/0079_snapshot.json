@@ -2866,7 +2866,7 @@
         },
         "orders_rider_short_known": {
           "name": "orders_rider_short_known",
-          "value": "\"orders\".\"rider_short_decision\" IS NULL OR \"orders\".\"rider_short_decision\" IN ('discount', 'owes')"
+          "value": "\"orders\".\"rider_short_decision\" IS NULL OR \"orders\".\"rider_short_decision\" IN ('discount', 'paid', 'owes')"
         },
         "orders_cancel_reason_known": {
           "name": "orders_cancel_reason_known",

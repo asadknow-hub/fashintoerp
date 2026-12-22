@@ -40,6 +40,7 @@ import {
 import { getDesk, requireUser } from "@/lib/auth";
 import { colorDot } from "@/lib/colors";
 import { formatDateTime, formatMoney, isUuid, orderName, starWords } from "@/lib/format";
+import { missingCash, shortDecided, shortWhy } from "@/lib/rider-short";
 import { getPrefs } from "@/lib/settings";
 import { waitingForStock } from "@/lib/shelf";
 import { kindLabel, reasonLabel, statusLabel, ticketName } from "@/lib/ticket-words";
@@ -313,6 +314,14 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
   if (order.status === "cancelled" && order.riderCancelPay !== null) {
     payoutLines.push({ label: "Paid to the rider (cancelled at the door)", value: -Number(order.riderCancelPay) });
   }
+  // The rider took less than the COD: how much is missing and why, or what
+  // an Owner said it is.
+  const missingNow = wasDelivered && byRider ? missingCash(order) : 0;
+  const shortNote = !wasDelivered || !byRider
+    ? null
+    : missingNow >= 0.01
+      ? `${money(missingNow)} less than the COD${order.riderShortReason ? `: ${shortWhy(order.riderShortReason, order.riderShortNote)}` : ""}. An Owner says on Riders what it is.`
+      : shortDecided(order.riderShortDecision, order.riderShortAmount, currency);
   const payout = payoutLines.reduce((sum, line) => sum + line.value, 0);
 
   // A return: the customer gets back what they paid, less the part of the
@@ -1263,6 +1272,14 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                   <dd>{money(Math.abs(payout))}</dd>
                 </div>
               </dl>
+              {shortNote && (
+                <p
+                  className={"-mt-2 px-4 pb-4 text-xs " + (missingNow >= 0.01 ? "font-semibold text-rose-700" : "text-stone-600")}
+                  data-order-short
+                >
+                  {shortNote}
+                </p>
+              )}
             </section>
           )}
 

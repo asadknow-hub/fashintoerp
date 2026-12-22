@@ -19,6 +19,7 @@ import {
   variants,
 } from "@/db/schema";
 import { audit, orderSubject } from "@/lib/audit";
+import { noShort, shortUndecided } from "@/lib/rider-short";
 import { riderColours, ridersToChoose } from "@/lib/riders";
 import { requireDesk, requireUser } from "@/lib/auth";
 import { manages } from "@/lib/roles";
@@ -614,6 +615,7 @@ const noRider = {
   riderId: null,
   riderName: null,
   riderCash: null,
+  ...noShort,
   // (Nor is it part of a trip that rider settled.)
   riderHandoverId: null,
   riderFailedAt: null,
@@ -1845,6 +1847,13 @@ export async function setOrderProgress(
           riderName,
           outWay: withRider ? "rider" : portal ? "company" : null,
           riderCash: cash,
+          // Why a rider took less than the COD, and what an Owner said to it,
+          // are about that delivery and that cash.
+          ...(!sameRider || order.status !== "delivered" || cash === null
+            ? noShort
+            : Number(order.riderCash ?? NaN) !== Number(cash)
+              ? shortUndecided
+              : {}),
           // What a rider reported about a try that failed is past once the
           // order is delivered, goes another way, or goes back a step.
           ...(sameRider && status === "shipped" ? {} : { riderFailedAt: null, riderNote: null }),
@@ -2702,13 +2711,14 @@ export async function correctJourney(
               ? {
                   deliveryCompanyId: null,
                   riderCash: reached ? (order.riderCash ?? codDue(order)) : null,
+                  ...(reached ? {} : noShort),
                   ...(target === "dispatched" ? {} : { riderFailedAt: null, riderNote: null }),
                   ...(reached ? { riderScheduledFor: null } : {}),
                 }
               : { deliveryCompanyId: companyId, ...noRider }
             : target === "new"
               ? { deliveryCompanyId: null, ...noRider }
-              : { riderCash: null }),
+              : { riderCash: null, ...noShort }),
           deliveryCharge: charge,
           returnedAt: target === "returned" ? dated(orders.returnedAt, days.returnedOn) : null,
           returnFee,

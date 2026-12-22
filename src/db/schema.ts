@@ -430,8 +430,9 @@ export const orders = pgTable(
     // The rider took less than the order's COD ("short"): why, in their own
     // choice (src/lib/rider-short.ts) and words. It waits for an Owner while
     // rider_cash is under the COD: "discount" (it was agreed: the COD
-    // becomes what was collected) or "owes" (the rider owes the rest: it
-    // counts as cash with them). What the Owner chose, for how much, stays.
+    // becomes what was collected), "paid" (the customer paid the rest to the
+    // office another way) or "owes" (the rider owes the rest: it counts as
+    // cash with them). What the Owner chose, for how much, stays.
     riderShortReason: text("rider_short_reason"),
     riderShortNote: text("rider_short_note"),
     riderShortDecision: text("rider_short_decision"),
@@ -588,7 +589,7 @@ export const orders = pgTable(
     check("orders_rider_cash_not_negative", sql`${t.riderCash} IS NULL OR ${t.riderCash} >= 0`),
     check(
       "orders_rider_short_known",
-      sql`${t.riderShortDecision} IS NULL OR ${t.riderShortDecision} IN ('discount', 'owes')`,
+      sql`${t.riderShortDecision} IS NULL OR ${t.riderShortDecision} IN ('discount', 'paid', 'owes')`,
     ),
     check(
       "orders_cancel_reason_known",

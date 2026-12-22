@@ -79,6 +79,10 @@ export type SettleDelivery = {
   fee: number;
   // Returned since: it stays as it is here.
   fixed?: boolean;
+  // How much less than the COD was taken, and why, while nobody said yet
+  // what it is.
+  missing: number;
+  why: string | null;
 };
 export type SettleCancelled = { id: string; name: string; customer: string; when: string };
 // An order that is still with the rider: where it stands, whether it left
@@ -115,6 +119,10 @@ type Line = {
   cash: number;
   rate: number;
   fixed: boolean;
+  // What the customer owed at the door (less what is settled already), and
+  // why less was taken.
+  due: number;
+  why: string | null;
 };
 // A number typed into a box: null when it is not one.
 const typedNumber = (typed: string) => {
@@ -177,6 +185,8 @@ export function ReceiveCash({
         cash: one.cash,
         rate: one.fee,
         fixed: one.fixed === true,
+        due: cents(one.cash + one.missing),
+        why: one.why,
       }),
     ),
     ...inHand.map(
@@ -190,6 +200,8 @@ export function ReceiveCash({
         cash: one.due,
         rate,
         fixed: false,
+        due: one.due,
+        why: null,
       }),
     ),
     ...cancelled.map(
@@ -203,6 +215,8 @@ export function ReceiveCash({
         cash: 0,
         rate: 0,
         fixed: false,
+        due: 0,
+        why: null,
       }),
     ),
   ];
@@ -219,7 +233,9 @@ export function ReceiveCash({
     const cashText = mine.cash ?? line.cash.toFixed(2);
     const pay = to === "with" ? 0 : typedNumber(rateText);
     const cash = to === "delivered" ? (line.fixed ? line.cash : typedNumber(cashText)) : 0;
-    return { to, rateText, cashText, pay, cash };
+    // Less than the COD: shown here, and an Owner is asked about it.
+    const short = to === "delivered" && cash !== null ? Math.max(cents(line.due - cash), 0) : 0;
+    return { to, rateText, cashText, pay, cash, short };
   };
   const set = (id: string, change: { to?: To; rate?: string; cash?: string }) =>
     setSaid((was) => ({
@@ -234,6 +250,7 @@ export function ReceiveCash({
   const stopped = settled.filter((row) => row.to !== "delivered");
   const paid = stopped.filter((row) => (row.pay ?? 0) > 0);
   const tripCash = cents(delivered.reduce((sum, row) => sum + (row.cash ?? 0), 0));
+  const short = cents(delivered.reduce((sum, row) => sum + row.short, 0));
   const commission = cents(settled.reduce((sum, row) => sum + (row.pay ?? 0), 0));
   // The cash with him once the list is as it is set here: an order marked
   // as delivered here adds its cash, one that was not delivered takes it off.
@@ -347,6 +364,11 @@ export function ReceiveCash({
                             <span className="col-span-2 min-w-0 sm:col-span-1">
                               <b>{line.name}</b> <span className="text-stone-600">{line.customer}</span>
                               <span className="block text-xs text-stone-500">{line.note}</span>
+                              {row.short >= 0.01 && (
+                                <span className="block text-xs font-semibold text-rose-700" data-settle-short-of>
+                                  {money(row.short)} less than the COD{line.why ? `: ${line.why}` : ""}
+                                </span>
+                              )}
                             </span>
                             <select
                               data-settle-outcome
@@ -442,6 +464,12 @@ export function ReceiveCash({
                     {money(due)}
                   </dd>
                 </div>
+                {short >= 0.01 && (
+                  <p className="text-xs font-semibold text-rose-700" data-settle-short>
+                    {money(short)} less than the COD of these orders was collected. It goes on the list
+                    &quot;Cash missing&quot; on this page, for an Owner to say what it is.
+                  </p>
+                )}
                 {owed > 0 && (
                   <p className="text-xs font-semibold text-rose-700" data-settle-owed>
                     His commission is more than the cash he holds: {money(owed)} stays owed to him, and comes off his

@@ -5,11 +5,13 @@ import type { ActionState } from "@/components/action-form";
 import { db, type Tx } from "@/db";
 import { auditLog, customers, deliveryCompanies, orderItems, orderNotes, orders, products, riderHandovers, users, variants } from "@/db/schema";
 import { audit } from "@/lib/audit";
-import { requireDesk } from "@/lib/auth";
+import { requireDesk, requireOwner } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
 import { formatDateTime, formatMoney, isUuid, orderName, plainNumber, starWords, text } from "@/lib/format";
 import { giftWords } from "@/lib/gift";
+import { paidOnFirstOrderIs, paidOnThisOrderWillBe } from "@/lib/held-pieces";
 import { cancelDelivered, cancelOpen, notInExport } from "@/lib/order-close";
+import { missingCash, noShort, type ShortDecision, shortUndecided } from "@/lib/rider-short";
 import { cameBackUnsettled, cents, endTrip, goingCommission, onGoingTrip, riderCash } from "@/lib/riders";
 import { manages } from "@/lib/roles";
 import { realDay } from "@/lib/salary";
@@ -252,7 +254,12 @@ export async function receiveCash(riderId: string, _state: ReceiveState, form: F
             if (Math.abs(cashNow - cashWas) > 0.004 || Math.abs(one.rate - rateWas) > 0.004) {
               await tx
                 .update(orders)
-                .set({ riderCash: cashNow.toFixed(2), deliveryCharge: one.rate.toFixed(2) })
+                .set({
+                  riderCash: cashNow.toFixed(2),
+                  deliveryCharge: one.rate.toFixed(2),
+                  // (What an Owner said about missing cash was for the old amount.)
+                  ...(Math.abs(cashNow - cashWas) > 0.004 ? shortUndecided : {}),
+                })
                 .where(eq(orders.id, order.id));
               line(
                 "order.delivery_updated",
@@ -277,6 +284,7 @@ export async function receiveCash(riderId: string, _state: ReceiveState, form: F
               deliveredAt: sql`coalesce(${orders.deliveredAt}, now())`,
               deliveryCharge: one.rate.toFixed(2),
               riderCash: one.cash.toFixed(2),
+              ...noShort,
               riderFailedAt: null,
               riderNote: null,
               riderScheduledFor: null,
@@ -408,6 +416,90 @@ export async function receiveCash(riderId: string, _state: ReceiveState, form: F
   });
   pagesChanged();
   return { bill };
+}
+
+// "Cash missing" on Riders: a rider took less than an order's COD, and an
+// Owner says what the rest is: a discount, paid to the office another way,
+// or owed by the rider (src/lib/rider-short.ts).
+export async function decideShort(orderId: string, decision: ShortDecision, seen: number): Promise<ActionState> {
+  const user = await requireOwner();
+  if (!isUuid(String(orderId))) return { error: "Order not found." };
+  if (!["discount", "paid", "owes"].includes(decision)) return { error: "Choose what the missing cash is." };
+  const done = await db.transaction(async (tx) => {
+    const [order] = await tx
+      .select({
+        number: orders.number,
+        ref: orders.trackingNumber,
+        status: orders.status,
+        deliveredAt: orders.deliveredAt,
+        payment: orders.payment,
+        codAmount: orders.codAmount,
+        exchangeOfId: orders.exchangeOfId,
+        riderId: orders.riderId,
+        rider: orders.riderName,
+        riderCash: orders.riderCash,
+        riderShortDecision: orders.riderShortDecision,
+        riderShortAmount: orders.riderShortAmount,
+      })
+      .from(orders)
+      .where(eq(orders.id, orderId))
+      .for("update");
+    if (!order || !order.deliveredAt || !["delivered", "returned"].includes(order.status)) {
+      return { error: "This order is not delivered any more." } as const;
+    }
+    const name = orderName(order.ref, order.number);
+    const missing = missingCash(order);
+    if (missing < 0.01) return { error: `Nothing is missing on ${name} any more.` } as const;
+    if (Math.abs(missing - Number(seen)) > 0.004) {
+      return { error: `${formatMoney(missing)} is missing on ${name} now. Look again, then choose.` } as const;
+    }
+    const answer = {
+      riderShortDecision: decision,
+      riderShortAmount: missing.toFixed(2),
+      riderShortByName: user.name,
+      riderShortAt: sql`now()`,
+    };
+    if (decision === "discount") {
+      // The customer owed less: the same as a COD that is corrected.
+      const cod = cents(Number(order.codAmount) - missing).toFixed(2);
+      await paidOnThisOrderWillBe(tx, orderId, cod);
+      await tx.update(orders).set({ ...answer, codAmount: cod }).where(eq(orders.id, orderId));
+      if (!order.exchangeOfId) await paidOnFirstOrderIs(tx, orderId, cod);
+    } else if (decision === "paid") {
+      // (With a part that was paid so before, all of it.)
+      const all = cents(Number(order.codAmount) - Number(order.riderCash)).toFixed(2);
+      await tx.update(orders).set({ ...answer, riderShortAmount: all }).where(eq(orders.id, orderId));
+    } else {
+      if (!order.riderId) {
+        return { error: "The rider has no account any more, so this can't be put on their cash. Choose another answer." } as const;
+      }
+      await tx
+        .update(orders)
+        .set({ ...answer, riderCash: cents(Number(order.riderCash) + missing).toFixed(2) })
+        .where(eq(orders.id, orderId));
+    }
+    return { name, missing, rider: order.rider ?? "the rider" } as const;
+  });
+  if ("error" in done) {
+    pagesChanged();
+    return { error: done.error };
+  }
+  const sum = formatMoney(done.missing);
+  await audit(user, {
+    area: "money",
+    action: "rider.short_decided",
+    subject: `Order ${done.name}`,
+    summary:
+      `${sum} that the rider ${done.rider} did not collect: ` +
+      (decision === "discount"
+        ? "a discount that was agreed, the COD is lowered to what was collected"
+        : decision === "paid"
+          ? "the customer paid it to the office another way"
+          : `${done.rider} owes it, it counts as cash with them`),
+    orderId,
+  });
+  pagesChanged();
+  return { ok: "Saved." };
 }
 
 // "Pay the rider": the office owes a rider money (their pay was more than

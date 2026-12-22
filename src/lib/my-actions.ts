@@ -4,6 +4,7 @@ import { db } from "@/db";
 import { customers, orders, riderHandovers, tickets } from "@/db/schema";
 import type { DeskUser } from "@/lib/auth";
 import { orderName } from "@/lib/format";
+import { riderShort } from "@/lib/order-amount";
 import { manages } from "@/lib/roles";
 import { getPrefs } from "@/lib/settings";
 import { ticketName } from "@/lib/ticket-words";
@@ -12,13 +13,15 @@ import { reportDueSql } from "@/lib/tickets";
 // "My Actions": everything waiting on the person signed in, one line each.
 // A ticket given to them to accept, today's daily report on a ticket they
 // handle, a ticket of theirs whose time is over, orders riders escalated
-// (for the people who sort them out), and rider cash handed to them.
+// (for the people who sort them out), rider cash handed to them, and, for
+// the Owners, cash a rider did not collect.
 export type MyAction =
   | { kind: "accept"; id: string; ticket: string; about: string }
   | { kind: "report"; id: string; ticket: string; about: string }
   | { kind: "late"; id: string; ticket: string; about: string }
   | { kind: "escalated"; count: number }
-  | { kind: "cash"; count: number };
+  | { kind: "cash"; count: number }
+  | { kind: "short"; count: number };
 
 export async function myActions(user: DeskUser): Promise<MyAction[]> {
   const { timezone } = await getPrefs();
@@ -26,7 +29,7 @@ export async function myActions(user: DeskUser): Promise<MyAction[]> {
   // Who sorts out what riders escalate: support, the Owners and the System
   // Admin, and the Logistics Manager.
   const sortsEscalations = user.support || manages(user.role) || user.role === "logistics";
-  const [rows, [escalated], [cash]] = await Promise.all([
+  const [rows, [escalated], [cash], [short]] = await Promise.all([
     db
       .select({
         id: tickets.id,
@@ -62,6 +65,12 @@ export async function myActions(user: DeskUser): Promise<MyAction[]> {
       .select({ count: sql<number>`count(*)::int` })
       .from(riderHandovers)
       .where(and(isNull(riderHandovers.confirmedAt), eq(riderHandovers.toUserId, user.id))),
+    manages(user.role)
+      ? db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(orders)
+          .where(sql`${orders.riderCash} is not null and ${riderShort} >= 0.01`)
+      : [{ count: 0 }],
   ]);
   const actions: MyAction[] = [];
   const about = (row: (typeof rows)[number]) =>
@@ -78,5 +87,6 @@ export async function myActions(user: DeskUser): Promise<MyAction[]> {
   }
   if (Number(escalated?.count ?? 0) > 0) actions.push({ kind: "escalated", count: Number(escalated.count) });
   if (Number(cash?.count ?? 0) > 0) actions.push({ kind: "cash", count: Number(cash.count) });
+  if (Number(short?.count ?? 0) > 0) actions.push({ kind: "short", count: Number(short.count) });
   return actions;
 }

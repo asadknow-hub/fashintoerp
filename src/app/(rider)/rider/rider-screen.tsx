@@ -22,6 +22,7 @@ import { confirmBox } from "@/components/ask";
 import { Modal } from "@/components/modal";
 import { Scanner } from "@/components/scanner";
 import { formatMoney, plainNumber } from "@/lib/format";
+import { SHORT_REASONS } from "@/lib/rider-short";
 import {
   riderCouldNot,
   riderDelivered,
@@ -89,8 +90,10 @@ export type RiderOrderCard = {
   escalated: boolean;
   // The notes between the rider and the office, oldest first.
   notes: { body: string; who: string; mine: boolean; when: string }[];
-  // The cash collected, once delivered.
+  // The cash collected, once delivered; and, when it was less than the COD,
+  // what became of the rest.
   cashText: string | null;
+  short: string | null;
   when: string;
   // Shown ahead of the office's answer: the tap is still being saved.
   saving?: boolean;
@@ -150,6 +153,13 @@ function RiderOrder({
   const [cashTyped, setCash] = useState<string | null>(null);
   const cash = cashTyped ?? order.due.toFixed(2);
   const [reason, setReason] = useState("");
+  // Less than the COD was typed: the rider says why before it is saved.
+  const typedCash = Number(plainNumber(cash.trim()) || NaN);
+  const less =
+    Number.isFinite(typedCash) && typedCash >= 0 ? Math.max(Math.round((order.due - typedCash) * 100) / 100, 0) : 0;
+  const [shortReason, setShortReason] = useState("");
+  const [shortNote, setShortNote] = useState("");
+  const [shortAsk, setShortAsk] = useState<string | null>(null);
   // The card changes at once; the saving goes on behind it.
   const run = (change: Change | null, action: () => Promise<{ error?: string } | null>) => {
     setAsking(null);
@@ -233,6 +243,11 @@ function RiderOrder({
             {order.state === "delivered" ? (
               <p className="text-sm text-stone-600">
                 Collected <b className="font-extrabold text-emerald-700 tabular-nums">{order.cashText ?? "—"}</b>
+                {order.short && (
+                  <span className="mt-0.5 block text-xs font-semibold text-amber-800" data-rider-short-said>
+                    {order.short}
+                  </span>
+                )}
               </p>
             ) : order.state === "back" ? (
               <p className="w-fit rounded-lg bg-rose-100 px-2 py-1 text-xs font-bold text-rose-800">Cancelled</p>
@@ -398,12 +413,18 @@ function RiderOrder({
               event.preventDefault();
               if (working) return;
               const sum = Number(plainNumber(cash.trim()));
+              if (less >= 0.01 && !shortReason) return setShortAsk("Say why you took less.");
+              if (less >= 0.01 && shortReason === "other" && !shortNote.trim()) {
+                return setShortAsk("Write in a few words why.");
+              }
+              setShortAsk(null);
               run(
                 // (An amount that can't be read is left for the office to refuse.)
                 cash.trim() !== "" && Number.isFinite(sum) && sum >= 0
                   ? { id: order.id, state: "delivered", cash: sum }
                   : null,
-                () => riderDelivered(order.id, cash),
+                () =>
+                  riderDelivered(order.id, cash, less >= 0.01 ? { reason: shortReason, note: shortNote } : undefined),
               );
             }}
           >
@@ -424,6 +445,59 @@ function RiderOrder({
                 ? `The customer owes ${order.dueText}. Change the amount only if you took something else.`
                 : "This order was paid beforehand: nothing to collect."}
             </p>
+            {less >= 0.01 && (
+              <fieldset className="mt-2.5 rounded-lg border border-amber-300 bg-amber-50 p-2.5" data-rider-short>
+                <legend className="px-1 text-xs font-extrabold text-amber-900">
+                  {formatMoney(less, currency)} less. Why?
+                </legend>
+                <div className="space-y-1">
+                  {SHORT_REASONS.map((one) => (
+                    <label
+                      key={one.key}
+                      className="flex cursor-pointer items-center gap-2 rounded-lg bg-white px-2.5 py-2 text-xs font-semibold text-stone-800"
+                    >
+                      <input
+                        type="radio"
+                        name={`short-${order.id}`}
+                        value={one.key}
+                        checked={shortReason === one.key}
+                        onChange={() => {
+                          setShortReason(one.key);
+                          setShortAsk(null);
+                        }}
+                        className="size-4 accent-emerald-600"
+                      />
+                      {one.label}
+                    </label>
+                  ))}
+                </div>
+                {shortReason && (
+                  <input
+                    value={shortNote}
+                    onChange={(event) => setShortNote(event.target.value)}
+                    maxLength={200}
+                    aria-label="More about why"
+                    placeholder={
+                      shortReason === "agreed"
+                        ? "Who agreed? (if you know)"
+                        : shortReason === "other"
+                          ? "Write why"
+                          : "Anything to add? (not needed)"
+                    }
+                    data-rider-short-note
+                    className="mt-1.5 w-full rounded-lg border border-amber-300 bg-white px-2.5 py-2 text-sm outline-none focus:border-emerald-600"
+                  />
+                )}
+                <p className="mt-1.5 text-[11px] text-amber-900">
+                  The office sees this. If nothing was agreed, the missing cash can be put on you.
+                </p>
+              </fieldset>
+            )}
+            {shortAsk && (
+              <p role="alert" className="mt-2 text-xs font-bold text-rose-700" data-rider-short-ask>
+                {shortAsk}
+              </p>
+            )}
             <div className="mt-2.5 grid grid-cols-[auto_1fr] gap-2">
               <button
                 type="button"
@@ -757,6 +831,7 @@ export function RiderHome({
   waitingText,
   people,
   handovers,
+  added,
 }: {
   cards: RiderOrderCard[];
   lists: readonly List[];
@@ -770,6 +845,9 @@ export function RiderHome({
   waitingText: string | null;
   people: { id: string; name: string }[];
   handovers: Handover[];
+  // Orders of past trips whose missing cash the office put on them since
+  // they last gave cash: "FO12: AED 50.00".
+  added: string[];
 }) {
   const [, start] = useTransition();
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -858,6 +936,7 @@ export function RiderHome({
         todayText={formatMoney(today + now.extra, currency)}
         people={people}
         handovers={handovers}
+        added={added}
       />
       <button
         type="button"
@@ -948,6 +1027,7 @@ function CashBox({
   todayText,
   people,
   handovers,
+  added,
 }: {
   currency: string;
   // Less than nothing: their pay was more than the cash they collected, and
@@ -959,6 +1039,7 @@ function CashBox({
   todayText: string;
   people: { id: string; name: string }[];
   handovers: Handover[];
+  added: string[];
 }) {
   const [open, setOpen] = useState(false);
   const [result, send, sending] = useActionState(riderHandsOver, null);
@@ -1012,6 +1093,11 @@ function CashBox({
       {waitingText && (
         <p className="px-4 pt-1.5 text-xs text-amber-200" data-rider-waiting>
           {waitingText} handed over, waiting for the office to confirm.
+        </p>
+      )}
+      {added.length > 0 && (
+        <p className="px-4 pt-1.5 text-xs text-amber-200" data-rider-added>
+          With cash that was not collected on earlier orders, which the office says you owe: {added.join(", ")}.
         </p>
       )}
       <div className="px-4 pt-3 pb-4">

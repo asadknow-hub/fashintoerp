@@ -11,7 +11,7 @@ ALTER TABLE "salary_payments" ADD COLUMN "payout_made" boolean DEFAULT false NOT
 ALTER TABLE "salary_payments" ADD CONSTRAINT "salary_payments_payout_id_payout_draws_id_fk" FOREIGN KEY ("payout_id") REFERENCES "public"."payout_draws"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 CREATE UNIQUE INDEX "marketing_spend_general_idx" ON "marketing_spend" USING btree (("product_id" IS NULL)) WHERE "marketing_spend"."product_id" IS NULL;--> statement-breakpoint
 CREATE INDEX "salary_payments_payout_idx" ON "salary_payments" USING btree ("payout_id") WHERE "salary_payments"."payout_id" IS NOT NULL;--> statement-breakpoint
-ALTER TABLE "orders" ADD CONSTRAINT "orders_rider_short_known" CHECK ("orders"."rider_short_decision" IS NULL OR "orders"."rider_short_decision" IN ('discount', 'owes'));--> statement-breakpoint
+ALTER TABLE "orders" ADD CONSTRAINT "orders_rider_short_known" CHECK ("orders"."rider_short_decision" IS NULL OR "orders"."rider_short_decision" IN ('discount', 'paid', 'owes'));--> statement-breakpoint
 ALTER TABLE "salary_payments" ADD CONSTRAINT "salary_payments_month_known" CHECK ("salary_payments"."month" IS NULL OR "salary_payments"."month" ~ '^[0-9]{4}-(0[1-9]|1[0-2])$');--> statement-breakpoint
 -- A salary is for a month now. The ones paid before: the month of their day,
 -- or the month before when they were paid in the first days of a month and

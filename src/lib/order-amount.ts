@@ -169,14 +169,15 @@ export const orderIncome = sql<string>`(
 )`;
 
 // Cash that is missing on an order one of our riders delivered: they took
-// less than its COD, and no Owner has said yet whether that was a discount
-// or the rider owes it. (Once said, the COD and the cash are the same again:
-// see src/lib/rider-short.ts.)
+// less than its COD, and no Owner has said yet what the rest is (see
+// src/lib/rider-short.ts).
 export const riderShort = sql<string>`(
   case when ${orders.riderCash} is not null and ${orders.deliveredAt} is not null
     and ${orders.status} in ('delivered', 'returned')
     and (${orders.payment} = 'cod' or ${orders.exchangeOfId} is not null)
-    then greatest(${orders.codAmount} - ${orders.riderCash}, 0) else 0 end
+    then greatest(${orders.codAmount} - ${orders.riderCash}
+      - case when ${orders.riderShortDecision} = 'paid' then coalesce(${orders.riderShortAmount}, 0) else 0 end, 0)
+    else 0 end
 )`;
 
 /* ---------- A period of time ---------- */

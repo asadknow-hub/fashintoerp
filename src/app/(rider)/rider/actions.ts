@@ -9,6 +9,7 @@ import { requireRider } from "@/lib/auth";
 import { pagesChanged } from "@/lib/changed";
 import { formatMoney, isUuid, orderName, orderOfOwnAwb, plainNumber } from "@/lib/format";
 import { notInExport } from "@/lib/order-close";
+import { isShortReason, noShort, shortWhy } from "@/lib/rider-short";
 import { cents, endTrip, goingCommission, riderCash } from "@/lib/riders";
 import { roleLabel } from "@/lib/roles";
 import type { Scanned } from "@/lib/scan";
@@ -100,11 +101,23 @@ export async function riderPickedUp(orderId: string): Promise<ActionState> {
 
 // "Delivered": the customer has the parcel, and the rider says how much
 // cash they took for it. That cash is with the rider until handed over.
-export async function riderDelivered(orderId: string, cashTyped: string): Promise<ActionState> {
+// When it is less than the COD they say why: an Owner decides what the rest
+// is (src/lib/rider-short.ts).
+export async function riderDelivered(
+  orderId: string,
+  cashTyped: string,
+  why?: { reason: string; note: string },
+): Promise<ActionState> {
   const rider = await requireRider();
   if (!isUuid(String(orderId))) return { error: "Order not found." };
   const cash = money(cashTyped);
   if (cash === null) return { error: "Type the cash you collected (0 if nothing)." };
+  const reason = String(why?.reason ?? "");
+  const said = String(why?.note ?? "")
+    .replace(/[\u0000-\u001f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 200);
   let done = { name: "", due: "0" };
   try {
     await db.transaction(async (tx) => {
@@ -122,6 +135,12 @@ export async function riderDelivered(orderId: string, cashTyped: string): Promis
         name: orderName(order.ref, order.number),
         due: order.payment === "cod" || order.exchangeOfId ? order.codAmount : "0",
       };
+      const less = Number(done.due) - Number(cash) >= 0.01;
+      if (less && (!isShortReason(reason) || (reason === "other" && !said))) {
+        throw new Refused(
+          `The customer owes ${formatMoney(done.due)}. Say why you took less, then mark it as delivered again.`,
+        );
+      }
       await tx
         .update(orders)
         .set({
@@ -132,6 +151,8 @@ export async function riderDelivered(orderId: string, cashTyped: string): Promis
           // What this delivery costs with this rider.
           deliveryCharge: me?.fee ?? "0",
           riderCash: cash,
+          ...noShort,
+          ...(less ? { riderShortReason: reason, riderShortNote: said || null } : {}),
           riderFailedAt: null,
           riderNote: null,
           riderScheduledFor: null,
@@ -152,7 +173,8 @@ export async function riderDelivered(orderId: string, cashTyped: string): Promis
     subject: `Order ${done.name}`,
     summary:
       `Delivered by the rider ${rider.name}, cash collected ${formatMoney(cash)}` +
-      (differs ? ` (the order's COD is ${formatMoney(done.due)})` : ""),
+      (differs ? ` (the order's COD is ${formatMoney(done.due)})` : "") +
+      (Number(done.due) - Number(cash) >= 0.01 ? `. Why less: ${shortWhy(reason, said || null)}` : ""),
     orderId,
   });
   pagesChanged();
@@ -574,6 +596,7 @@ async function takenByScan(rider: { id: string; name: string }, orderId: string)
             ? {}
             : {
                 riderCash: null,
+                ...noShort,
                 riderHandoverId: null,
                 riderMessagedAt: null,
                 riderMessaged2At: null,

@@ -4,6 +4,7 @@ import type { Tx } from "@/db";
 import { orderItems, orders } from "@/db/schema";
 import { orderName } from "@/lib/format";
 import { forgetKept, undoExchange } from "@/lib/held-pieces";
+import { noShort } from "@/lib/rider-short";
 import { changeStock, StockError } from "@/lib/stock";
 
 // Cancelling an order, wherever it is done from: "Cancel Order" on the
@@ -98,6 +99,7 @@ export async function cancelDelivered(tx: Tx, orderId: string, order: Open) {
       deliveredAt: null,
       deliveryCharge: null,
       riderCash: null,
+      ...noShort,
       riderFailedAt: null,
       riderNote: null,
       riderScheduledFor: null,

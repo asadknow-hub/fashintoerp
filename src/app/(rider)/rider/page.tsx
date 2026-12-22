@@ -9,6 +9,7 @@ import { requireRider } from "@/lib/auth";
 import { formatDateTime, formatMoney, orderName, variantLabel } from "@/lib/format";
 import { builtAt, heldPage } from "@/lib/page-life";
 import { riderPulse } from "@/lib/pulse";
+import { missingCash } from "@/lib/rider-short";
 import { goingCommission, onGoingTrip, riderCash } from "@/lib/riders";
 import { roleLabel } from "@/lib/roles";
 import { getPrefs, getSettings } from "@/lib/settings";
@@ -28,7 +29,7 @@ export default async function RiderPage() {
   const [rider, { currency, timezone }, business] = await Promise.all([requireRider(), getPrefs(), getSettings()]);
   const company = `${business?.businessName?.trim() || "our"} Logistics`;
   const today = sql`(now() at time zone ${timezone})::date`;
-  const [stamp, rows, cash, trip, handovers, people] = await Promise.all([
+  const [stamp, rows, cash, trip, handovers, people, added] = await Promise.all([
     // (Asked first: if something changes while the rest is read, the screen
     // is simply fetched once more.)
     riderPulse(rider.id),
@@ -55,6 +56,10 @@ export default async function RiderPage() {
         dispatchedAt: orders.dispatchedAt,
         deliveredAt: orders.deliveredAt,
         riderCash: orders.riderCash,
+        riderShortReason: orders.riderShortReason,
+        riderShortNote: orders.riderShortNote,
+        riderShortDecision: orders.riderShortDecision,
+        riderShortAmount: orders.riderShortAmount,
         riderFailedAt: orders.riderFailedAt,
         riderNote: orders.riderNote,
         escalatedAt: orders.riderEscalatedAt,
@@ -118,6 +123,23 @@ export default async function RiderPage() {
       .from(users)
       .where(and(eq(users.active, true), ne(users.role, "rider")))
       .orderBy(asc(users.name)),
+    // Cash they did not collect on an earlier trip, which an Owner said they
+    // owe since they last gave cash: why "Cash with you" is more than this trip.
+    db
+      .select({ number: orders.number, ref: orders.trackingNumber, amount: orders.riderShortAmount })
+      .from(orders)
+      .where(
+        and(
+          eq(orders.riderId, rider.id),
+          eq(orders.riderShortDecision, "owes"),
+          isNotNull(orders.riderHandoverId),
+          sql`${orders.riderShortAt} > coalesce((
+            select max(h.confirmed_at) from rider_handovers h where h.rider_id = ${rider.id} and h.amount > 0
+          ), 'epoch'::timestamptz)`,
+        ),
+      )
+      .orderBy(asc(orders.number))
+      .limit(30),
   ]);
   const items = rows.length
     ? await db
@@ -249,6 +271,7 @@ export default async function RiderPage() {
           when: formatDateTime(note.createdAt, timezone),
         })),
       cashText: row.riderCash === null ? null : formatMoney(row.riderCash, currency),
+      short: row.status === "delivered" ? shortText(row) : null,
       when:
         row.status === "delivered" && row.deliveredAt
           ? formatDateTime(row.deliveredAt, timezone)
@@ -259,6 +282,16 @@ export default async function RiderPage() {
               : "",
     };
   };
+  // Of a delivered order they took less than the COD for: what became of it.
+  function shortText(row: (typeof rows)[number]) {
+    const missing = missingCash(row);
+    if (missing >= 0.01) return `${formatMoney(missing, currency)} less than the COD: the office looks at it`;
+    if (row.riderShortDecision === null) return null;
+    const sum = formatMoney(row.riderShortAmount ?? 0, currency);
+    return row.riderShortDecision === "owes"
+      ? `${sum} of it was not collected: the office says you owe it`
+      : `${sum} less is fine: the office knows about it`;
+  }
   const cards = rows.map(card);
   const lists = [
     { key: "out", title: "Out for delivery", empty: "Nothing out with you right now.", tone: "bg-sky-600" },
@@ -315,6 +348,7 @@ export default async function RiderPage() {
           name: `${person.name} (${roleLabel[person.role]})`,
         }))}
         handovers={given}
+        added={added.map((one) => `${orderName(one.ref, one.number)}: ${formatMoney(one.amount ?? 0, currency)}`)}
       />
     </main>
   );

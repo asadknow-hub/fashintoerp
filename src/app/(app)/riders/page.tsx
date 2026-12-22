@@ -10,11 +10,13 @@ import { requireDesk } from "@/lib/auth";
 import { formatDateTime, formatMoney, orderName } from "@/lib/format";
 import { builtAt, heldPage } from "@/lib/page-life";
 import { ridersPulse } from "@/lib/pulse";
+import { shortWhy } from "@/lib/rider-short";
 import { cameBackUnsettled, riderCashSql } from "@/lib/riders";
-import { customerRefund } from "@/lib/order-amount";
+import { customerRefund, riderShort } from "@/lib/order-amount";
 import { parcelsBack } from "@/lib/parcels-back";
 import { manages } from "@/lib/roles";
 import { getPrefs } from "@/lib/settings";
+import { CashMissing } from "./cash-missing";
 import { type Escalation, Escalations } from "./escalations";
 import { RidersMapView } from "./map-view";
 import { RiderOrders } from "./rider-orders";
@@ -90,7 +92,7 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
       </>
     );
   }
-  const [stamp, riders, withRiders, handovers, delivered, cameBack] = await Promise.all([
+  const [stamp, riders, withRiders, handovers, delivered, cameBack, missing] = await Promise.all([
     ridersPulse(),
     db.execute<{
       id: string;
@@ -164,6 +166,9 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
         handoverId: orders.riderHandoverId,
         deliveredAt: orders.deliveredAt,
         cash: orders.riderCash,
+        missing: riderShort,
+        why: orders.riderShortReason,
+        whyNote: orders.riderShortNote,
         fee: orders.deliveryCharge,
         city: orders.city,
         area: orders.area,
@@ -202,6 +207,27 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
       )
       .orderBy(asc(orders.cancelledAt), asc(orders.number))
       .limit(2000),
+    // Delivered for less than the COD, and nobody said yet what the rest is.
+    db
+      .select({
+        id: orders.id,
+        number: orders.number,
+        ref: orders.trackingNumber,
+        riderId: orders.riderId,
+        rider: orders.riderName,
+        customer: customers.name,
+        deliveredAt: orders.deliveredAt,
+        cod: orders.codAmount,
+        cash: orders.riderCash,
+        missing: riderShort,
+        reason: orders.riderShortReason,
+        note: orders.riderShortNote,
+      })
+      .from(orders)
+      .innerJoin(customers, eq(customers.id, orders.customerId))
+      .where(sql`${riderShort} >= 0.01`)
+      .orderBy(desc(orders.deliveredAt), asc(orders.number))
+      .limit(200),
   ]);
   // Orders that came back from riders and still need something done: the
   // pieces to receive back on the order, the rider's pay for the trip to the
@@ -399,6 +425,39 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
       {head}
       <Escalations list={escalations} />
 
+      {missing.length > 0 && (
+        <div id="missing" className="scroll-mt-4">
+        <Block
+          title="Cash missing"
+          subtitle={
+            manager
+              ? "A rider took less than the COD. Say what the rest is: until then it is taken off the profit in Reports."
+              : "A rider took less than the COD. An Owner says what the rest is."
+          }
+          icon={<Banknote />}
+          flush
+          className="mb-4"
+        >
+          <CashMissing
+            currency={currency}
+            decides={manager}
+            list={missing.map((row) => ({
+              id: row.id,
+              name: orderName(row.ref, row.number),
+              rider: row.rider ?? "The rider",
+              customer: row.customer,
+              when: row.deliveredAt ? formatDateTime(row.deliveredAt, timezone) : "",
+              cod: Number(row.cod),
+              cash: Number(row.cash ?? 0),
+              missing: Number(row.missing),
+              why: shortWhy(row.reason, row.note),
+              canOwe: row.riderId !== null,
+            }))}
+          />
+        </Block>
+        </div>
+      )}
+
       {riders.length === 0 ? (
         <Empty title="No riders yet">
           {manager
@@ -458,6 +517,8 @@ export default async function RidersPage({ searchParams }: PageProps<"/riders">)
                           cash: Number(one.cash ?? 0),
                           fee: Number(one.fee ?? 0),
                           fixed: one.status !== "delivered",
+                          missing: Number(one.missing),
+                          why: shortWhy(one.why, one.whyNote),
                         }))}
                         inHand={withRiders
                           .filter((one) => one.riderId === row.id)

@@ -161,6 +161,16 @@ export function MyActionsMenu({ actions }: { actions: MyAction[] }) {
                     </span>
                   </Link>
                 )}
+                {one.kind === "short" && (
+                  <Link href="/riders#missing" className={row}>
+                    <Banknote className="mt-0.5 size-4 shrink-0 text-rose-600" />
+                    <span className="min-w-0 flex-1">
+                      <b className="tabular-nums">{one.count}</b>{" "}
+                      {one.count === 1 ? "order a rider took less cash for" : "orders riders took less cash for"}
+                      <span className="block text-xs text-stone-500">Say if it was a discount or the rider owes it.</span>
+                    </span>
+                  </Link>
+                )}
               </li>
             ))}
           </ul>
