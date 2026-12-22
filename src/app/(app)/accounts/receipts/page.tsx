@@ -2,9 +2,13 @@ import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import {
   Boxes,
   CalendarCheck,
+  CircleCheck,
+  Coins,
+  FileText,
   HandCoins,
   Layers,
   PackageX,
+  RefreshCw,
   Truck,
   Upload,
 } from "lucide-react";
@@ -100,6 +104,9 @@ const dayText = (day: string | null) =>
 // Delivery Receipts: the money the delivery companies owe, and the
 // statements they send for it.
 //
+//   - Four figures at the top: statements whose money is not in yet, the
+//     money that came in, the orders still on their way, and every order
+//     delivered so far.
 //   - The update board shows the orders the companies have in hand, by the
 //     step they are at, and every order delivered so far (an accepted
 //     statement moves its orders there); the delivered ones no statement
@@ -206,9 +213,11 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
       )
       .orderBy(asc(eventAt), asc(orders.number))
       .limit(OWED_LIMIT + 1),
-    // How many delivered orders there are, and how many no statement has paid for.
+    // The figures at the top.
     db
       .select({
+        pending: sql<number>`(select count(*)::int from delivery_receipts where received_at is null)`,
+        received: sql<string>`(select coalesce(sum(coalesce(received_amount, stated_total)), 0) from delivery_receipts where received_at is not null)`,
         delivered: sql<number>`(count(*) filter (where ${unpaidDelivered}))::int`,
         // (This page is about the delivery companies: an order that went
         // out with one of our own riders is not on it.)
@@ -305,6 +314,37 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
     }));
   const mode = mediaMode();
   const cardHead = "flex items-center gap-2.5 px-4 pt-4 pb-3";
+  const tiles = [
+    {
+      key: "pending",
+      label: "Pending Statements",
+      value: String(figures.pending),
+      icon: FileText,
+      tone: "bg-brand-50 text-brand",
+    },
+    {
+      key: "received",
+      label: "Amount Received",
+      value: formatMoney(figures.received, currency),
+      icon: Coins,
+      tone: "bg-emerald-50 text-emerald-600",
+    },
+    {
+      key: "awaiting",
+      label: "Awaiting Update",
+      value: String(onTheWay.length + figures.delivered),
+      icon: RefreshCw,
+      tone: "bg-amber-50 text-amber-600",
+    },
+    {
+      key: "delivered",
+      label: "Delivered Orders",
+      value: String(settledCount),
+      icon: CircleCheck,
+      tone: "bg-emerald-50 text-emerald-600",
+    },
+  ];
+
   const rows: SettleRow[] = owed.slice(0, OWED_LIMIT).map((order) => {
     const paidBefore = Number(order.settled);
     return {
@@ -342,6 +382,29 @@ export default async function ReceiptsPage({ searchParams }: PageProps<"/account
             This section tracks delivery company statements, settlements, and receipt proofs.
           </p>
         </div>
+      </div>
+
+      {/* ---------- The figures ---------- */}
+      <div className="mb-3 grid grid-cols-2 gap-3 lg:grid-cols-4" data-receipt-tiles>
+        {tiles.map((tile) => (
+          <div
+            key={tile.key}
+            data-tile={tile.key}
+            className="card flex items-center gap-3.5 px-4 py-3 max-sm:gap-2.5 max-sm:px-3"
+          >
+            <span className={"flex size-11 shrink-0 items-center justify-center rounded-xl " + tile.tone}>
+              <tile.icon className="size-5" strokeWidth={1.9} />
+            </span>
+            <span className="min-w-0">
+              <span className="block truncate text-xs font-semibold text-stone-600 max-sm:leading-tight max-sm:whitespace-normal">
+                {tile.label}
+              </span>
+              <b className="block truncate text-lg leading-tight font-extrabold tabular-nums max-sm:text-base">
+                {tile.value}
+              </b>
+            </span>
+          </div>
+        ))}
       </div>
 
       {/* ---------- Upload a statement ---------- */}

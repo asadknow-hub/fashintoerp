@@ -13,21 +13,16 @@ export const reportPeriods = [
   { key: "all", label: "All time", days: null },
 ] as const;
 
-// The details under the report, closed until one is asked for.
-export const reportMore = [
-  { key: "orders", label: "Orders in detail", hint: "Day by day, by city, how fast they go out" },
-  { key: "products", label: "Products and stock", hint: "Best sellers, profit, sizes, what is running out" },
-  { key: "people", label: "Customers and staff", hint: "New and repeat customers, orders by staff" },
-  { key: "returns", label: "Returns", hint: "What comes back, why, and what it costs" },
+export const reportTabs = [
+  { key: "overview", label: "Overview" },
+  { key: "orders", label: "Orders" },
+  { key: "products", label: "Products" },
+  { key: "returns", label: "Returns" },
+  { key: "delivery", label: "Delivery" },
+  { key: "people", label: "People" },
+  { key: "stock", label: "Stock" },
 ] as const;
-export type ReportMore = (typeof reportMore)[number]["key"];
-
-// Which detail an address opens. (The report used to be seven tabs: their
-// old addresses open the detail that has them now.)
-export function moreOf(params: Record<string, string | string[] | undefined>): ReportMore | null {
-  const asked = params.more ?? (params.tab === "stock" ? "products" : params.tab);
-  return reportMore.find((option) => option.key === asked)?.key ?? null;
-}
+export type ReportTab = (typeof reportTabs)[number]["key"];
 
 export type ReportRange = {
   // The usual stretch chosen ("30"), or "custom" for picked days.
@@ -106,16 +101,16 @@ export function rangeDays(range: ReportRange, today: string) {
   };
 }
 
-// The address of the report for a stretch of time, with a detail open or not.
-export function reportHref(more: ReportMore | null, range: Pick<ReportRange, "key" | "from" | "to" | "by">) {
+// The address of a report tab for a stretch of time.
+export function reportHref(tab: ReportTab, range: Pick<ReportRange, "key" | "from" | "to" | "by">) {
   const query = new URLSearchParams();
+  if (tab !== "overview") query.set("tab", tab);
   if (range.key === "custom") {
     if (range.from) query.set("from", range.from);
     if (range.to) query.set("to", range.to);
   } else if (range.key !== "30") {
     query.set("period", range.key);
   }
-  if (more) query.set("more", more);
   if (range.by) query.set("by", range.by);
   const text = query.toString();
   return "/reports" + (text ? `?${text}` : "");

@@ -714,7 +714,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
   check("the money pages still open with part returns in the numbers", true);
   // Every tab of the report, against the database (with part returns and
   // exchanges of single pieces in the numbers).
-  await require("./report-checks.js")({ page: boss, BASE, check, sql, label: "report (part returns)" });
+  await require("./report-checks.js")({ page: boss, BASE, check, sql, label: "report tabs (part returns)" });
   /* ---------- Settings: a saved choice stays chosen ---------- */
   {
     await boss.goto(BASE + "/settings");
@@ -4881,17 +4881,12 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
 
   /* ---------- Delivery Status: split by delivery company and rider, and the parcels that come back (RTO) ---------- */
   {
-    // Owners and the System Admin have the table, with the money, in the report…
-    await boss.goto(BASE + "/delivery-status");
-    await boss.locator("main:visible [data-status-rto]").waitFor();
-    check("delivery status: an Owner is pointed to the report instead of a second table", (await boss.locator("main:visible [data-status-holders]").count()) === 0 && (await boss.locator('main:visible [data-status-report] a[href="/reports"]').count()) === 1);
-    // …the others, who do not see the report, have it here: this is as they see it.
     const company = sql("select id from delivery_companies where active order by created_at limit 1");
     const companyName = sql(`select name from delivery_companies where id = '${company}'`);
     const bilal = sql("select id from users where email = 'bilal.rider@example.com'");
     const piece = sql("select id from variants order by sku limit 1");
     const who = sql("insert into customers (name, phone) values ('Rto Customer', '0501119301') returning id").split("\n")[0];
-    const main = staff.locator("main:visible");
+    const main = boss.locator("main:visible");
     const holders = main.locator("[data-status-holders]");
     const rtoBox = main.locator("[data-status-rto]");
     const cell = async (name, what) => {
@@ -4908,7 +4903,7 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       returned: first(await cell(name, "returned")),
     });
     const open = async (query = "") => {
-      await staff.goto(BASE + "/delivery-status" + query);
+      await boss.goto(BASE + "/delivery-status" + query);
       await rtoBox.waitFor();
     };
     const rider = "Rider · Bilal Rider";
@@ -4953,8 +4948,8 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       [pills, listed, firstOfCompany, placed, chips].join(" || "));
 
     // A click on a number lists the orders behind it, in a pop-up, with the list to copy and send on.
-    await staff.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: BASE });
-    const popup = staff.locator("[role=dialog]:visible");
+    await boss.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: BASE });
+    const popup = boss.locator("[role=dialog]:visible");
     const listOf = async (name, what) => {
       await holders.locator(`tr[data-holder="${name}"] [data-holder-n="${what}"] [data-holder-open]`).click();
       await popup.locator("[data-holder-order]").first().waitFor();
@@ -4962,14 +4957,14 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       return found;
     };
     const shut = async () => {
-      await staff.keyboard.press("Escape");
+      await boss.keyboard.press("Escape");
       await popup.waitFor({ state: "detached" });
     };
     const owed = await listOf(companyName, "pending");
     const owedLine = await flat(popup.locator('tr[data-holder-order="FORTO1"]'));
     await popup.locator("[data-holder-copy]").click();
     await popup.locator('[data-holder-copy]:has-text("Copied")').waitFor();
-    const pasted = (await staff.evaluate(() => navigator.clipboard.readText())).split("\n");
+    const pasted = (await boss.evaluate(() => navigator.clipboard.readText())).split("\n");
     await shut();
     const lists = {};
     for (const what of ["dispatched", "delivered", "failed", "returned"]) {
@@ -4988,13 +4983,13 @@ const flat = async (locator) => (await locator.innerText()).replace(/\s+/g, " ")
       JSON.stringify([owed, owedLine, pasted.slice(0, 2), lists, ridersOwed, everyoneOwed]));
 
     // The ones that are back; and only one rider's.
-    const before = await staff.evaluate(() => window.scrollY);
+    const before = await boss.evaluate(() => window.scrollY);
     await rtoBox.locator('[data-rto-pill="back"]').click();
     await main.locator('[data-status-rto="back"]').waitFor();
     const returnedList = `${await line("FORTO3")} | ${await line("FORTO5")} | ${await rtoBox.locator('tr[data-rto-parcel="FORTO1"]').count()}`;
-    const stayed = (await staff.evaluate(() => window.scrollY)) > 0 || before === 0;
+    const stayed = (await boss.evaluate(() => window.scrollY)) > 0 || before === 0;
     await main.locator('[data-status-company] [data-rider="Bilal Rider"]').click();
-    await staff.waitForURL(`**/delivery-status?rider=${bilal}*`);
+    await boss.waitForURL(`**/delivery-status?rider=${bilal}*`);
     await main.locator('[data-status-rto="back"] h2:has-text("Bilal Rider")').waitFor();
     const ridersOnly = `${await rtoBox.locator("[data-rto-group]").count()}|${await group(rider).locator("tbody tr").count() === now.rider.returned}|${(await main.locator("[data-status-order] [data-status-company-name]").allInnerTexts()).every((text) => text.trim() === rider)}|${await main.locator("[data-status-order]").count() > 0}|${await main.locator('[data-status-order="FORTO1"]').count()}|${await flat(rtoBox.locator("[data-rto-show]"))}`;
     check("delivery status: 'Returned' lists the parcels that are back; a rider can be picked like a delivery company, and the board and the list are then theirs alone",

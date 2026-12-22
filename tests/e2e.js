@@ -1824,11 +1824,19 @@ const waMessage = (id, text) => ({
   // accounts: money in hand from payouts, the bills to pay (every stock
   // purchase, and bills typed in), and every line: date, amount, purpose, by
   await page.click('[data-sidebar] nav a:text-is("Accounts")');
-  await page.waitForURL(BASE + "/accounts/transactions");
+  await page.waitForURL(BASE + "/accounts");
   {
-    await page.goto(BASE + "/accounts");
-    await page.waitForURL(BASE + "/accounts/transactions");
-    check("accounts: Accounts opens on Transactions", true);
+    // the Accounts page itself: the money coming in from the orders
+    const tiles = page.locator("main:visible [data-money-in]");
+    await tiles.waitFor();
+    const tileValue = async (key) => (await page.locator(`main:visible [data-money-tile="${key}"] [data-money-value]`).innerText()).trim();
+    const sqlO = (query) => execSync(`PGPASSWORD=erp psql -h localhost -U erp fashinto -Atc "${query}"`).toString().trim();
+    const thisMonth = sqlO("select count(*) from orders where exchange_of_id is null and date_trunc('month', created_at at time zone (select timezone from settings limit 1)) = date_trunc('month', now() at time zone (select timezone from settings limit 1))");
+    check("accounts: the Accounts page counts this month's unique orders", (await tileValue("orders")) === thisMonth && (await page.locator("main:visible [data-partners]").count()) === 1 && (await page.locator('main:visible [data-accounts-pages] a[href="/accounts/transactions"]').count()) === 1, (await tileValue("orders")) + " vs " + thisMonth);
+    await page.locator('main:visible a:text-is("All time")').click();
+    await page.waitForURL(BASE + "/accounts?p=all");
+    const allOrders = sqlO("select count(*) from orders where exchange_of_id is null");
+    check("accounts: all time counts every order once (exchanges are not new orders)", (await tileValue("orders")) === allOrders, (await tileValue("orders")) + " vs " + allOrders);
     await page.goto(BASE + "/accounts?cat=in");
     await page.waitForURL(BASE + "/accounts/transactions?cat=in");
     check("accounts: an old address of the list of lines opens Transactions", true);
@@ -2188,18 +2196,14 @@ const waMessage = (id, text) => ({
   // reports page
   await page.click('[data-sidebar] nav a:text-is("Reports")');
   await page.waitForURL("**/reports");
-  await page.waitForSelector("[data-fate]");
-  const reportSum = async (on, name) => (await on.locator(`[data-sum="${name}"]:visible`).innerText()).replace(/\s+/g, " ").trim();
-  const report = (await page.locator('[data-part="orders"]').innerText()).replace(/\s+/g, " ");
-  check("reports show the orders, and what the delivered ones brought in", report.includes("Total orders 2 AED 14,250.00") && report.includes("Cancelled 1 AED 10,750.00") && report.includes("Not sent yet 1 AED 3,500.00") && (await reportSum(page, "sales")) === "Delivered orders brought in 0 orders AED 0.00" && (await reportSum(page, "income")) === "Income AED 0.00", report);
-  await page.click('[data-more="products"]');
-  await page.waitForSelector("[data-report-stock]");
-  const sellers = (await page.locator('[data-report-table="products"] tbody').innerText()).replace(/\s+/g, " ");
-  check("reports list what sold, and the stock on hand", sellers.includes("Linen Shirt 1 1 AED 3,500.00") && (await page.locator('[data-tiles="stock"] [data-tile="units"]').innerText()).includes("69"), sellers);
+  await page.waitForSelector("[data-report-cards]");
+  const report = (await page.locator("[data-report-cards]").innerText()).replace(/\s+/g, " ");
+  const sellers = (await page.locator("[data-best-sellers] tbody").innerText()).replace(/\s+/g, " ");
+  check("reports show sales, units sold and stock value", report.includes("Sales AED 3,500.00 1 order") && report.includes("Income AED 0.00 0 delivered") && report.includes("Units Sold 1 units") && report.includes("Stock on hand 69 units"), report);
+  check("reports list the best sellers", sellers.includes("Linen Shirt 1 AED 3,500.00"), sellers);
   await page.click('a:has-text("All time")');
-  await page.waitForURL("**/reports?period=all&more=products");
-  await page.locator('[data-report-table="products"]').waitFor();
-  check("the report period can be changed", (await page.locator("[data-report-products]").innerText()).includes("All time"));
+  await page.waitForURL("**/reports?period=all");
+  check("the report period can be changed", (await page.locator("[data-report-cards]").innerText()).includes("All time"));
 
   // every sidebar item opens its page
   const crumbs = async () => (await page.locator("[data-crumbs]").innerText()).replace(/\s+/g, " ").trim();
@@ -2209,7 +2213,7 @@ const waMessage = (id, text) => ({
     ["Delivery Status", "/delivery-status", "Delivery Status", "Delivery Status", "Orders / Delivery Status"],
     ["Order Board", "/orders?view=board", "Order Board", "Order Board", "Orders / Order Board"],
     ["Products", "/products", "Products", "Products", "Products / All Products"],
-    ["Accounts", "/accounts/transactions", "Transactions", "Transactions", "Accounts / Transactions"],
+    ["Accounts", "/accounts", "Accounts", "Accounts", "Accounts"],
     ["Payouts", "/accounts/payouts", "Payouts", "Payouts", "Accounts / Payouts"],
     ["Delivery Receipts", "/accounts/receipts", "Delivery Receipts", "Delivery Receipts", "Accounts / Delivery Receipts"],
     ["Transactions", "/accounts/transactions", "Transactions", "Transactions", "Accounts / Transactions"],
@@ -2947,21 +2951,20 @@ const waMessage = (id, text) => ({
   await money.context().addCookies([{ name: "session", value: ownerToken, url: BASE }]);
   // money: the delivery company keeps its charge from the COD
   await money.goto(BASE + "/reports");
-  await money.locator("[data-who-table]:visible").waitFor();
-  // What one company collected and charged: "AED 8,500.00 | AED 18.00".
-  const companyMoney = async (name) => (await money.locator(`[data-who="${name}"]:visible [data-n="cod"], [data-who="${name}"]:visible [data-n="charges"]`).allInnerTexts()).map((text) => text.trim()).join(" | ");
-  check("reports: income is the COD of delivered orders less their delivery charges", (await reportSum(money, "sales")).includes("1 order AED 8,500.00") && (await reportSum(money, "income")) === "Income AED 8,482.00", await reportSum(money, "income"));
-  check("reports: who delivered shows the COD they collected and what they charged", (await companyMoney("Aramex")) === "AED 8,500.00 | AED 18.00" && (await money.locator('[data-who-total]:visible [data-n="cod"]').innerText()).trim() === "AED 8,500.00", await companyMoney("Aramex"));
+  await money.locator("[data-payouts]:visible").waitFor();
+  const payoutRows = (await money.locator("[data-payouts]:visible").innerText()).replace(/\s+/g, " ");
+  check("reports: income is the COD of delivered orders less their delivery charges", (await money.locator("[data-report-cards]:visible").innerText()).replace(/\s+/g, " ").includes("Income AED 8,482.00 1 delivered"));
+  check("reports: COD collected, less the delivery charges, is what you receive", payoutRows.includes("Aramex 1 AED 8,500.00 − AED 18.00 AED 8,482.00") && payoutRows.includes("Total 1 AED 8,500.00 − AED 18.00 AED 8,482.00"), payoutRows);
 
   // revenue is what the customer pays (the COD), not the price list: the
   // delivered order's pieces are priced at 8,500 but it collects 110
   sqlOne(`update orders set cod_amount = 110 where number = ${bundleNo}`);
-  await money.goto(BASE + "/reports?period=all&more=products");
-  await money.locator('[data-report-table="products"]:visible').waitFor();
-  const codSellers = (await money.locator('[data-report-table="products"]:visible tbody').innerText()).replace(/\s+/g, " ");
-  check("revenue: best sellers show the COD, not the items' price", codSellers.includes("Linen Shirt 2 4 AED 3,610.00"), codSellers);
-  const codIncome = await reportSum(money, "income");
-  check("revenue: sales is the COD and income is the COD less the delivery charge", (await reportSum(money, "sales")).includes("AED 110.00") && codIncome === "Income AED 92.00", codIncome);
+  await money.goto(BASE + "/reports?period=all");
+  await money.locator("[data-best-sellers]:visible").waitFor();
+  const codCards = (await money.locator("[data-report-cards]:visible").innerText()).replace(/\s+/g, " ");
+  const codSellers = (await money.locator("[data-best-sellers]:visible tbody").innerText()).replace(/\s+/g, " ");
+  check("revenue: best sellers show the COD, not the items' price", codSellers.includes("Linen Shirt 4 AED 3,610.00"), codSellers);
+  check("revenue: sales is the COD and income is the COD less the delivery charge", codCards.includes("Sales AED 3,610.00 2 orders") && codCards.includes("Income AED 92.00 1 delivered"), codCards);
   await money.goto(productUrl);
   await money.locator("[data-sales-summary]:visible").waitFor();
   const codSummary = (await money.locator("[data-sales-summary]:visible").innerText()).replace(/\s+/g, " ");
@@ -3283,38 +3286,35 @@ const waMessage = (id, text) => ({
   //   FO780 delivered, exchanged: collected 69, charge 18       -> +51 (the one sale)
   //   FO781 exchange, returned: collected 18, charges 36, refund 51 -> -69
   //   the refused parcel: opened charge 10                       -> -10
-  await money.goto(BASE + "/reports?period=all&more=returns");
-  await money.locator("[data-report-returns]:visible").waitFor();
-  const endSums = [await reportSum(money, "income"), await reportSum(money, "goods"), await reportSum(money, "gross")].join(" | ");
-  const endReturns = await flat(money.locator("[data-report-returns]:visible"));
-  const endNeeds = await flat(money.locator("[data-attention]:visible"));
-  check("reports: profit is income less what the goods cost (3 pieces out, 2 back in stock)", endSums.includes("− AED 1,804.11") && endSums.endsWith("Profit on the goods − AED 1,858.11"), endSums);
-  check("reports: the delivery company's account adds up (collected 156, charges 100)", (await companyMoney("Aramex")) === "AED 156.00 | AED 100.00", await companyMoney("Aramex"));
-  check("reports: income counts the charges and the refunds (51 - 26 - 69 - 10)", endSums.startsWith("Income − AED 54.00"), endSums);
-  check("reports: returns show the refunds, what is still to send, and who paid for the delivery", (await reportSum(money, "refunds")).includes("AED 110.00") && endNeeds.includes("AED 51.00 of refunds still to send") && endReturns.includes("AED 36.00") && endReturns.includes("AED 28.00"), endNeeds + " | " + endReturns);
-  await money.goto(BASE + "/reports?period=all&more=orders");
-  await money.locator("[data-report-orders]:visible").waitFor();
-  const endSales = await flat(money.locator('[data-tiles="orders"]:visible [data-tile="sales"]'));
-  check("reports: an order whose exchange was returned in the end is no sale", endSales.includes("AED 0.00 0 orders"), endSales);
+  await money.goto(BASE + "/reports?period=all");
+  await money.locator("[data-payouts]:visible").waitFor();
+  const endCards = await flat(money.locator("[data-report-cards]:visible"));
+  const endPayouts = await flat(money.locator("[data-payouts]:visible"));
+  const endReturns = await flat(money.locator("[data-returns]:visible"));
+  check("reports: an order whose exchange was returned in the end is no sale", endCards.includes("Sales AED 0.00 0 orders"), endCards);
+  check("reports: profit is income less what the goods cost (3 pieces out, 2 back in stock)", endCards.includes("Profit AED -1,858.11 Income less AED 1,804.11 cost of goods"), endCards);
+  check("reports: the delivery company's account adds up (collected 156, charges 100)", endPayouts.includes("Aramex 1 AED 156.00 − AED 100.00 AED 56.00"), endPayouts);
+  check("reports: income counts the charges and the refunds (51 - 26 - 69 - 10)", endCards.includes("Income AED -54.00 1 delivered"), endCards);
+  check("reports: returns show the refunds, what is still to send, and who paid for the delivery", endReturns.includes("Returned orders 2") && endReturns.includes("Refunds to customers AED 110.00") && endReturns.includes("Refunds still to send (all time) AED 51.00") && endReturns.includes("Return charges AED 36.00") && endReturns.includes("Covered by customers AED 28.00"), endReturns);
   // Each amount lands in the period it happened in: an order delivered 40
   // days ago and returned today brings only the return's cost into this week.
   {
     const ask = (query) => execSync(`PGPASSWORD=erp psql -h localhost -U erp fashinto -Atc "${query}"`).toString().trim();
     ask("update orders set delivered_at = now() - interval '40 days' where tracking_number = 'FO779'");
-    await money.goto(BASE + "/reports?period=7&more=returns");
-    await money.locator("[data-report-returns]:visible").waitFor();
-    const weekIncome = await reportSum(money, "income");
-    const weekBack = await flat(money.locator('[data-tiles="returns"]:visible [data-tile="returned"]'));
+    await money.goto(BASE + "/reports?period=7");
+    await money.locator("[data-payouts]:visible").waitFor();
+    const weekCards = await flat(money.locator("[data-report-cards]:visible"));
+    const weekReturns = await flat(money.locator("[data-returns]:visible"));
     // all time: 51 - 26 - 69 - 10 = -54. FO779's delivery (+69 - 18 = +51) is outside the week: -105.
-    check("reports: a return counts in the week it was returned, its delivery in the week it was delivered", weekIncome === "Income − AED 105.00" && / 2 /.test(weekBack), weekIncome + " | " + weekBack);
+    check("reports: a return counts in the week it was returned, its delivery in the week it was delivered", weekCards.includes("Income AED -105.00") && weekReturns.includes("Returned orders 2") && weekReturns.includes("Refunds still to send (all time) AED 51.00"), weekCards + " | " + weekReturns);
     await money.goto(BASE + "/reports?period=all");
-    await money.locator("[data-who-table]:visible").waitFor();
-    check("reports: over all time the same order still adds up as before", (await reportSum(money, "income")) === "Income − AED 54.00", await reportSum(money, "income"));
+    await money.locator("[data-payouts]:visible").waitFor();
+    check("reports: over all time the same order still adds up as before", (await flat(money.locator("[data-report-cards]:visible"))).includes("Income AED -54.00 1 delivered"));
     ask("update orders set delivered_at = now() where tracking_number = 'FO779'");
   }
   // Every tab of the report, against the database (with returns, an exchange
   // returned in the end and a refused parcel in the numbers).
-  await require("./report-checks.js")({ page: money, BASE, check, sql: sqlOne, label: "report" });
+  await require("./report-checks.js")({ page: money, BASE, check, sql: sqlOne, label: "report tabs" });
   check("FO number: the database itself refuses a repeat", sqlOne("select count(*) from pg_indexes where indexname = 'orders_ref_unique'") === "1");
 
   // staff can correct every detail of an order; only deleting it is not theirs
@@ -3766,11 +3766,12 @@ const waMessage = (id, text) => ({
     {
       const top = books.locator("main:visible");
       await top.locator("[data-update-board]").waitFor();
+      const tile = async (key) => flatText(top.locator(`[data-receipt-tiles] [data-tile="${key}"]`));
       const onTheWay = Number(one("select count(*) from orders where status in ('confirmed', 'packed', 'shipped')"));
       const everDelivered = Number(one("select count(*) from orders where status = 'delivered'"));
       // marked delivered, but on no statement yet: on this page they still count as on their way
       const unsettled = Number((/^(\d+) marked delivered, not on a statement yet$/.exec(await flatText(top.locator('[data-board-column="dispatched"] [data-board-waiting]'))) ?? [0, 0])[1]);
-      check("receipts: the page opens on the upload, without the figures the report has", (await flatText(top.locator("h1"))) === "Delivery Receipts" && (await top.locator("[data-receipt-tiles]").count()) === 0 && unsettled > 0, String(unsettled));
+      check("receipts: the page opens with its four figures", (await flatText(top.locator("h1"))) === "Delivery Receipts" && (await tile("pending")) === "Pending Statements 0" && (await tile("received")) === "Amount Received AED 0.00" && unsettled > 0 && (await tile("awaiting")) === `Awaiting Update ${onTheWay + unsettled}` && (await tile("delivered")) === `Delivered Orders ${everDelivered - unsettled}`, [await tile("pending"), await tile("received"), await tile("awaiting"), await tile("delivered")].join(" | "));
       check("receipts: the upload card is called 'Upload a Statement', with a box to choose or drop the file", (await flatText(top.locator("[data-statements] h2"))) === "Upload a Statement" && (await flatText(top.locator("[data-statements] [data-drop]"))).includes("Choose file or drag and drop") && (await top.locator("text=Check a statement").count()) === 0 && (await flatText(top.locator("[data-receipt-list]"))).includes("No statements yet"));
       const columns = await top.locator("[data-update-board] [data-board-column]").evaluateAll((els) => els.map((el) => el.dataset.boardColumn + ":" + el.querySelector("h3").innerText.trim() + ":" + el.querySelector("[data-board-count]").innerText.trim()).join(" | "));
       const inPortal = one("select count(*) from orders where status in ('confirmed', 'packed')");
@@ -3964,6 +3965,8 @@ const waMessage = (id, text) => ({
       await listed.waitFor();
       const cells = await flatText(listed);
       check("receipts: the list shows when the money came, how, its proof and 'Money Received'", (await listed.locator("[data-received-day]").count()) === 1 && (await flatText(listed.locator("[data-method]"))) === "Cash" && (await listed.locator("[data-proof] img").count()) === 1 && cells.includes("Money Received") && cells.includes("TurboDash") === cells.includes("TurboDash"), cells);
+      const figures = await flatText(books.locator("main:visible [data-receipt-tiles]"));
+      check("receipts: the figures follow: nothing pending, the statement's total received", figures.includes("Pending Statements 0") && figures.includes("Amount Received " + (await flatText(listed.locator("td").nth(5)))), figures);
       // the "…" of the row: not received after all, then received again by bank
       await listed.locator('button[aria-label="Actions for statement CP200021741"]').click();
       const menu = books.locator("[data-statement-menu]");

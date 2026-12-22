@@ -191,6 +191,13 @@ export const owedStill = (which: SQL) => sql`(
   where n.side = 'riders' and orders.rider_short_decision = 'owes' and ${which}
 )`;
 
+// The same, order by order: a query of order_id and owed.
+export const owedByOrder = sql`${countedOrders}
+  select n.order_id, greatest(o.rider_cash - n.cod, 0) as owed
+  from counted n
+  join orders o on o.id = n.order_id
+  where n.side = 'riders' and o.rider_short_decision = 'owes' and o.rider_cash - n.cod >= 0.005`;
+
 // Money sent back to a customer counts on the side the order went out by.
 const refundSide = sql<Side>`case when ${orders.riderId} is not null then 'riders' else 'company' end`;
 const refunded = sql`${orders.refundSentAt} is not null and ${customerRefund} >= 0.005`;

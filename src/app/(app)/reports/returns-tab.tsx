@@ -33,7 +33,7 @@ export async function ReturnsTab({ range, currency }: { range: ReportRange; curr
         firstTrips: sql<string>`coalesce(sum(${orders.deliveryCharge}) filter (where ${money.returned} and ${orders.returnAmount} is null), 0)`,
         refused: sql<number>`(count(*) filter (where ${money.cancelled} and ${left}))::int`,
         opened: sql<number>`(count(*) filter (where ${money.cancelled} and ${left} and coalesce(${orders.cancelFee}, 0) > 0))::int`,
-        // (With what a rider was paid for going to a door that refused, as under Money.)
+        // (With what a rider was paid for going to a door that refused, as on the Overview.)
         fees: sql<string>`coalesce(sum(coalesce(${orders.cancelFee}, 0) + coalesce(${orders.riderCancelPay}, 0)) filter (where ${money.cancelled}), 0)`,
         cancelledEarly: sql<number>`(count(*) filter (where ${money.cancelled} and not (${left})))::int`,
         exchanges: sql<number>`(count(*) filter (where ${orders.exchangeOfId} is not null and ${orders.status} <> 'cancelled' and ${madeIn}))::int`,
@@ -140,7 +140,7 @@ export async function ReturnsTab({ range, currency }: { range: ReportRange; curr
           </dl>
           <How>
             Refunds are not a cost in themselves: they give back money that came in. They are taken
-            off Income under Money.
+            off Income on the Overview.
           </How>
         </Block>
       </div>

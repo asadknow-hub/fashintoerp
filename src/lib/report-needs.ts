@@ -1,20 +1,22 @@
-import { and, asc, eq, isNull, lte, sql } from "drizzle-orm";
-import { ChevronRight, CircleCheck } from "lucide-react";
-import { IntentLink as Link } from "@/components/intent-link";
+import "server-only";
+import { and, eq, isNull, lte, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { customers, deliveryCompanies, orders, products, variants } from "@/db/schema";
-import { formatMoney, orderName } from "@/lib/format";
+import { orders, products, variants } from "@/db/schema";
+import { formatMoney } from "@/lib/format";
 import { customerRefund, riderShort } from "@/lib/order-amount";
 import { openPayouts } from "@/lib/payout-pays";
 import { expected, LATE_MONEY_DAYS, lateOwed, LATE_PARCEL_DAYS, owedWhere, parcelsNotBack, settled } from "@/lib/receipts";
 import { riderCashSql } from "@/lib/riders";
 import { waitingForStock } from "@/lib/shelf";
-import { few, Part } from "./report-ui";
+
+export type Need = { key: string; text: string; href: string };
+
+const few = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 // What is waiting for someone, as things stand right now, whatever the
 // dates of the report: only what there is something of.
-export async function NeedsPart({ currency, timezone }: { currency: string; timezone: string }) {
-  const [[owed], [now], [low], [claims], stuck, waiting, notBack, [cash], [short], loose] = await Promise.all([
+export async function reportNeeds(currency: string, timezone: string, stuckHref: string) {
+  const [[owed], [now], [low], [claims], waiting, notBack, [cash], [short], loose] = await Promise.all([
     // Refunds not sent yet, however long ago the return was: money still owed.
     db
       .select({
@@ -23,7 +25,6 @@ export async function NeedsPart({ currency, timezone }: { currency: string; time
       })
       .from(orders)
       .where(and(eq(orders.status, "returned"), isNull(orders.refundSentAt), sql`${customerRefund} > 0`)),
-    // What is waiting for someone right now, whatever the period.
     db
       .select({
         fresh: sql<number>`(count(*) filter (where ${orders.status} = 'new'))::int`,
@@ -47,23 +48,6 @@ export async function NeedsPart({ currency, timezone }: { currency: string; time
         (select count(*) from delivery_receipts where accepted_at is not null and received_at is null)::int as unpaid,
         (select coalesce(sum(stated_total), 0) from delivery_receipts where accepted_at is not null and received_at is null) as unpaid_money,
         (select count(*) from delivery_receipts where accepted_at is null)::int as to_check`),
-    // Parcels out for over a week, the oldest first.
-    db
-      .select({
-        id: orders.id,
-        number: orders.number,
-        ref: orders.trackingNumber,
-        customer: customers.name,
-        city: orders.city,
-        who: sql<string>`coalesce(${deliveryCompanies.name}, 'Rider · ' || ${orders.riderName}, 'Nobody chosen')`,
-        days: sql<number>`extract(day from now() - ${orders.dispatchedAt})::int`,
-      })
-      .from(orders)
-      .innerJoin(customers, eq(customers.id, orders.customerId))
-      .leftJoin(deliveryCompanies, eq(deliveryCompanies.id, orders.deliveryCompanyId))
-      .where(sql`${orders.status} = 'shipped' and ${orders.dispatchedAt} < now() - interval '7 days'`)
-      .orderBy(asc(orders.dispatchedAt))
-      .limit(30),
     waitingForStock(),
     parcelsNotBack(),
     // The cash our own riders have not handed over yet.
@@ -90,13 +74,25 @@ export async function NeedsPart({ currency, timezone }: { currency: string; time
   const show = (value: number | string) => formatMoney(value, currency);
   const signed = (value: number) => `${value < 0 ? "− " : ""}${show(Math.abs(value))}`;
 
-  const money = [
+  const lines: (Need & { n: number })[] = [
+    { key: "new", n: now.fresh, text: few(now.fresh, "new order is", "new orders are") + " not in the delivery system yet", href: "/orders?view=board" },
+    { key: "nostock", n: waiting.size, text: few(waiting.size, "order is", "orders are") + " waiting for stock", href: "/orders?status=nostock" },
+    { key: "stuck", n: now.stuck, text: few(now.stuck, "order was", "orders were") + " sent out over 7 days ago and not delivered yet", href: stuckHref },
+    {
+      key: "back",
+      n: notBack.length,
+      text: `${few(notBack.length, "parcel", "parcels")} sent back over ${LATE_PARCEL_DAYS} days ago ${notBack.length === 1 ? "has" : "have"} not arrived`,
+      href: "/accounts/receipts",
+    },
     {
       key: "owed",
       n: now.owedOrders,
       text: `${signed(Number(now.owedMoney))} not on an accepted statement yet, from the delivery companies (${few(now.owedOrders, "order", "orders")}${now.late > 0 ? `, ${now.late} waiting over ${LATE_MONEY_DAYS} days` : ""})`,
       href: "/accounts/receipts",
     },
+    { key: "unpaid", n: claims.unpaid, text: `${signed(Number(claims.unpaid_money))} on ${few(claims.unpaid, "accepted statement", "accepted statements")} not paid yet`, href: "/accounts/receipts" },
+    { key: "check", n: claims.to_check, text: few(claims.to_check, "statement", "statements") + " to check and accept", href: "/accounts/receipts" },
+    { key: "claims", n: claims.lines, text: `${show(claims.claim)} to claim back on ${few(claims.lines, "statement line", "statement lines")}`, href: "/accounts/receipts" },
     { key: "cash", n: cash.riders, text: `${show(cash.holds)} in cash still with ${few(cash.riders, "rider", "riders")}`, href: "/riders" },
     {
       key: "short",
@@ -116,72 +112,12 @@ export async function NeedsPart({ currency, timezone }: { currency: string; time
       text: `${show(salariesLoose.left)} taken for salaries on ${few(salariesLoose.n, "payout", "payouts")}: say whose salary it was, or it is counted or paid twice`,
       href: "/accounts/payouts#made",
     },
-    { key: "check", n: claims.to_check, text: few(claims.to_check, "statement", "statements") + " to check and accept", href: "/accounts/receipts" },
-    { key: "unpaid", n: claims.unpaid, text: `${signed(Number(claims.unpaid_money))} on ${few(claims.unpaid, "accepted statement", "accepted statements")} not paid yet`, href: "/accounts/receipts" },
-    { key: "claims", n: claims.lines, text: `${show(claims.claim)} to claim back on ${few(claims.lines, "statement line", "statement lines")}`, href: "/accounts/receipts" },
     { key: "refunds", n: owed.orders, text: `${show(owed.unsent)} of refunds still to send to customers (${few(owed.orders, "return", "returns")})`, href: "/orders?status=returned" },
-  ];
-  const parcels = [
-    { key: "new", n: now.fresh, text: few(now.fresh, "new order is", "new orders are") + " not in the delivery system yet", href: "/orders?view=board" },
-    { key: "nostock", n: waiting.size, text: few(waiting.size, "order is", "orders are") + " waiting for stock", href: "/orders?status=nostock" },
-    {
-      key: "back",
-      n: notBack.length,
-      text: `${few(notBack.length, "parcel", "parcels")} sent back over ${LATE_PARCEL_DAYS} days ago ${notBack.length === 1 ? "has" : "have"} not arrived`,
-      href: "/accounts/receipts",
-    },
     { key: "low", n: low.items, text: few(low.items, "size or color is", "sizes or colors are") + " low or out of stock", href: "/inventory?view=low" },
   ];
-  const lines = [...money, ...parcels].filter((line) => line.n > 0);
-  const item = "flex items-center gap-2 px-1 py-2 hover:bg-brand-50";
-  const dot = <span className="size-1.5 shrink-0 rounded-full bg-amber-500" />;
-
-  return (
-    <Part n={4} title="Needs you" hint="As things stand right now" name="needs">
-      {lines.length + now.stuck === 0 ? (
-        <p className="flex items-center gap-2 text-sm text-stone-600" data-attention-none>
-          <CircleCheck className="size-5 text-emerald-600" /> Nothing is waiting: no order, refund, payment or stock needs a look.
-        </p>
-      ) : (
-        <ul className="divide-y divide-stone-100 text-sm" data-attention>
-          {lines.map((line) => (
-            <li key={line.key} data-need={line.key}>
-              <Link href={line.href} className={item}>
-                {dot}
-                <span className="min-w-0 flex-1">{line.text}</span>
-                <ChevronRight className="size-4 shrink-0 text-stone-400" />
-              </Link>
-            </li>
-          ))}
-          {now.stuck > 0 && (
-            <li data-need="stuck">
-              <details className="group">
-                <summary className={item + " cursor-pointer list-none [&::-webkit-details-marker]:hidden"}>
-                  {dot}
-                  <span className="min-w-0 flex-1">
-                    {few(now.stuck, "order was", "orders were")} sent out over 7 days ago and not delivered yet
-                  </span>
-                  <ChevronRight className="size-4 shrink-0 text-stone-400 transition group-open:rotate-90" />
-                </summary>
-                <ul className="mb-2 ml-3.5 space-y-1 text-xs" data-stuck>
-                  {stuck.map((row) => (
-                    <li key={row.id} className="flex flex-wrap gap-x-2">
-                      <Link href={`/orders/${row.id}`} className="font-bold text-brand hover:underline">
-                        {orderName(row.ref, row.number)}
-                      </Link>
-                      <span className="min-w-0 flex-1 text-stone-600">
-                        {[row.customer, row.city, row.who].filter(Boolean).join(" · ")}
-                      </span>
-                      <b className="text-rose-700">{row.days} days</b>
-                    </li>
-                  ))}
-                  {now.stuck > stuck.length && <li className="text-stone-500">and {now.stuck - stuck.length} more</li>}
-                </ul>
-              </details>
-            </li>
-          )}
-        </ul>
-      )}
-    </Part>
-  );
+  return {
+    lines: lines.filter((line) => line.n > 0) as Need[],
+    unsent: owed.unsent,
+    low: low.items,
+  };
 }

@@ -245,23 +245,23 @@ const sample = (name) => __dirname + "/" + name;
     under.includes(`Delivery company: you have ${other[1]}. It is put under RideNow, whose statement this is.`) && order("FO98128", "delivery_company_id") === rideNow, under);
 
   // The Delivery report's row for RideNow, against the orders themselves.
-  await boss.goto(BASE + "/reports?period=all");
-  const report = boss.locator('main:visible [data-part="who"]');
+  await boss.goto(BASE + "/reports?tab=delivery&period=all");
+  const report = boss.locator("main:visible [data-report-delivery]");
   await report.waitFor();
-  const cells = (await report.locator('[data-who="RideNow"] td').allInnerTexts()).map((text) => text.trim().replace(/−\s*/, "-").replace(/AED\s*|,/g, ""));
+  const cells = (await report.locator('[data-report-table="companies"] tbody tr:has-text("RideNow") td').allInnerTexts()).map((text) => text.trim().replace(/−\s*/, "-").replace(/AED\s*|,/g, ""));
   const mine = `from orders where delivery_company_id = '${rideNow}'`;
-  const count = (where) => sql(`select count(*) ${mine} and ${where}`);
+  const count = (where) => sql(`select count(*) ${mine} and dispatched_at is not null and ${where}`);
   const want = [
-    "RideNow", count("status = 'shipped'"), count("status = 'delivered'"), count("status in ('cancelled', 'returned')"),
-    sql(`select round(100.0 * count(*) filter (where status in ('delivered', 'returned')) / count(*)) || '%' ${mine} and (status in ('delivered', 'returned') or (status = 'cancelled' and (dispatched_at is not null or courier_kind in ('opened', 'returned') or coalesce(cancel_fee, 0) > 0)))`),
+    "RideNow", count("true"), count("status in ('delivered', 'returned')"), count("status = 'cancelled'"), count("status = 'shipped'"),
+    sql(`select round(100.0 * count(*) filter (where status in ('delivered', 'returned')) / count(*)) || '%' ${mine} and dispatched_at is not null and status in ('delivered', 'returned', 'cancelled')`),
     sql(`select round((avg(extract(epoch from delivered_at - dispatched_at)) / 86400)::numeric, 1) ${mine} and delivered_at > dispatched_at`),
-    sql(`select count(distinct o.id) from orders o join order_items i on i.order_id = o.id where o.delivery_company_id = '${rideNow}' and o.status = 'cancelled' and o.dispatched_at is not null and i.back_state is null`),
+    sql(`select round(avg(delivery_charge), 2) ${mine} and status = 'delivered'`),
     sql(`select sum(cod_amount)::numeric(12,2) ${mine} and status = 'delivered'`),
     sql(`select sum(delivery_charge)::numeric(12,2) ${mine} and status = 'delivered'`),
     sql(`select (coalesce((select sum(cod_amount - delivery_charge) ${mine} and status = 'delivered'), 0) - coalesce((select sum(l.to_settle) from delivery_receipt_lines l join delivery_receipts r on r.id = l.receipt_id join orders o on o.id = l.order_id where r.accepted_at is not null and o.status = 'delivered' and o.delivery_company_id = '${rideNow}'), 0) + coalesce((select sum(stated_total) from delivery_receipts where company_id = '${rideNow}' and accepted_at is not null and received_at is null), 0))::numeric(12,2)`),
   ];
   const freshSaid = await flat(report.locator("[data-report-fresh]"));
-  check("ridenow figures: every figure of RideNow in the report is what its orders and statements add up to", cells.join("|") === want.join("|"), cells.join("|") + " // " + want.join("|"));
+  check("ridenow figures: every figure of RideNow in the Delivery report is what its orders and statements add up to", cells.join("|") === want.join("|"), cells.join("|") + " // " + want.join("|"));
   check("delivery report: it says when each company's last file was uploaded", /RideNow: [A-Z][a-z]{2} \d/.test(freshSaid) && freshSaid.includes(`${other[1]}: `), freshSaid);
 
   /* ---------- The one upload, wherever it is opened ---------- */

@@ -255,8 +255,9 @@ export function periodMoney(since: SQL | null, until: SQL | null = null) {
   )`;
   // What came in for the delivered orders: their COD, or what was paid beforehand.
   const sales = sql<string>`coalesce(sum(${orderAmount}) filter (where ${delivered}), 0)`;
-  // What the delivery company collected from customers.
-  const collected = sql<string>`coalesce(sum(${orders.codAmount}) filter (where ${delivered}), 0)`;
+  // What was collected from customers: the COD, less what one of our riders
+  // did not get of it.
+  const collected = sql<string>`coalesce(sum(${orders.codAmount} - ${riderShort}) filter (where ${delivered}), 0)`;
   // What it kept: delivery charges, return charges, opened-parcel fees.
   const charges = sql<string>`(
     coalesce(sum(${orders.deliveryCharge}) filter (where ${delivered}), 0)

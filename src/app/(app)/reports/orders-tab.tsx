@@ -58,7 +58,7 @@ export async function OrdersTab({
         revenue: sql<string>`coalesce(sum(${soldAmount}) filter (where ${countsAsSale}), 0)`,
         cod: n(sql`${orders.payment} = 'cod'`),
         toDispatch: sql<number | null>`avg(extract(epoch from (${orders.dispatchedAt} - ${orders.createdAt})) / 3600) filter (where ${mine} and ${left} and ${orders.dispatchedAt} >= ${orders.createdAt})`,
-        toDeliver: sql<number | null>`avg(extract(epoch from (${orders.deliveredAt} - ${orders.dispatchedAt})) / 3600) filter (where ${mine} and ${orders.deliveredAt} is not null and ${left} and ${orders.deliveredAt} >= ${orders.dispatchedAt})`,
+        toDeliver: sql<number | null>`avg(extract(epoch from (${orders.deliveredAt} - ${orders.dispatchedAt})) / 3600) filter (where ${mine} and ${orders.status} in ('delivered', 'returned') and ${orders.deliveredAt} > ${orders.dispatchedAt})`,
       })
       .from(orders)
       .where(taken),
