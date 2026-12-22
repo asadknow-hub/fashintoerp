@@ -31,6 +31,8 @@ import { type Line, type PayBill, TransactionButton } from "../transaction-form"
 import { Fresh } from "@/components/fresh";
 import { builtAt, heldPage } from "@/lib/page-life";
 import { dayText, isFuture, MONTHS, periodOf, stepOf, todayIn } from "@/lib/account-period";
+import { matchedOf } from "@/lib/payout-match";
+import { openPayouts } from "@/lib/payout-pays";
 import { marketingSoFar, monthlyBills, salariesDue, stockUse } from "@/lib/account-extras";
 import { dayLabel } from "@/lib/salary";
 
@@ -165,18 +167,17 @@ export default async function AccountsPage({
     left join payout_draws pd on pd.id = t.payout_id
     union all
     -- A payout "To hold" is money in the hand of who took it. One "For"
-    -- something was spent on it: all of it, less the bills it paid (those
-    -- are lines of their own, above).
+    -- something was spent on it: all of it, less the bills and salaries it
+    -- is matched to (those are lines of their own).
     select 'payout', d.id, (d.created_at at time zone ${timezone})::date,
       case when d.purpose = 'hold' then 'in' else 'out' end,
-      d.amount - case when d.purpose = 'hold' then 0
-        else coalesce((select sum(x.amount) from transactions x where x.payout_id = d.id), 0) end,
+      d.amount - case when d.purpose = 'hold' then 0 else ${matchedOf} end,
       'Payout ' || d.number || ': ' || d.note,
       coalesce(d.taken_by_name, d.by_name), coalesce(d.taken_by_id, d.by_id), null::uuid, null::uuid,
       d.created_at, null, case when d.purpose = 'hold' then null else d.purpose end, false
     from payout_draws d
     where d.purpose = 'hold'
-      or d.amount - coalesce((select sum(x.amount) from transactions x where x.payout_id = d.id), 0) >= 0.005
+      or d.amount - ${matchedOf} >= 0.005
     union all
     -- Stock purchases are bills (on the left); here only the ones that have
     -- no amount yet, when asked for.
@@ -196,9 +197,13 @@ export default async function AccountsPage({
       case when s.kind = 'salary' then 'Salary: ' else 'Salary advance: ' end
         || s.staff_name
         || ' · ' || case when s.kind = 'salary' then 'PAY-' else 'ADV-' end || s.number
-        || case when s.deducted > 0 then ' (advance deducted)' else '' end,
-      s.created_by_name, s.created_by, null::uuid, s.user_id, s.created_at, null, 'salaries', false
+        || case when s.deducted > 0 then ' (advance deducted)' else '' end
+        || case when sd.id is not null then ' · from Payout ' || sd.number else '' end,
+      coalesce(sd.taken_by_name, sd.by_name, s.created_by_name),
+      case when sd.id is not null then coalesce(sd.taken_by_id, sd.by_id) else s.created_by end,
+      null::uuid, s.user_id, s.created_at, null, 'salaries', sd.id is not null
     from salary_payments s
+    left join payout_draws sd on sd.id = s.payout_id
     where s.amount - s.deducted > 0
   ) book`;
   const inPeriod = period.from
@@ -239,6 +244,7 @@ export default async function AccountsPage({
     adsSoFar,
     stockNow,
     costMonth,
+    loose,
   ] = await Promise.all([
     db.execute<{ out: string; in: string }>(sql`
         select coalesce(sum(book.amount) filter (where book.direction = 'out'), 0) as out,
@@ -295,10 +301,11 @@ export default async function AccountsPage({
     }>(sql`
         select id, name, amount, category, day_of_month, stopped_at is not null as stopped
         from recurring_costs order by stopped_at is not null, name`),
-    salariesDue(dueYear, dueMonth, today),
+    salariesDue(dueKey, today),
     marketingSoFar(),
     stockUse(),
     monthlyBills(dueKey),
+    openPayouts(timezone),
   ]);
   const sums = periodRows[0];
   const payBill = (bill: (typeof bills)[number]): PayBill => ({
@@ -345,6 +352,30 @@ export default async function AccountsPage({
         }
       />
     ) : null;
+  // Payouts nobody said what they paid: money that is out already, while the
+  // bills or salaries it was for still stand here as to pay.
+  const looseOn = (purpose: "stock" | "salaries") => {
+    const found = loose.filter((one) => one.purpose === purpose);
+    return { left: found.reduce((sum, one) => sum + one.left, 0), names: found.map((one) => one.number) };
+  };
+  const looseNote = (purpose: "stock" | "salaries") => {
+    const { left, names } = looseOn(purpose);
+    if (left < 0.01) return null;
+    return (
+      <Link
+        href="/accounts/payouts#made"
+        className="block rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900 hover:bg-amber-100"
+        data-loose-payouts={purpose}
+      >
+        <b className="tabular-nums">{formatMoney(left, currency)}</b> was already taken for{" "}
+        {purpose === "stock" ? "stock" : "salaries"} (Payout {names.join(", ")}).{" "}
+        <span className="font-semibold underline">
+          {purpose === "stock" ? "Say which bills it paid" : "Say whose salary it was"}
+        </span>
+        , so {purpose === "stock" ? "they are" : "it is"} not paid twice.
+      </Link>
+    );
+  };
   const held = hands.reduce((sum, hand) => sum + hand.held, 0);
   const person = by ? hands.find((hand) => hand.id === by) : undefined;
   const salaryLeft = salaries.reduce((sum, one) => sum + one.left, 0);
@@ -567,6 +598,9 @@ export default async function AccountsPage({
               </div>
               <BillButton today={today} currency={currency} />
             </header>
+            {toPay.some((bill) => bill.kind === "stock") && looseNote("stock") && (
+              <div className="px-3 pb-3">{looseNote("stock")}</div>
+            )}
             {toPay.length > 0 && (
               <ul className="max-h-[30rem] divide-y divide-stone-100 overflow-y-auto border-t border-stone-100">
                 {toPay.map((bill) => {
@@ -893,6 +927,7 @@ export default async function AccountsPage({
                                 : "All paid"}
                           </span>
                         </p>
+                        {looseNote("salaries") && <div className="pb-1.5">{looseNote("salaries")}</div>}
                         {salaries.length === 0 ? (
                           <p className="px-1 pb-0.5 text-xs text-stone-400">
                             No salaries on the staff profiles yet. Add a
@@ -932,10 +967,15 @@ export default async function AccountsPage({
                                       }
                                     >
                                       {one.state === "paid"
-                                        ? "Paid"
+                                        ? one.paid + 0.01 < one.salary
+                                          ? "Covered by advances"
+                                          : "Paid"
                                         : `${one.state === "late" ? "Late · was due" : "Due"} ${dayLabel(one.due)}`}
                                       {one.paid >= 0.01 && one.state !== "paid"
                                         ? ` · ${formatMoney(one.paid, currency)} paid`
+                                        : ""}
+                                      {one.advance >= 0.01 && one.state !== "paid"
+                                        ? ` · ${formatMoney(one.advance, currency)} advance taken off`
                                         : ""}
                                     </span>
                                   </span>

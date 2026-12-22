@@ -33,14 +33,15 @@ import {
   CircleAlert,
   Clock,
 } from "lucide-react";
+import Link from "next/link";
 import { startTransition, useActionState, useEffect, useRef, useState, useTransition } from "react";
 import { confirmBox } from "@/components/ask";
 import { BackButton } from "@/components/back-button";
 import { Modal } from "@/components/modal";
 import { plainNumber } from "@/lib/format";
 import { type Role, roleName } from "@/lib/roles";
-import { dayLabel, methodLabel, type PayMethod } from "@/lib/salary";
-import { deleteSalaryPayment, deleteStaff, paySalary, updateStaff } from "../actions";
+import { dayLabel, methodLabel, monthLabel, type PayMethod, type PayPerson, restOf, stepMonth } from "@/lib/salary";
+import { changeSalaryMonth, deleteSalaryPayment, deleteStaff, paySalary, updateStaff } from "../actions";
 import { StaffFields, type StaffJob } from "../staff-fields";
 import type { WorkTile } from "@/lib/staff-stats";
 
@@ -84,6 +85,12 @@ export type SalaryRow = {
   note: string | null;
   // Of an advance: a salary payment has deducted it.
   settled: boolean;
+  // Of a salary: the month it is for ("2026-12").
+  month: string | null;
+  // The payout For Salaries that is this money, and whether it wrote this
+  // line itself (then it is undone there).
+  payout: number | null;
+  payoutMade: boolean;
 };
 
 // "AED 3,500" (and "AED 3,500.50" when there are fils).
@@ -118,6 +125,8 @@ export function StaffDetails({
   rows,
   summary,
   work,
+  person,
+  loose,
 }: {
   staff: { id: string; name: string; email: string; role: Role; support: boolean; active: boolean } & StaffJob;
   self: boolean;
@@ -136,6 +145,10 @@ export function StaffDetails({
   // What they did in the system, as fits their role: in all, and so far
   // this month.
   work: WorkTile[];
+  // What was paid for each month, and the month to pay next.
+  person: PayPerson;
+  // Payouts For Salaries with no name on them yet.
+  loose: { number: number; left: number }[];
 }) {
   const form = useRef<HTMLFormElement>(null);
   const [saved, save, saving] = useActionState(updateStaff.bind(null, staff.id), null);
@@ -148,6 +161,14 @@ export function StaffDetails({
   const [paying, setPaying] = useState(false);
   const [working, startWork] = useTransition();
   const [problem, setProblem] = useState<string | null>(null);
+
+  // The month to pay next is one whose pay day is over.
+  const late = summary.nextPay !== null && summary.nextPay < today && person.salary !== null;
+  const setMonth = (row: SalaryRow, month: string) =>
+    startWork(async () => {
+      const result = await changeSalaryMonth(row.id, month);
+      setProblem(result?.error ?? null);
+    });
 
   const tile = "flex min-w-0 flex-col gap-1 rounded-xl border px-3.5 py-3";
   const plain = " border-stone-200 bg-white";
@@ -317,9 +338,15 @@ export function StaffDetails({
               <div className={tile + plain} data-tile="next">
                 <CalendarDays className={tileIcon} />
                 <span className="text-xs text-stone-600">Next Pay Date</span>
-                <b className="text-lg leading-tight tabular-nums">
+                <b className={"text-lg leading-tight tabular-nums " + (late ? "text-rose-700" : "")}>
                   {summary.nextPay ? dayLabel(summary.nextPay) : "—"}
                 </b>
+                {summary.nextPay && (
+                  <span className={"text-xs " + (late ? "font-semibold text-rose-700" : "text-stone-500")} data-next-for>
+                    {late ? "Late: " : "for "}
+                    {monthLabel(person.month)}
+                  </span>
+                )}
               </div>
               <div className={tile + plain} data-tile="year">
                 <ChartColumn className={tileIcon} />
@@ -372,9 +399,37 @@ export function StaffDetails({
                             <HandCoins className="size-3.5" /> Advance
                           </span>
                         )}
+                        {row.month && (
+                          <label className="mt-0.5 block text-[11px] text-stone-600">
+                            for{" "}
+                            <select
+                              value={row.month}
+                              disabled={working}
+                              onChange={(event) => setMonth(row, event.target.value)}
+                              aria-label={`The month ${row.reference} is for`}
+                              title="Change the month it was for"
+                              data-pay-month
+                              className="cursor-pointer rounded border border-transparent bg-transparent font-semibold hover:border-stone-300"
+                            >
+                              {[-3, -2, -1, 0, 1, 2].map((by) => {
+                                const month = stepMonth(row.month!, by);
+                                return (
+                                  <option key={month} value={month}>
+                                    {monthLabel(month)}
+                                  </option>
+                                );
+                              })}
+                            </select>
+                          </label>
+                        )}
                         {row.deducted > 0 && (
                           <span className="mt-0.5 block text-[11px] text-stone-500">
                             {money(row.deducted, currency)} advance deducted
+                          </span>
+                        )}
+                        {row.payout !== null && (
+                          <span className="mt-0.5 block text-[11px] text-stone-500" data-pay-payout={row.payout}>
+                            Paid by Payout {row.payout}
                           </span>
                         )}
                       </td>
@@ -479,6 +534,8 @@ export function StaffDetails({
           currency={currency}
           today={today}
           outstanding={summary.outstanding}
+          person={person}
+          loose={loose}
           onClose={() => setPaying(false)}
         />
       )}
@@ -492,12 +549,16 @@ function PaySalary({
   currency,
   today,
   outstanding,
+  person,
+  loose,
   onClose,
 }: {
   staff: { id: string; name: string; salary: number | null };
   currency: string;
   today: string;
   outstanding: number;
+  person: PayPerson;
+  loose: { number: number; left: number }[];
   onClose: () => void;
 }) {
   const [result, pay, sending] = useActionState(paySalary.bind(null, staff.id), null);
@@ -510,11 +571,20 @@ function PaySalary({
     }
   }, [result, onClose]);
   const [kind, setKind] = useState<"salary" | "advance">("salary");
-  const [amount, setAmount] = useState(staff.salary ? String(staff.salary) : "");
-  const [deduct, setDeduct] = useState(outstanding > 0 && (staff.salary ?? 0) >= outstanding);
+  // The month to pay next, and what is left of its salary.
+  const [month, setMonth] = useState(person.month);
+  const openOf = (one: string) => {
+    const rest = restOf(person, one);
+    return rest !== null && rest >= 0.01 ? String(rest) : "";
+  };
+  const [amount, setAmount] = useState(openOf(person.month));
+  const rest = restOf(person, month);
+  const [deduct, setDeduct] = useState(outstanding > 0 && (rest ?? 0) >= outstanding);
   // (Read the way the server reads it: "3,500" is 3500.)
   const sum = Number(plainNumber(amount)) || 0;
   const tooMuch = kind === "salary" && deduct && outstanding > sum;
+  // More than what is left of the month's salary: paid twice, or meant.
+  const over = kind === "salary" && rest !== null && sum > rest + 0.005;
   const choice = (on: boolean) =>
     "flex-1 cursor-pointer rounded-lg border px-3 py-2 text-center text-sm font-semibold transition " +
     (on
@@ -541,7 +611,7 @@ function PaySalary({
               aria-checked={kind === "salary"}
               onClick={() => {
                 setKind("salary");
-                if (!amount && staff.salary) setAmount(String(staff.salary));
+                if (!amount) setAmount(openOf(month));
               }}
               className={choice(kind === "salary")}
             >
@@ -553,13 +623,48 @@ function PaySalary({
               aria-checked={kind === "advance"}
               onClick={() => {
                 setKind("advance");
-                if (amount === String(staff.salary ?? "")) setAmount("");
+                if (amount === openOf(month)) setAmount("");
               }}
               className={choice(kind === "advance")}
             >
               Advance
             </button>
           </div>
+          {kind === "salary" && (
+            <label className="block">
+              <span className="label">For which month?</span>
+              <select
+                name="month"
+                value={month}
+                onChange={(event) => {
+                  // (An amount that was typed stays.)
+                  if (amount === openOf(month) || amount === "") setAmount(openOf(event.target.value));
+                  setMonth(event.target.value);
+                }}
+                className="input"
+              >
+                {[-3, -2, -1, 0, 1, 2].map((by) => {
+                  const one = stepMonth(person.month, by);
+                  const left = restOf(person, one);
+                  const paid = person.paid[one] ?? 0;
+                  return (
+                    <option key={one} value={one}>
+                      {monthLabel(one)}
+                      {left === null
+                        ? paid > 0
+                          ? ` · ${money(paid, currency)} paid`
+                          : ""
+                        : left < 0.01
+                          ? " · paid"
+                          : paid > 0
+                            ? ` · ${money(left, currency)} left`
+                            : ""}
+                    </option>
+                  );
+                })}
+              </select>
+            </label>
+          )}
           <div className="grid gap-3 sm:grid-cols-2">
             <label className="block">
               <span className="label">Amount ({currency})</span>
@@ -589,6 +694,34 @@ function PaySalary({
               <input name="note" maxLength={200} className="input" />
             </label>
           </div>
+          {over && (
+            <label
+              data-pay-over
+              className="flex cursor-pointer items-start gap-2 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-rose-900"
+            >
+              <input type="checkbox" name="sure" required className="mt-0.5 size-4 accent-rose-600" />
+              <span>
+                <b>
+                  {rest! >= 0.01
+                    ? `Only ${money(rest!, currency)} is left of the salary for ${monthLabel(month)}.`
+                    : `The salary for ${monthLabel(month)} is paid already.`}
+                </b>{" "}
+                Tick this if you want to pay {money(Math.round((sum - rest!) * 100) / 100, currency)} more than the salary.
+              </span>
+            </label>
+          )}
+          {loose.length > 0 && (
+            <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900" data-pay-loose>
+              {loose
+                .map((one) => `Payout ${one.number} has ${money(one.left, currency)} For Salaries with no name on it.`)
+                .join(" ")}{" "}
+              If that was for {staff.name}, don&apos;t record it here:{" "}
+              <Link href="/accounts/payouts#made" className="font-semibold underline">
+                choose the name on the payout
+              </Link>
+              .
+            </p>
+          )}
           {kind === "salary" && outstanding > 0 && (
             <label
               data-deduct

@@ -138,7 +138,7 @@ export async function moneyInHand(tx: Db = db): Promise<Hand[]> {
         union all
         select s.created_by, s.created_by_name, 0, 0, s.amount - s.deducted
         from salary_payments s
-        where s.amount - s.deducted > 0
+        where s.amount - s.deducted > 0 and s.payout_id is null
       )
       select who, min(name) as name, sum(taken) as taken, sum(received) as received, sum(paid) as paid
       from moves

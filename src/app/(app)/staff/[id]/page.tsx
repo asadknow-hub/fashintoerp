@@ -3,11 +3,13 @@ import { notFound } from "next/navigation";
 import { Fresh } from "@/components/fresh";
 import { FreshOnVisit } from "@/components/fresh-on-visit";
 import { db } from "@/db";
-import { salaryPayments, users } from "@/db/schema";
+import { payoutDraws, salaryPayments, users } from "@/db/schema";
 import { requireOwner } from "@/lib/auth";
 import { isUuid } from "@/lib/format";
 import { builtAt, heldPage } from "@/lib/page-life";
 import { canManage } from "@/lib/roles";
+import { salaryPeople } from "@/lib/account-extras";
+import { openPayouts } from "@/lib/payout-pays";
 import { nextPayDay, payReference } from "@/lib/salary";
 import { getPrefs } from "@/lib/settings";
 import { staffStats } from "@/lib/staff-stats";
@@ -37,7 +39,7 @@ export default async function EditStaffPage({ params }: PageProps<"/staff/[id]">
   }).format(new Date());
   // Where this month starts, by the business's calendar.
   const monthStart = sql`(date_trunc('month', now() at time zone ${timezone}) at time zone ${timezone})`;
-  const [[staff], payments, [totals]] = await Promise.all([
+  const [[staff], payments, [totals], [person], loose, payouts] = await Promise.all([
     db
       .select({
         id: users.id,
@@ -73,8 +75,16 @@ export default async function EditStaffPage({ params }: PageProps<"/staff/[id]">
       })
       .from(salaryPayments)
       .where(and(eq(salaryPayments.userId, id))),
+    // What was paid for each month, and the month to pay next.
+    salaryPeople(today, db, id),
+    // Payouts For Salaries with no name on them yet: maybe theirs.
+    openPayouts(timezone),
+    db
+      .select({ id: payoutDraws.id, number: payoutDraws.number })
+      .from(payoutDraws)
+      .where(sql`${payoutDraws.id} in (select s.payout_id from salary_payments s where s.user_id = ${id})`),
   ]);
-  if (!staff) notFound();
+  if (!staff || !person) notFound();
   const self = staff.id === me.id;
   // An Owner can open their own account and Staff accounts, nobody else's.
   if (!self && !canManage(me.role, staff.role)) notFound();
@@ -108,11 +118,24 @@ export default async function EditStaffPage({ params }: PageProps<"/staff/[id]">
           method: payment.method,
           note: payment.note,
           settled: payment.settledById !== null,
+          month: payment.kind === "salary" ? (payment.month ?? payment.day.slice(0, 7)) : null,
+          payout: payouts.find((one) => one.id === payment.payoutId)?.number ?? null,
+          payoutMade: payment.payoutMade,
         }))}
         work={work}
+        person={{
+          id: person.id,
+          name: person.name,
+          salary: person.salary,
+          payDay: person.payDay,
+          paid: person.paid,
+          advances: person.advances,
+          month: person.month,
+        }}
+        loose={loose.filter((one) => one.purpose === "salaries").map(({ number, left }) => ({ number, left }))}
         summary={{
           lastPaid: lastSalary ? { amount: Number(lastSalary.amount), day: lastSalary.day } : null,
-          nextPay: nextPayDay(staff.payDay, today, lastSalary?.day ?? null),
+          nextPay: person ? nextPayDay(person) : null,
           paidThisYear: Number(totals.paidThisYear),
           paidInAll: Number(totals.paidInAll),
           outstanding: Number(totals.outstanding),

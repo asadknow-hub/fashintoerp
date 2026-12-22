@@ -6,11 +6,21 @@ import { pagesChanged } from "@/lib/changed";
 import { redirect } from "next/navigation";
 import type { ActionState } from "@/components/action-form";
 import { db } from "@/db";
-import { orders, riderHandovers, salaryPayments, sessions, users } from "@/db/schema";
+import { orders, payoutDraws, riderHandovers, salaryPayments, sessions, users } from "@/db/schema";
+import { salaryPeople } from "@/lib/account-extras";
 import { hashPassword, requireOwner } from "@/lib/auth";
 import { amount, formatMoney, isUuid, optional, text } from "@/lib/format";
 import { dutyLabels, knownDuties } from "@/lib/duties";
-import { type Employment, employmentLabel, methodLabel, payReference, realDay } from "@/lib/salary";
+import {
+  type Employment,
+  employmentLabel,
+  isMonth,
+  methodLabel,
+  monthLabel,
+  payReference,
+  realDay,
+  restOf,
+} from "@/lib/salary";
 import { getPrefs } from "@/lib/settings";
 import { riderCash } from "@/lib/riders";
 import { canManage, givable, type Role, roleName, SUPPORT } from "@/lib/roles";
@@ -283,8 +293,26 @@ export async function paySalary(
   const method = text(form, "method") === "cash" ? "cash" : "bank";
   const note = optional(form, "note")?.slice(0, 200) ?? null;
   const deduct = kind === "salary" && form.get("deduct") === "on";
+  // The month the salary is for, whatever day it is paid on.
+  const month = kind === "salary" ? text(form, "month") : null;
+  if (month !== null && !isMonth(month)) return { error: "Choose the month this salary is for." };
+  const sure = form.get("sure") === "on";
 
   const paid = await db.transaction(async (tx) => {
+    // (One salary of a person at a time, so two can't both pay what is left.)
+    await tx.select({ id: users.id }).from(users).where(eq(users.id, staffId)).for("update");
+    if (month !== null && !sure) {
+      const [person] = await salaryPeople(todayIn(timezone), tx, staffId);
+      const rest = person ? restOf(person, month) : null;
+      if (rest !== null && Number(sum) > rest + 0.005) {
+        return {
+          error:
+            rest >= 0.01
+              ? `Only ${formatMoney(rest)} is left of the salary for ${monthLabel(month)}. Enter that, or tick that you want to pay more.`
+              : `The salary for ${monthLabel(month)} is paid already. Choose another month, or tick that you want to pay more.`,
+        } as const;
+      }
+    }
     // The advances this salary settles, if asked: all that are outstanding.
     const owed = deduct
       ? await tx
@@ -315,6 +343,7 @@ export async function paySalary(
         deducted: deducted.toFixed(2),
         method,
         day,
+        month,
         note,
         createdBy: me.id,
         createdByName: me.name,
@@ -339,7 +368,7 @@ export async function paySalary(
     subject: them.name,
     summary:
       (kind === "salary"
-        ? `Paid ${them.name} a salary of ${formatMoney(sum)}`
+        ? `Paid ${them.name} a salary of ${formatMoney(sum)} for ${monthLabel(month!)}`
         : `Gave ${them.name} an advance of ${formatMoney(sum)}`) +
       ` (${reference}, ${methodLabel[method].toLowerCase()}, ${day})` +
       (paid.deducted > 0 ? `; ${formatMoney(paid.deducted)} of advances deducted` : ""),
@@ -363,12 +392,18 @@ export async function deleteSalaryPayment(paymentId: string): Promise<ActionStat
       staffName: salaryPayments.staffName,
       settledById: salaryPayments.settledById,
       role: users.role,
+      payoutMade: salaryPayments.payoutMade,
+      payout: payoutDraws.number,
     })
     .from(salaryPayments)
     .leftJoin(users, eq(users.id, salaryPayments.userId))
+    .leftJoin(payoutDraws, eq(payoutDraws.id, salaryPayments.payoutId))
     .where(eq(salaryPayments.id, paymentId));
   if (!payment) return { error: "That payment no longer exists." };
   if (payment.role && payment.userId !== me.id && !canManage(me.role, payment.role)) return notYours;
+  if (payment.payoutMade && payment.payout !== null) {
+    return { error: `This was paid by Payout ${payment.payout}. To undo it, take it off that payout on the Payouts page.` };
+  }
   if (payment.kind === "advance" && payment.settledById) {
     return {
       error: "This advance was already deducted from a salary. Delete that salary payment first.",
@@ -393,4 +428,34 @@ export async function deleteSalaryPayment(paymentId: string): Promise<ActionStat
   });
   pagesChanged();
   return { ok: "Deleted." };
+}
+
+// The month a salary was for, set right afterwards. No money moves.
+export async function changeSalaryMonth(paymentId: string, month: string): Promise<ActionState> {
+  const me = await requireOwner();
+  if (!isUuid(String(paymentId))) return { error: "That payment no longer exists." };
+  if (!isMonth(String(month))) return { error: "Choose the month this salary is for." };
+  const [payment] = await db
+    .select({
+      number: salaryPayments.number,
+      month: salaryPayments.month,
+      userId: salaryPayments.userId,
+      staffName: salaryPayments.staffName,
+      role: users.role,
+    })
+    .from(salaryPayments)
+    .leftJoin(users, eq(users.id, salaryPayments.userId))
+    .where(and(eq(salaryPayments.id, paymentId), eq(salaryPayments.kind, "salary")));
+  if (!payment) return { error: "That payment no longer exists." };
+  if (payment.role && payment.userId !== me.id && !canManage(me.role, payment.role)) return notYours;
+  if (payment.month === month) return { ok: "Saved." };
+  await db.update(salaryPayments).set({ month }).where(eq(salaryPayments.id, paymentId));
+  await audit(me, {
+    area: "money",
+    action: "salary.month",
+    subject: payment.staffName,
+    summary: `${payReference("salary", payment.number)} of ${payment.staffName} is for ${monthLabel(month)}${payment.month ? ` (was ${monthLabel(payment.month)})` : ""}`,
+  });
+  pagesChanged();
+  return { ok: "Saved." };
 }

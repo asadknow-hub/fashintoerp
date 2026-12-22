@@ -28,10 +28,12 @@ import { PAYOUT_PURPOSES, spendKind } from "@/lib/spend-kinds";
 import {
   type Bank,
   type Breakdown,
+  canMatch,
   cents,
   dayLabel,
   type InLine,
   marketingShares,
+  type MatchPurpose,
   type MoneyLine,
   type OrderLine,
   type RefundLine,
@@ -41,15 +43,22 @@ import {
   type TripLine,
   worked,
 } from "@/lib/payout-math";
-import { changePayoutPurpose, createPayout, payoutBreakdown, removePayout, saveMarketing, setMoneyHolder } from "./actions";
+import {
+  changePayoutPurpose,
+  createPayout,
+  matchPayout,
+  payoutBreakdown,
+  removePayout,
+  saveMarketing,
+  setMoneyHolder,
+  unmatchPayout,
+} from "./actions";
+import { overpaid, type Payable, PayPicker, paysOf, type Picked } from "./pay-picker";
 
 // The Payouts page: the company's bank. The delivery companies on one side
 // and our own riders on the other, each with the money it received, its
 // stock, its share of marketing, its profit, and its balance with "Create a
 // Payout". Under them, the payouts that were made.
-
-// A stock purchase with something left to pay, for "For Stock".
-export type StockBill = { id: string; name: string; left: number };
 
 export type MadePayout = {
   id: string;
@@ -63,8 +72,9 @@ export type MadePayout = {
   takenBy: string | null;
   // What it was for (src/lib/spend-kinds.ts).
   purpose: string;
-  // The stock bills it paid.
+  // The stock bills and the salaries it paid, and how much of it that is.
   paid: string[];
+  matched: number;
   // The riders' trips it was made for, when they were picked: "Hamza · 8 Dec 2026".
   trips: string[];
 };
@@ -76,7 +86,8 @@ const purposeText = (key: string) =>
   key === "hold" ? "To hold" : `For ${spendKind(key).label}`;
 
 // What a payout is For, as a small pill that can be changed (a payout made
-// before "For" existed is "To hold"). One that paid stock bills stays For Stock.
+// before "For" existed is "To hold"). One that is matched to the bills or
+// salaries it paid stays what it is.
 function PurposeTag({
   payout,
   currency,
@@ -88,12 +99,12 @@ function PurposeTag({
   const [error, setError] = useState<string | null>(null);
   const look =
     "mr-1.5 inline-block rounded-full bg-brand-50 px-2 py-px align-middle text-[0.65rem] font-semibold text-brand";
-  if (payout.paid.length > 0) {
+  if (payout.matched >= 0.01) {
     return (
       <span
         className={look}
         data-payout-purpose={payout.purpose}
-        title="It paid stock bills, so it stays For Stock."
+        title={`It is matched to what it paid, so it stays ${purposeText(payout.purpose)}.`}
       >
         {purposeText(payout.purpose)}
       </span>
@@ -783,7 +794,7 @@ function PayoutForm({
   trips,
   owners,
   me,
-  stockBills,
+  payable,
   currency,
   onClose,
 }: {
@@ -794,13 +805,13 @@ function PayoutForm({
   // The Owners and the System Admin: who can take the money.
   owners: { id: string; name: string }[];
   me: string;
-  // Stock purchases with something left to pay, for "For Stock".
-  stockBills: StockBill[];
+  // What it can pay: open stock bills, salaries.
+  payable: Payable;
   currency: string;
   onClose: () => void;
 }) {
   const [purpose, setPurpose] = useState("");
-  const [billsPicked, setBillsPicked] = useState<string[]>([]);
+  const [paying, setPaying] = useState<Picked>({});
   const [takenBy, setTakenBy] = useState(owners.some((one) => one.id === me) ? me : (owners[0]?.id ?? me));
   const [typedAmount, setTyped] = useState("");
   const [note, setNote] = useState("");
@@ -816,19 +827,17 @@ function PayoutForm({
     .sort((a, b) => a.name.localeCompare(b.name));
   const listed = rider ? trips.filter((one) => one.rider === rider) : trips;
   const chosen = trips.filter((one) => picked.includes(one.id));
-  // For stock, ticked bills fill in the amount the same way.
-  const billsChosen = purpose === "stock" ? stockBills.filter((one) => billsPicked.includes(one.id)) : [];
+  // For stock and salaries, what is ticked fills in the amount the same way.
+  const matching = canMatch(purpose) ? purpose : null;
+  const ticked = paysOf(matching ? paying : {});
+  const pays = ticked.pays;
   const typed =
     chosen.length > 0
       ? cents(chosen.reduce((sum, one) => sum + one.amount, 0)).toFixed(2)
-      : billsChosen.length > 0
-        ? cents(billsChosen.reduce((sum, one) => sum + one.left, 0)).toFixed(2)
+      : pays.length > 0
+        ? ticked.sum.toFixed(2)
         : typedAmount;
-  const fixed = chosen.length > 0 || billsChosen.length > 0;
-  const pickBill = (id: string) => {
-    setBillsPicked((now) => (now.includes(id) ? now.filter((one) => one !== id) : [...now, id]));
-    setError(null);
-  };
+  const fixed = chosen.length > 0 || pays.length > 0;
   const pick = (id: string) => {
     setPicked((now) => (now.includes(id) ? now.filter((one) => one !== id) : [...now, id]));
     setError(null);
@@ -843,9 +852,13 @@ function PayoutForm({
   const tooMuch = valid && amount > balance + 0.005;
   const left = valid ? cents(balance - amount) : balance;
 
-  const save = (event: React.FormEvent) => {
+  const save = async (event: React.FormEvent) => {
     event.preventDefault();
     setError(null);
+    if (pays.length > 0) {
+      const wrong = wrongPays(paying, payable, currency);
+      if (wrong) return setError(wrong);
+    }
     if (!valid) return setError("Enter the amount of the payout.");
     if (tooMuch) {
       return setError(
@@ -856,6 +869,7 @@ function PayoutForm({
     }
     if (!purpose) return setError("Choose what the payout is for.");
     if (!note.trim()) return setError("Write the reason for this payout.");
+    if (pays.length > 0 && !(await sureOfMore(paying, payable, currency))) return;
     work(async () => {
       const outcome = await createPayout({
         side,
@@ -864,7 +878,7 @@ function PayoutForm({
         trips: chosen.map((one) => one.id),
         takenBy,
         purpose,
-        bills: billsChosen.map((one) => one.id),
+        pays,
       }).catch(() => ({
         error: "It could not be saved. Check the connection and try again.",
       }));
@@ -889,6 +903,7 @@ function PayoutForm({
             value={purpose}
             onChange={(event) => {
               setPurpose(event.target.value);
+              setPaying({});
               setError(null);
             }}
             data-payout-what
@@ -908,37 +923,34 @@ function PayoutForm({
               {purpose === "hold"
                 ? "The money is in the hand of who takes it; bills are paid from it on Accounts."
                 : purpose === "salaries"
-                  ? "Counted at once as spent on Salaries on Accounts. Don't also pay it on the Staff page, or it counts twice."
-                  : `Counted at once as spent on ${spendKind(purpose).label} on Accounts.`}
+                  ? "Counted at once as spent on Salaries on Accounts."
+                  : purpose === "marketing"
+                    ? "This pays for ads. What the ads cost is typed on Marketing Spend: the payout is not counted on top of it."
+                    : `Counted at once as spent on ${spendKind(purpose).label} on Accounts.`}
             </span>
           )}
         </label>
-        {purpose === "stock" && stockBills.length > 0 && chosen.length === 0 && (
-          <fieldset data-payout-bills>
-            <legend className="label">Which stock bills does it pay?</legend>
+        {matching && chosen.length === 0 && (
+          <fieldset>
+            <legend className="label">{matching === "stock" ? "Which stock bills does it pay?" : "Whose salary does it pay?"}</legend>
             <p className="mb-1.5 text-xs text-stone-600">
-              Tick them and what is left on each is filled in. Or tick none and type an amount.
+              {matching === "stock"
+                ? "Tick them and what is left on each is filled in; type less to pay a part. Or tick none, type an amount, and say it later."
+                : "Tick them and what is left of the salary is filled in. It is paid with this payout: don't pay it on the Staff page as well."}
             </p>
-            <ul className="max-h-44 divide-y divide-stone-100 overflow-y-auto rounded-lg border border-stone-300 bg-white">
-              {stockBills.map((one) => {
-                const on = billsPicked.includes(one.id);
-                return (
-                  <li key={one.id}>
-                    <label
-                      className={"flex cursor-pointer items-center gap-2.5 px-3 py-2 " + (on ? "bg-brand-50" : "hover:bg-stone-50")}
-                      data-payout-bill={one.name}
-                    >
-                      <input type="checkbox" checked={on} onChange={() => pickBill(one.id)} className="size-4 shrink-0 accent-brand" />
-                      <span className="min-w-0 flex-1 truncate">{one.name}</span>
-                      <b className="shrink-0 tabular-nums">{money(one.left)}</b>
-                    </label>
-                  </li>
-                );
-              })}
-            </ul>
+            <PayPicker
+              purpose={matching}
+              payable={payable}
+              picked={paying}
+              onChange={(next) => {
+                setPaying(next);
+                setError(null);
+              }}
+              currency={currency}
+            />
           </fieldset>
         )}
-        {trips.length > 0 && billsChosen.length === 0 && (
+        {trips.length > 0 && pays.length === 0 && (
           <fieldset data-payout-trips>
             <legend className="label">Which trips is it for?</legend>
             <p className="mb-1.5 text-xs text-stone-600">
@@ -1007,8 +1019,8 @@ function PayoutForm({
           <span className="label">
             {chosen.length > 0
               ? `Amount to draw: the ${few(chosen.length, "trip")} ticked`
-              : billsChosen.length > 0
-                ? `Amount to draw: the ${few(billsChosen.length, "stock bill")} ticked`
+              : pays.length > 0
+                ? `Amount to draw: the ${few(pays.length, matching === "stock" ? "stock bill" : "salary", matching === "stock" ? "stock bills" : "salaries")} ticked`
                 : "Amount to draw"}
           </span>
           <span
@@ -1109,6 +1121,158 @@ function PayoutForm({
             {saving ? <LoaderCircle className="size-4 animate-spin" /> : <HandCoins className="size-4" />}
             Create Payout
           </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+// Something typed for a ticked bill or person that can't be, or null.
+function wrongPays(picked: Picked, payable: Payable, currency: string): string | null {
+  const { pays, bad } = paysOf(picked);
+  if (bad) return "Type how much of it is for each one you ticked.";
+  for (const pay of pays) {
+    const bill = payable.bills.find((one) => pay.key === `stock:${one.id}`);
+    if (bill && pay.amount > bill.left + 0.005) {
+      return `Only ${formatMoney(bill.left, currency)} is left to pay on ${bill.name}.`;
+    }
+  }
+  return null;
+}
+
+// More than the salary of the month (a bonus, or a mistake) is asked first.
+async function sureOfMore(picked: Picked, payable: Payable, currency: string) {
+  const more = overpaid(picked, payable.people, currency);
+  return (
+    more.length === 0 ||
+    confirmBox(`This pays more than is left of the salary:\n\n${more.join("\n")}\n\nIs that right?`, {
+      title: "More than the salary",
+      yes: "Yes, pay it",
+    })
+  );
+}
+
+/* ---------- What a payout paid, said later ---------- */
+
+function MatchBox({
+  payout,
+  payable,
+  currency,
+  onClose,
+}: {
+  payout: MadePayout;
+  payable: Payable;
+  currency: string;
+  onClose: () => void;
+}) {
+  const [picked, setPicked] = useState<Picked>({});
+  const [error, setError] = useState<string | null>(null);
+  const [saving, work] = useTransition();
+  const purpose: MatchPurpose = payout.purpose === "salaries" ? "salaries" : "stock";
+  const money = (value: number) => formatMoney(value, currency);
+  const room = cents(payout.amount - payout.matched);
+  const { pays, sum } = paysOf(picked);
+  const after = cents(room - sum);
+
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setError(null);
+    if (pays.length === 0) return setError(purpose === "stock" ? "Tick the bills it paid." : "Tick whose salary it was.");
+    const wrong = wrongPays(picked, payable, currency);
+    if (wrong) return setError(wrong);
+    if (after < -0.005) return setError(`That is ${money(-after)} more than is left of this payout.`);
+    if (!(await sureOfMore(picked, payable, currency))) return;
+    work(async () => {
+      const outcome = await matchPayout(payout.id, pays).catch(() => ({
+        error: "It could not be saved. Check the connection and try again.",
+      }));
+      if (outcome?.error) setError(outcome.error);
+      else onClose();
+    });
+  };
+  const takeOff = async () => {
+    setError(null);
+    const sure = await confirmBox(
+      `Take these off Payout ${payout.number}?\n\n${payout.paid.join("\n")}\n\nWhat the payout paid is to pay again. A salary typed on the Staff page stays there, and then counts by itself.`,
+      { title: `Payout ${payout.number}`, yes: "Take them off", danger: true },
+    );
+    if (!sure) return;
+    work(async () => {
+      const outcome = await unmatchPayout(payout.id).catch(() => ({
+        error: "It could not be saved. Check the connection and try again.",
+      }));
+      if (outcome?.error) setError(outcome.error);
+      else onClose();
+    });
+  };
+
+  return (
+    <Modal
+      title={purpose === "stock" ? `Payout ${payout.number}: which bills did it pay?` : `Payout ${payout.number}: whose salary was it?`}
+      subtitle={`${money(payout.amount)}, ${payout.on}: ${payout.note}`}
+      onClose={onClose}
+    >
+      <form onSubmit={save} className="space-y-3 p-4 text-sm" data-match-form={payout.number}>
+        {payout.paid.length > 0 && (
+          <div className="rounded-lg bg-stone-50 px-3 py-2" data-match-now>
+            <p className="font-semibold">Matched so far: {money(payout.matched)}</p>
+            <ul className="mt-0.5 text-xs text-stone-600">
+              {payout.paid.map((one) => (
+                <li key={one}>{one}</li>
+              ))}
+            </ul>
+            <button
+              type="button"
+              onClick={takeOff}
+              disabled={saving}
+              data-match-off
+              className="mt-1 cursor-pointer text-xs font-semibold text-rose-700 hover:underline"
+            >
+              Take these off
+            </button>
+          </div>
+        )}
+        {room >= 0.01 && (
+          <>
+            <p className="text-xs text-stone-600">
+              {purpose === "stock"
+                ? "Tick what this money paid. The bills then show as paid, and are not paid a second time."
+                : "Tick whose salary this money was. It then shows as paid, and is not paid a second time."}
+            </p>
+            <PayPicker
+              purpose={purpose}
+              payable={payable}
+              picked={picked}
+              onChange={(next) => {
+                setPicked(next);
+                setError(null);
+              }}
+              room={room}
+              currency={currency}
+            />
+            <p className="flex items-baseline justify-between gap-3 text-stone-600">
+              <span>Left of this payout to match</span>
+              <b className={"tabular-nums " + (after < -0.005 ? "text-rose-700" : after >= 0.01 ? "text-amber-700" : "text-emerald-700")} data-match-left>
+                {after < -0.005 ? "− " : ""}
+                {money(Math.abs(after))}
+              </b>
+            </p>
+          </>
+        )}
+        {error && (
+          <p role="alert" className="font-semibold text-rose-700" data-match-error>
+            {error}
+          </p>
+        )}
+        <div className="flex justify-end gap-2 pt-1">
+          <button type="button" onClick={onClose} className="btn-secondary">
+            Close
+          </button>
+          {room >= 0.01 && (
+            <button type="submit" disabled={saving} className="btn px-5" data-match-save>
+              {saving ? <LoaderCircle className="size-4 animate-spin" /> : <Save className="size-4" />} Save
+            </button>
+          )}
         </div>
       </form>
     </Modal>
@@ -1234,7 +1398,7 @@ export function Payouts({
   trips,
   owners,
   me,
-  stockBills,
+  payable,
   ins,
   holders,
   currency,
@@ -1246,8 +1410,8 @@ export function Payouts({
   // The Owners and the System Admin, and who is signed in.
   owners: { id: string; name: string }[];
   me: string;
-  // Stock purchases with something left to pay.
-  stockBills: StockBill[];
+  // What a payout can pay: open stock bills, salaries.
+  payable: Payable;
   // The money that came in lately on each side, and who can be holding it.
   ins: Record<Side, InLine[]>;
   holders: Person[];
@@ -1258,6 +1422,8 @@ export function Payouts({
   const [working, work] = useTransition();
   const [drawing, setDrawing] = useState<Side | null>(null);
   const [shown, setShown] = useState<Side | null>(null);
+  // The payout being matched to what it paid.
+  const [matching, setMatching] = useState<string | null>(null);
 
   const money = (value: number) => formatMoney(value, currency);
   const signed = (value: number) => `${value < 0 ? "− " : ""}${money(Math.abs(value))}`;
@@ -1283,7 +1449,8 @@ export function Payouts({
   const remove = async (payout: MadePayout) => {
     setError(null);
     const sure = await confirmBox(
-      `Remove Payout ${payout.number}?\n\n${money(payout.amount)} from ${SIDE_NAME[payout.side]}: "${payout.note}"\n\nIts amount goes back on that side, as if the payout had not been made.`,
+      `Remove Payout ${payout.number}?\n\n${money(payout.amount)} from ${SIDE_NAME[payout.side]}: "${payout.note}"\n\nIts amount goes back on that side, as if the payout had not been made.` +
+        (payout.matched >= 0.01 ? `\n\nWhat it paid is to pay again: ${payout.paid.join(", ")}.` : ""),
       { title: `Remove Payout ${payout.number}`, yes: "Remove payout", danger: true },
     );
     if (!sure) return;
@@ -1300,6 +1467,7 @@ export function Payouts({
   const paidOut = cents(made.reduce((sum, payout) => sum + payout.amount, 0));
   const drawingSide = sides.find((one) => one.key === drawing);
   const shownSide = sides.find((one) => one.key === shown);
+  const matchingNow = made.find((one) => one.id === matching);
 
   return (
     <>
@@ -1508,7 +1676,7 @@ export function Payouts({
         )}
       </div>
 
-      <div className="card mt-3 overflow-hidden text-sm" data-payouts-past>
+      <div id="made" className="card mt-3 scroll-mt-4 overflow-hidden text-sm" data-payouts-past>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3">
           <h2 className="flex items-center gap-2.5 text-base font-extrabold tracking-tight">
             <span className="flex size-9 items-center justify-center rounded-lg bg-brand-100 text-brand">
@@ -1559,7 +1727,29 @@ export function Payouts({
                       <span data-cell="note">{payout.note}</span>
                       {payout.paid.length > 0 && (
                         <span className="block text-xs text-stone-500" data-payout-paid>
-                          Paid {payout.paid.join(", ")}
+                          Paid {payout.paid.join(", ")}{" "}
+                          <button
+                            type="button"
+                            onClick={() => setMatching(payout.id)}
+                            data-payout-match-open
+                            className="cursor-pointer font-semibold text-brand hover:underline"
+                          >
+                            Change
+                          </button>
+                        </span>
+                      )}
+                      {canMatch(payout.purpose) && payout.amount - payout.matched >= 0.01 && (
+                        <span className="mt-0.5 block text-xs font-semibold text-amber-800" data-payout-unmatched>
+                          {money(cents(payout.amount - payout.matched))}{" "}
+                          {payout.purpose === "stock" ? "is not matched to a stock bill." : "has no name on it."}{" "}
+                          <button
+                            type="button"
+                            onClick={() => setMatching(payout.id)}
+                            data-payout-match
+                            className="cursor-pointer rounded-full bg-amber-100 px-2 py-0.5 text-amber-900 hover:bg-amber-200"
+                          >
+                            {payout.purpose === "stock" ? "Choose the bills" : "Choose who was paid"}
+                          </button>
                         </span>
                       )}
                       {payout.trips.length > 0 && (
@@ -1611,9 +1801,18 @@ export function Payouts({
           trips={drawingSide.key === "riders" ? trips : []}
           owners={owners}
           me={me}
-          stockBills={stockBills}
+          payable={payable}
           currency={currency}
           onClose={() => setDrawing(null)}
+        />
+      )}
+      {matchingNow && (
+        <MatchBox
+          key={matchingNow.id}
+          payout={matchingNow}
+          payable={payable}
+          currency={currency}
+          onClose={() => setMatching(null)}
         />
       )}
       {allIns && (

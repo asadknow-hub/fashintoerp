@@ -21,6 +21,11 @@ export const SIDE_NAME: Record<Side, string> = {
   riders: "Private Riders",
 };
 
+// A payout For Stock or For Salaries can be matched to the bills or the
+// salaries it paid (src/lib/payout-pays.ts).
+export type MatchPurpose = "stock" | "salaries";
+export const canMatch = (purpose: string): purpose is MatchPurpose => purpose === "stock" || purpose === "salaries";
+
 export type SideSums = {
   // Money that came in, and in how many payments (statements or handovers).
   // For the riders it is the cash of their trips less their pay, which is

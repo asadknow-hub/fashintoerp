@@ -1,8 +1,10 @@
-import { desc, isNotNull } from "drizzle-orm";
+import { desc, isNotNull, sql } from "drizzle-orm";
 import { Wallet } from "lucide-react";
 import { Fresh } from "@/components/fresh";
 import { db } from "@/db";
-import { payoutDraws, riderHandovers, transactions } from "@/db/schema";
+import { payoutDraws, riderHandovers, salaryPayments, transactions } from "@/db/schema";
+import { salaryPeople } from "@/lib/account-extras";
+import { todayIn } from "@/lib/account-period";
 import { requireOwner } from "@/lib/auth";
 import { formatDate } from "@/lib/format";
 import { builtAt, heldPage } from "@/lib/page-life";
@@ -10,7 +12,12 @@ import { dayLabel } from "@/lib/payout-math";
 import { billsNow, leftOn, moneyHolders, moneyPeople } from "@/lib/in-hand";
 import { bankNow, recentIns, riderTrips } from "@/lib/payouts";
 import { getPrefs } from "@/lib/settings";
-import { type MadePayout, Payouts, type StockBill } from "./payouts";
+import { formatMoney } from "@/lib/format";
+import { canManage } from "@/lib/roles";
+import { monthLabel, payReference } from "@/lib/salary";
+import { typedSalaries } from "@/lib/payout-pays";
+import type { StockBill } from "./pay-picker";
+import { type MadePayout, Payouts } from "./payouts";
 
 // Payouts: the company's bank.
 //
@@ -28,7 +35,7 @@ export default async function PayoutsPage() {
   "use cache: private";
   heldPage();
   const [me, { currency, timezone }] = await Promise.all([requireOwner(), getPrefs()]);
-  const [bank, rows, open, drawn, owners, bills, paidBy, ins, holders] = await Promise.all([
+  const [bank, rows, open, drawn, owners, bills, paidBy, ins, holders, salaries, people, typed] = await Promise.all([
     bankNow(),
     db.select().from(payoutDraws).orderBy(desc(payoutDraws.number)),
     // The riders' trips to pick from at "Create a Payout", and the ones
@@ -44,14 +51,31 @@ export default async function PayoutsPage() {
     // of the ones each payout paid.
     billsNow(timezone),
     db
-      .select({ payoutId: transactions.payoutId, stockId: transactions.stockPurchaseId })
+      .select({ payoutId: transactions.payoutId, stockId: transactions.stockPurchaseId, amount: transactions.amount })
       .from(transactions)
       .where(isNotNull(transactions.payoutId)),
     // The money that came in lately, and who can be holding it.
     recentIns(timezone),
     moneyHolders(),
+    // The salaries payouts paid, and who can be paid one: on this page, or
+    // on the Staff page already.
+    db
+      .select({
+        payoutId: salaryPayments.payoutId,
+        number: salaryPayments.number,
+        kind: salaryPayments.kind,
+        name: salaryPayments.staffName,
+        month: salaryPayments.month,
+        cash: sql<string>`${salaryPayments.amount} - ${salaryPayments.deducted}`,
+      })
+      .from(salaryPayments)
+      .where(isNotNull(salaryPayments.payoutId))
+      .orderBy(salaryPayments.number),
+    salaryPeople(todayIn(timezone)),
+    typedSalaries(),
   ]);
-  const stockNames = new Map(bills.filter((bill) => bill.kind === "stock").map((bill) => [bill.id, bill.name]));
+  const stockOf = new Map(bills.filter((bill) => bill.kind === "stock").map((bill) => [bill.id, bill]));
+  const money = (value: string | number) => formatMoney(value, currency);
   const stockBills: StockBill[] = bills
     .filter((bill) => bill.kind === "stock" && leftOn(bill) >= 0.01)
     .map((bill) => ({ id: bill.id, name: bill.name, left: leftOn(bill) }));
@@ -65,9 +89,27 @@ export default async function PayoutsPage() {
     by: row.byName,
     takenBy: row.takenByName,
     purpose: row.purpose,
-    paid: paidBy
-      .filter((one) => one.payoutId === row.id && one.stockId)
-      .map((one) => (stockNames.get(one.stockId!) ?? "a stock bill").replace(/^Stock: /, "")),
+    paid: [
+      ...paidBy
+        .filter((one) => one.payoutId === row.id && one.stockId)
+        .map((one) => {
+          const bill = stockOf.get(one.stockId!);
+          const part = bill && bill.total - Number(one.amount) >= 0.01 ? ` (${money(one.amount)} of ${money(bill.total)})` : "";
+          return (bill?.name ?? "a stock bill").replace(/^Stock: /, "") + part;
+        }),
+      ...salaries
+        .filter((one) => one.payoutId === row.id)
+        .map(
+          (one) =>
+            `${one.name}, ${one.kind === "advance" ? "advance" : one.month ? monthLabel(one.month) : "salary"} (${payReference(one.kind, one.number)}, ${money(one.cash)})`,
+        ),
+    ],
+    matched:
+      Math.round(
+        (paidBy.filter((one) => one.payoutId === row.id).reduce((sum, one) => sum + Number(one.amount), 0) +
+          salaries.filter((one) => one.payoutId === row.id).reduce((sum, one) => sum + Number(one.cash), 0)) *
+          100,
+      ) / 100,
     trips: drawn.filter((trip) => trip.drawId === row.id).map((trip) => `${trip.rider} · ${dayLabel(trip.day)}`),
   }));
 
@@ -91,7 +133,14 @@ export default async function PayoutsPage() {
         trips={open.filter((trip) => trip.amount >= 0.01)}
         owners={owners}
         me={me.id}
-        stockBills={stockBills}
+        payable={{
+          bills: stockBills,
+          // (An Owner pays Staff and riders, and themselves.)
+          people: people
+            .filter((one) => one.id === me.id || canManage(me.role, one.role))
+            .map(({ id, name, salary, payDay, paid, advances, month }) => ({ id, name, salary, payDay, paid, advances, month })),
+          typed,
+        }}
         ins={ins}
         holders={holders}
         currency={currency}
