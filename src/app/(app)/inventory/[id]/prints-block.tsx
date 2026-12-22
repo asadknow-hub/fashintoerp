@@ -374,6 +374,9 @@ function ShopPage({ onClose }: { onClose: () => void }) {
           <li>
             Drag it to the top and press <b>Save</b>.
           </li>
+          <li>
+            Read the product&apos;s <b>description</b> in Shopify: it shows on the page too, and must not say that there are no prints.
+          </li>
         </ol>
         <p className="rounded-lg bg-amber-50 p-2.5 text-xs font-semibold text-amber-900">
           Do this before you press &quot;Send to the shop&quot;. Then place one test order with a print, and look at it here.

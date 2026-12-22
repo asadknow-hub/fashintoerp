@@ -3,21 +3,39 @@ import { Coins, PackageCheck, Shirt, Undo2 } from "lucide-react";
 import { Block } from "@/components/ui";
 import { db } from "@/db";
 import { orders } from "@/db/schema";
+import { actionDay, refusedParcel, stageOf } from "@/lib/delivery-status";
 import { formatMoney } from "@/lib/format";
 import { customerRefund, periodMoney, within } from "@/lib/order-amount";
 import { backSince } from "@/lib/parcels-back";
 import { pieceExchanged, pieceRefused, pieceReturned, pieceSent } from "@/lib/report-pieces";
-import type { ReportRange } from "@/lib/report-range";
+import { rangeDays, type ReportRange } from "@/lib/report-range";
 import { few, How, pct, ShareRow, SumLine, Tile, Tiles } from "./report-ui";
 import { SortTable } from "./sort-table";
 
 // Everything that came back, or never got there: returns, parcels refused
 // at the door, cancellations, exchanges. What happened in the period, what
 // it cost, what became of the pieces, and which products come back most.
-export async function ReturnsTab({ range, currency }: { range: ReportRange; currency: string }) {
+export async function ReturnsTab({
+  range,
+  currency,
+  timezone,
+  today,
+}: {
+  range: ReportRange;
+  currency: string;
+  timezone: string;
+  today: string;
+}) {
   const { since, until } = range;
   const money = periodMoney(since, until);
-  const left = sql`${orders.dispatchedAt} is not null`;
+  // Cancelled in the period, by the same days as the Delivery tab and the
+  // Delivery Status page. (What it cost is money: on the day it happened,
+  // as on the Overview.)
+  const span = rangeDays(range, today);
+  const day = sql`coalesce(${actionDay(timezone)}, (${orders.createdAt} at time zone ${timezone})::date)`;
+  const cancelledIn = sql`(${orders.status} = 'cancelled'
+    and ${span.since ? sql`${day} >= ${span.since}::date` : sql`true`}
+    and ${span.until ? sql`${day} <= ${span.until}::date` : sql`true`})`;
   const madeIn = within(sql`${orders.createdAt}`, since, until);
   const takenIn = within(sql`o.created_at`, since, until);
 
@@ -31,27 +49,35 @@ export async function ReturnsTab({ range, currency }: { range: ReportRange; curr
         returnCharges: sql<string>`coalesce(sum(${orders.returnCharge}) filter (where ${money.returned}), 0)`,
         // The first trip of an order that came back was paid for too.
         firstTrips: sql<string>`coalesce(sum(${orders.deliveryCharge}) filter (where ${money.returned} and ${orders.returnAmount} is null), 0)`,
-        refused: sql<number>`(count(*) filter (where ${money.cancelled} and ${left}))::int`,
-        opened: sql<number>`(count(*) filter (where ${money.cancelled} and ${left} and coalesce(${orders.cancelFee}, 0) > 0))::int`,
+        refused: sql<number>`(count(*) filter (where ${cancelledIn} and ${refusedParcel}))::int`,
+        opened: sql<number>`(count(*) filter (where ${cancelledIn} and ${stageOf} = 'opened'))::int`,
         // (With what a rider was paid for going to a door that refused, as on the Overview.)
         fees: sql<string>`coalesce(sum(coalesce(${orders.cancelFee}, 0) + coalesce(${orders.riderCancelPay}, 0)) filter (where ${money.cancelled}), 0)`,
-        cancelledEarly: sql<number>`(count(*) filter (where ${money.cancelled} and not (${left})))::int`,
+        cancelledEarly: sql<number>`(count(*) filter (where ${cancelledIn} and not ${refusedParcel}))::int`,
         exchanges: sql<number>`(count(*) filter (where ${orders.exchangeOfId} is not null and ${orders.status} <> 'cancelled' and ${madeIn}))::int`,
       })
       .from(orders)
-      .where(or(money.touched, madeIn)),
-    // Pieces received back in the period: put into stock, or thrown away.
-    db.execute<{ stocked: number; stocked_cost: string; stocked_unknown: number; discarded: number; discarded_cost: string; discarded_unknown: number }>(sql`
+      .where(or(money.touched, madeIn, cancelledIn)),
+    // Pieces received back in the period: put into stock, or thrown away. And
+    // the ones that were marked as not coming back at all.
+    db.execute<{
+      stocked: number; stocked_cost: string; stocked_unknown: number;
+      discarded: number; discarded_cost: string; discarded_unknown: number;
+      lost: number; lost_cost: string; lost_unknown: number;
+    }>(sql`
       select
         coalesce(sum(i.quantity) filter (where i.back_state = 'stock' and i.unit_cost is null), 0)::int as stocked_unknown,
         coalesce(sum(i.quantity) filter (where i.back_state = 'discarded' and i.unit_cost is null), 0)::int as discarded_unknown,
         coalesce(sum(i.quantity) filter (where i.back_state = 'stock'), 0)::int as stocked,
         coalesce(sum(i.quantity * i.unit_cost) filter (where i.back_state = 'stock'), 0) as stocked_cost,
         coalesce(sum(i.quantity) filter (where i.back_state = 'discarded'), 0)::int as discarded,
-        coalesce(sum(i.quantity * i.unit_cost) filter (where i.back_state = 'discarded'), 0) as discarded_cost
+        coalesce(sum(i.quantity * i.unit_cost) filter (where i.back_state = 'discarded'), 0) as discarded_cost,
+        coalesce(sum(i.quantity) filter (where i.back_state = 'none'), 0)::int as lost,
+        coalesce(sum(i.quantity) filter (where i.back_state = 'none' and i.unit_cost is null), 0)::int as lost_unknown,
+        coalesce(sum(i.quantity * i.unit_cost) filter (where i.back_state = 'none'), 0) as lost_cost
       from order_items i
       join orders o on o.id = i.order_id
-      where i.back_state in ('stock', 'discarded') and ${within(sql`i.back_at`, since, until)}
+      where i.back_state in ('stock', 'discarded', 'none') and ${within(sql`i.back_at`, since, until)}
         -- (an order cancelled before it was sent out never left the shelf)
         and (o.dispatched_at is not null or o.status = 'returned')`),
     // Pieces on their way back right now, whatever the period: the ones
@@ -95,13 +121,14 @@ export async function ReturnsTab({ range, currency }: { range: ReportRange; curr
   const returned = events.returnedAll + events.returnedPart;
   const cameBack = returned + events.refused;
   // What all of it cost: the trips paid for nothing, less what customers
-  // covered, plus the goods that had to be thrown away.
+  // covered, plus the goods that were thrown away or never came back.
   const cost =
     Number(events.returnCharges) -
     Number(events.covered) +
     Number(events.firstTrips) +
     Number(events.fees) +
-    Number(pieces.discarded_cost);
+    Number(pieces.discarded_cost) +
+    Number(pieces.lost_cost);
   const happened = cameBack + events.cancelledEarly + events.exchanges;
 
   return (
@@ -112,7 +139,7 @@ export async function ReturnsTab({ range, currency }: { range: ReportRange; curr
         <Tile name="cancelled" label="Cancelled before it left" value={String(events.cancelledEarly)} note="no delivery was paid for" href="/orders?status=cancelled" />
         <Tile name="exchanges" label="Exchanges" value={String(events.exchanges)} note="replacement orders made" />
         <Tile name="refunds" label="Refunds to customers" value={show(events.refunds)} note={`${show(unsent.money)} still to send (${few(unsent.orders, "return", "returns")}, all time)`} tone="amber" href="/orders?status=returned" />
-        <Tile name="cost" label="What it cost you" value={show(cost)} note="trips paid for nothing, and goods thrown away" tone={cost > 0 ? "rose" : "plain"} />
+        <Tile name="cost" label="What it cost you" value={show(cost)} note="trips paid for nothing, and goods lost or thrown away" tone={cost > 0 ? "rose" : "plain"} />
       </Tiles>
 
       <div className="grid items-start gap-3 lg:grid-cols-2">
@@ -131,8 +158,9 @@ export async function ReturnsTab({ range, currency }: { range: ReportRange; curr
             </ul>
           )}
           <How>
-            Counted on the day it happened: a return on the day it was made, a cancellation on the
-            day it was cancelled, an exchange on the day its order was taken. The parcels of
+            Counted on the day it happened: a return on the day it was made, a refused or cancelled
+            one on the day the delivery company&apos;s file gives (or the day it was cancelled here), as on
+            Delivery Status, an exchange on the day its order was taken. The parcels of
             exchanges are counted here too; the Orders tab and the Overview count customer orders only.
           </How>
         </Block>
@@ -144,6 +172,9 @@ export async function ReturnsTab({ range, currency }: { range: ReportRange; curr
             <SumLine name="first-trips" label="First delivery of orders that came back whole" sign="+" value={show(events.firstTrips)} />
             <SumLine name="fees" label="Charges for refused parcels" sub="Delivery companies and riders" sign="+" value={show(events.fees)} />
             <SumLine name="discarded" label="Goods thrown away" sub={few(pieces.discarded, "piece", "pieces") + ", at what they cost you"} sign="+" value={show(pieces.discarded_cost)} />
+            {pieces.lost > 0 && (
+              <SumLine name="lost" label="Goods that never came back" sub={few(pieces.lost, "piece", "pieces") + ", marked as not coming back"} sign="+" value={show(pieces.lost_cost)} />
+            )}
             <SumLine name="total" label="Cost of what came back" strong={cost > 0 ? "bad" : "good"} value={show(cost)} />
           </dl>
           <How>
@@ -159,6 +190,9 @@ export async function ReturnsTab({ range, currency }: { range: ReportRange; curr
             {[
               ["stocked", "Put back into stock", few(pieces.stocked, "piece", "pieces"), atCost(pieces.stocked_cost, pieces.stocked_unknown) + " · " + range.label],
               ["discarded", "Thrown away", few(pieces.discarded, "piece", "pieces"), atCost(pieces.discarded_cost, pieces.discarded_unknown) + " · " + range.label],
+              ...(pieces.lost > 0
+                ? [["lost", "Not coming back", few(pieces.lost, "piece", "pieces"), atCost(pieces.lost_cost, pieces.lost_unknown) + " · " + range.label]]
+                : []),
               ["awaited", "Still on their way back", few(awaited.units, "piece", "pieces"), `${atCost(awaited.cost, awaited.unknown)} · ${few(awaited.orders, "parcel", "parcels")} · right now`],
             ].map(([key, label, value, note]) => (
               <div key={key} data-back-piece={key} className="rounded-lg bg-brand-50 px-3 py-2">

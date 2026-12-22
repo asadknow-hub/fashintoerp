@@ -165,7 +165,7 @@ export type PlanLine = {
   shopifyVariantId: string | null;
   variantId: string | null;
   erpItem: string | null;
-  // The print, for a product that is printed to order.
+  // The print the customer picked for it.
   print: string | null;
 };
 
@@ -188,6 +188,8 @@ export type Plan = {
   // one, with a notice to set it.
   areaMissing: boolean;
   printMissing: boolean;
+  // Prints the customer picked that the ERP does not have (or no longer).
+  printsUnknown: string[];
   street: string;
   payment: "cod" | "prepaid";
   cod: number;
@@ -334,6 +336,7 @@ export async function planOrder(
     (await variantMaps(order.lineItems.nodes.map((line) => line.variant?.id).filter((id): id is string => Boolean(id))));
   const lines: PlanLine[] = [];
   let printMissing = false;
+  const printsUnknown: string[] = [];
   const known = order.lineItems.nodes.some(printPicked) ? await db.select({ name: prints.name }).from(prints) : [];
   for (const line of order.lineItems.nodes) {
     if (line.currentQuantity <= 0) continue;
@@ -342,13 +345,18 @@ export async function planOrder(
     // A discount is for all the units first ordered; removed ones take their part with them.
     const discount = Math.round(((allocated * line.currentQuantity) / Math.max(1, line.quantity)) * 100) / 100;
     const map = line.variant ? maps.get(line.variant.id) : undefined;
-    // Which print, by the ERP's own list. A text that is not one of them (or
-    // none at all) never holds the order: it comes in with the print still
-    // to be asked for.
+    // Which print, by the ERP's own list, whether or not the product still is
+    // one to choose a print for: the customer did, on a page or in a cart from
+    // before. A text that is not one of them (or none at all) never holds the
+    // order: it comes in with the print still to be asked for, and its note
+    // says what was picked.
     const picked = printPicked(line);
-    const print = map?.printed ? (known.find((one) => one.name.toLowerCase() === picked.toLowerCase())?.name ?? null) : null;
+    const print = known.find((one) => one.name.toLowerCase() === picked.toLowerCase())?.name ?? null;
+    if (picked && !print) {
+      warnings.push(`"${picked}" on "${words(line.name)}" is not a print of the ERP.`);
+      if (!printsUnknown.includes(picked)) printsUnknown.push(picked);
+    }
     if (map?.printed && !print) {
-      if (picked) warnings.push(`"${picked}" on "${words(line.name)}" is not a print of the ERP.`);
       if (!printMissing) warnings.push(PRINT_MISSING);
       printMissing = true;
     }
@@ -438,6 +446,7 @@ export async function planOrder(
     area,
     areaMissing,
     printMissing,
+    printsUnknown,
     street,
     payment,
     cod: payment === "cod" ? outstanding : 0,
@@ -641,6 +650,9 @@ export async function importPlan(plan: Plan): Promise<{ orderId: string } | { he
         body:
           `From the online store: Shopify order ${plan.name}.` +
           (plan.note ? `\nCustomer's note: ${plan.note}` : "") +
+          (plan.printsUnknown.length
+            ? `\nPicked on the store, but not a print of the ERP: ${plan.printsUnknown.map((one) => `"${one}"`).join(", ")}.`
+            : "") +
           toDo.map((one) => `\n${one}`).join(""),
       });
       // An order that came in without its area or a print is listed on the

@@ -77,11 +77,15 @@ export async function StockTab({
       join variants v on v.id = m.variant_id
       where ${movedIn}
       group by m.reason`),
-    // Pieces that came back and were thrown away.
-    db.execute<{ units: number; cost: string }>(sql`
-      select coalesce(sum(i.quantity), 0)::int as units, coalesce(sum(i.quantity * i.unit_cost), 0) as cost
+    // Pieces that came back and were thrown away, and the ones that were sent
+    // out and never came back.
+    db.execute<{ units: number; cost: string; gone: number; gone_cost: string }>(sql`
+      select coalesce(sum(i.quantity) filter (where i.back_state = 'discarded'), 0)::int as units,
+        coalesce(sum(i.quantity * i.unit_cost) filter (where i.back_state = 'discarded'), 0) as cost,
+        coalesce(sum(i.quantity) filter (where i.back_state = 'none'), 0)::int as gone,
+        coalesce(sum(i.quantity * i.unit_cost) filter (where i.back_state = 'none'), 0) as gone_cost
       from order_items i
-      where i.back_state = 'discarded' and ${within(sql`i.back_at`, since, until)}`),
+      where i.back_state in ('discarded', 'none') and ${within(sql`i.back_at`, since, until)}`),
     stockBought(),
   ]);
 
@@ -121,7 +125,7 @@ export async function StockTab({
         : { text: `${Math.max(1, Math.round((row.units * PACE_DAYS) / row.pace))} days`, sort: (row.units * PACE_DAYS) / row.pace };
   const damage = of("damage");
   const adjusted = of("adjustment");
-  const lost = -Number(damage.cost) + Number(thrown.cost) + Math.max(-Number(adjusted.cost), 0);
+  const lost = -Number(damage.cost) + Number(thrown.cost) + Number(thrown.gone_cost) + Math.max(-Number(adjusted.cost), 0);
 
   return (
     <div className="space-y-3" data-report-stock>
@@ -211,6 +215,9 @@ export async function StockTab({
           <dl className="space-y-0.5" data-stock-lost>
             <SumLine name="damage" label="Damaged" sub={few(-damage.units, "piece", "pieces")} value={show(-Number(damage.cost))} />
             <SumLine name="discarded" label="Came back and thrown away" sub={few(thrown.units, "piece", "pieces")} sign="+" value={show(thrown.cost)} />
+            {thrown.gone > 0 && (
+              <SumLine name="gone" label="Sent out and never came back" sub={few(thrown.gone, "piece", "pieces")} sign="+" value={show(thrown.gone_cost)} />
+            )}
             <SumLine
               name="adjusted"
               label="Stock put right by hand"
@@ -222,7 +229,9 @@ export async function StockTab({
           </dl>
           <How>
             A correction that found more stock than the system had is not a loss, and is not taken
-            off here.
+            off here. The Overview&apos;s net profit takes off the damaged pieces and those of refused
+            parcels; what came back from a delivered order and was lost is in the cost of its goods
+            there, and corrections by hand are not taken off.
           </How>
         </Block>
       </div>

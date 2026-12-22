@@ -71,6 +71,11 @@ export const actionDay = (timezone: string) => sql<string | null>`case
   when ${orders.status} = 'returned' then (${orders.returnedAt} at time zone ${timezone})::date
 end`;
 
+// A cancelled order whose parcel had left: refused at the door, or sent back.
+// (The company's file can say so for one that was never marked as sent out.)
+// The same in every report, on the day above.
+export const refusedParcel = sql`(${orders.status} = 'cancelled' and (${orders.dispatchedAt} is not null or ${stageOf} in ('opened', 'returned')))`;
+
 const stageName: Record<string, string> = {
   new: "New",
   confirmed: "Created in delivery system",

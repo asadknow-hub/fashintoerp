@@ -17,13 +17,17 @@ import type { SpendKind } from "@/lib/spend-kinds";
 //   - a payout For Salaries, Subscriptions or Miscellaneous was spent on
 //     that, less the salaries it is matched to (those count by themselves);
 //     one "To hold" is only in a hand, and what it pays counts;
+//   - goods that were lost: damaged on the shelf, or sent on an order that
+//     was refused and thrown away or never seen again. (The pieces of an
+//     order that was delivered are in the cost of the goods already, unless
+//     they came back into stock.);
 //   - what the owners take for themselves, or put in, is no cost and no
 //     income of the business: it stands under the profit.
 export async function reportMoney({ since, until }: ReportRange, timezone: string) {
   // Each amount on the day it happened.
   const money = periodMoney(since, until);
   const days = { from: since, to: until };
-  const [[earned], [goods], book, [marketing], ads, [adsPaid]] = await Promise.all([
+  const [[earned], [goods], [lost], book, [marketing], ads, [adsPaid]] = await Promise.all([
     // What the business earned: money in for delivered orders, less the
     // delivery companies' charges, less what was sent back on returns.
     db
@@ -63,6 +67,19 @@ export async function reportMoney({ since, until }: ReportRange, timezone: strin
       from order_items i
       join orders on orders.id = i.order_id
       where orders.delivered_at is not null`),
+    db.execute<{ damaged: string; damaged_units: number; gone: string; gone_units: number }>(sql`
+      select d.cost as damaged, d.units as damaged_units, g.cost as gone, g.units as gone_units
+      from (
+        select coalesce(-sum(m.change * v.cost), 0) as cost, coalesce(-sum(m.change), 0)::int as units
+        from stock_movements m join variants v on v.id = m.variant_id
+        where m.reason = 'damage' and ${within(sql`m.created_at`, since, until)}
+      ) d, (
+        select coalesce(sum(i.quantity * i.unit_cost), 0) as cost, coalesce(sum(i.quantity), 0)::int as units
+        from order_items i join orders on orders.id = i.order_id
+        where i.back_state in ('discarded', 'none') and ${within(sql`i.back_at`, since, until)}
+          and orders.dispatched_at is not null
+          and not (orders.delivered_at is not null and orders.status in ('delivered', 'returned'))
+      ) g`),
     // Everything else that was paid out or came in, by kind: what was paid
     // on Accounts, the payouts made For something, and the salaries.
     db.execute<{ kind: SpendKind | "in" | "owners-in"; total: string }>(sql`
@@ -107,7 +124,8 @@ export async function reportMoney({ since, until }: ReportRange, timezone: strin
   const otherOut = expenses.reduce((sum, one) => sum + one.total, 0);
   const salaries = spentOn("salaries");
   const marketingSpent = Number(marketing.spent);
-  const net = profit + otherIn - otherOut - salaries - marketingSpent;
+  const lostGoods = Number(lost.damaged) + Number(lost.gone);
+  const net = profit - lostGoods + otherIn - otherOut - salaries - marketingSpent;
   // The owners' own money.
   const ownersOut = spentOn("personal");
   const ownersIn = spentOn("owners-in");
@@ -125,6 +143,9 @@ export async function reportMoney({ since, until }: ReportRange, timezone: strin
     goodsCost,
     unknown: goods.unknown,
     profit,
+    lostGoods,
+    damagedUnits: lost.damaged_units,
+    goneUnits: lost.gone_units,
     marketing: marketingSpent,
     salaries,
     expenses,

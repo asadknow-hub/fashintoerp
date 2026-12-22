@@ -270,8 +270,12 @@ export default async function ProductPage({
   if (!product) notFound();
   // Is any size or color of it linked to the online store? (Then it can be
   // put on or off Shopify.)
-  const [{ count: shopifyLinked, page: shopifyProduct }] = await db
-    .select({ count: sql<number>`count(*)::int`, page: sql<string | null>`max(${shopifyVariantLinks.shopifyProductId})` })
+  const [{ count: shopifyLinked, page: shopifyProduct, all: shopifyProducts }] = await db
+    .select({
+      count: sql<number>`count(*)::int`,
+      page: sql<string | null>`max(${shopifyVariantLinks.shopifyProductId})`,
+      all: sql<string[] | null>`array_agg(distinct ${shopifyVariantLinks.shopifyProductId}) filter (where ${shopifyVariantLinks.shopifyProductId} is not null)`,
+    })
     .from(shopifyVariantLinks)
     .innerJoin(variants, eq(variants.id, shopifyVariantLinks.variantId))
     .where(and(eq(variants.productId, id), eq(shopifyVariantLinks.state, "approved")));
@@ -294,7 +298,7 @@ export default async function ProductPage({
     : product.shopifyPrints === null
       ? ("never" as const)
       : product.shopifyPrints ===
-          printsFor(product.printed, allPrints.filter((one) => one.active), [...new Set(rows.flatMap((v) => (v.color ? [v.color] : [])))])
+          printsFor(product.printed, allPrints.filter((one) => one.active), [...new Set(rows.flatMap((v) => (v.color ? [v.color] : [])))], shopifyProducts ?? [])
         ? ("same" as const)
         : ("old" as const);
 

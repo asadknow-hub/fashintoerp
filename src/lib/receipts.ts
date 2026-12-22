@@ -4,6 +4,7 @@ import { db, type Tx } from "@/db";
 import { deliveryCompanies, deliveryReceiptLines, deliveryReceipts, orders } from "@/db/schema";
 import { orderName } from "@/lib/format";
 import { courierCharges, courierCollected } from "@/lib/order-amount";
+import { type PrintPiece, samePieces } from "@/lib/same-pieces";
 
 /* ---------- A line of a statement, set against the order it is for ---------- */
 
@@ -376,12 +377,18 @@ export async function lookAlikes(tx: Tx | typeof db, orderIds: string[]) {
   if (orderIds.length === 0) return alike;
   const pieces = (id: SQL) => sql`(
     select string_agg(t.v || ':' || t.q, ',' order by t.v) from (
-      select i.variant_id::text || ' ' || coalesce(i.print, '') as v, sum(i.quantity)::text as q
+      select i.variant_id::text as v, sum(i.quantity)::text as q
       from order_items i where i.order_id = ${id} group by 1
     ) t
   )`;
-  const rows = await tx.execute<{ id: string; other: string }>(sql`
-    select o.id, coalesce(x.tracking_number, '#' || x.number) as other
+  // (…and what each holds with its prints, to set side by side below.)
+  const held = (id: SQL) => sql`(
+    select json_agg(json_build_object('variantId', i.variant_id, 'print', i.print, 'quantity', i.quantity))
+    from order_items i where i.order_id = ${id}
+  )`;
+  const rows = await tx.execute<{ id: string; other: string; mine: PrintPiece[]; theirs: PrintPiece[] }>(sql`
+    select o.id, coalesce(x.tracking_number, '#' || x.number) as other,
+      ${held(sql`o.id`)} as mine, ${held(sql`x.id`)} as theirs
     from orders o
     join orders x on x.customer_id = o.customer_id and x.id <> o.id
       and x.status <> 'cancelled' and x.exchange_of_id is null
@@ -391,7 +398,7 @@ export async function lookAlikes(tx: Tx | typeof db, orderIds: string[]) {
       and not exists (select 1 from orders e where e.exchange_of_id in (o.id, x.id))
       and ${pieces(sql`o.id`)} = ${pieces(sql`x.id`)}
     order by x.created_at`);
-  for (const row of rows) if (!alike.has(row.id)) alike.set(row.id, row.other);
+  for (const row of rows) if (!alike.has(row.id) && samePieces(row.mine, row.theirs)) alike.set(row.id, row.other);
   return alike;
 }
 

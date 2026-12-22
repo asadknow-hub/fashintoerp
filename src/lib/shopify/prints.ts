@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, ne } from "drizzle-orm";
 import { db } from "@/db";
 import { prints, products, shopifyVariantLinks, variants } from "@/db/schema";
 import { clothOf, inkOn } from "@/lib/prints-look";
@@ -32,10 +32,11 @@ const offered = () =>
   db.select().from(prints).where(eq(prints.active, true)).orderBy(asc(prints.position), asc(prints.createdAt));
 
 // What the store was told about a product, as one text to compare with what it
-// should know now: the prints in their order, each with its picture, and the
-// colors.
-export const printsFor = (printed: boolean, list: { name: string; url: string }[], colors: string[]) =>
-  JSON.stringify(printed ? [list.map((print) => [print.name, print.url]), [...colors].sort()] : []);
+// should know now: the prints in their order, each with its picture, the
+// colors, and which product of the store it was told of (`gids`).
+const NOTHING = JSON.stringify([]);
+export const printsFor = (printed: boolean, list: { name: string; url: string }[], colors: string[], gids: string[]) =>
+  printed ? JSON.stringify([list.map((print) => [print.name, print.url]), [...colors].sort(), [...gids].sort()]) : NOTHING;
 
 // The colors a product comes in.
 const colorsOf = async (productId: string) =>
@@ -43,10 +44,41 @@ const colorsOf = async (productId: string) =>
     row.color ? [row.color] : [],
   );
 
+type Print = typeof prints.$inferSelect;
+
+// How the store's own files of these prints are doing.
+async function pictures(list: Print[]) {
+  const { data } = await shopifyGraphql<{
+    nodes: ({ id: string; fileStatus: string; image: { url: string } | null } | null)[];
+  }>(
+    `query ErpPrintPictures($ids: [ID!]!) {
+      nodes(ids: $ids) { ... on MediaImage { id fileStatus image { url } } }
+    }`,
+    { ids: list.map((print) => print.shopifyFileId) },
+  );
+  return list.map((print, index) => {
+    const file = data.nodes[index];
+    return { print, url: file?.fileStatus === "READY" ? (file.image?.url ?? null) : null, gone: !file?.id || file.fileStatus === "FAILED" };
+  });
+}
+async function keep(print: Print, values: { shopifyFileId?: string | null; shopifyUrl?: string | null }) {
+  Object.assign(print, values);
+  await db.update(prints).set(values).where(eq(prints.id, print.id));
+}
+
 // The pictures the store does not have yet. `site` is this system's own
 // address: Shopify fetches a picture from there.
-async function sendPictures(list: (typeof prints.$inferSelect)[], site: string) {
-  const fresh = list.filter((print) => !print.shopifyUrl && !print.shopifyFileId);
+async function sendPictures(list: Print[], site: string) {
+  // The ones it was given before: a picture that was deleted there, or that
+  // it could not use, is given again.
+  const given = list.filter((print) => print.shopifyFileId);
+  if (given.length) {
+    for (const { print, url, gone } of await pictures(given)) {
+      if (gone) await keep(print, { shopifyFileId: null, shopifyUrl: null });
+      else if (url && url !== print.shopifyUrl) await keep(print, { shopifyUrl: url });
+    }
+  }
+  const fresh = list.filter((print) => !print.shopifyFileId);
   if (fresh.length) {
     const { data } = await shopifyGraphql<{ fileCreate: Said & { files: { id: string }[] | null } }>(
       `mutation ErpPrintFiles($files: [FileCreateInput!]!) {
@@ -66,37 +98,61 @@ async function sendPictures(list: (typeof prints.$inferSelect)[], site: string) 
     const made = data.fileCreate.files ?? [];
     if (made.length !== fresh.length) throw new ShopifyError("Shopify did not take all the pictures of the prints.", true);
     // (They come back in the order they were given.)
-    for (const [index, print] of fresh.entries()) {
-      print.shopifyFileId = made[index].id;
-      await db.update(prints).set({ shopifyFileId: print.shopifyFileId }).where(eq(prints.id, print.id));
-    }
+    for (const [index, print] of fresh.entries()) await keep(print, { shopifyFileId: made[index].id, shopifyUrl: null });
   }
   // Shopify works on a picture for a moment before it has an address.
   for (let round = 0; round < 15; round++) {
     const open = list.filter((print) => !print.shopifyUrl);
     if (open.length === 0) return;
     if (round > 0) await sleep(round === 1 ? 1000 : 2500);
-    const { data } = await shopifyGraphql<{
-      nodes: ({ id: string; fileStatus: string; image: { url: string } | null } | null)[];
-    }>(
-      `query ErpPrintPictures($ids: [ID!]!) {
-        nodes(ids: $ids) { ... on MediaImage { id fileStatus image { url } } }
-      }`,
-      { ids: open.map((print) => print.shopifyFileId) },
-    );
-    for (const [index, print] of open.entries()) {
-      const file = data.nodes[index];
-      if (file?.fileStatus === "READY" && file.image) {
-        print.shopifyUrl = file.image.url;
-        await db.update(prints).set({ shopifyUrl: print.shopifyUrl }).where(eq(prints.id, print.id));
-      } else if (!file?.id || file.fileStatus === "FAILED") {
-        // Gone from the store's files, or not taken: made again next time.
-        await db.update(prints).set({ shopifyFileId: null }).where(and(eq(prints.id, print.id), isNull(prints.shopifyUrl)));
-        throw new ShopifyError(`Shopify could not use the picture of the ${print.name} print. Press "Send to the shop" to try again.`, false);
+    const failed: string[] = [];
+    for (const { print, url, gone } of await pictures(open)) {
+      if (url) await keep(print, { shopifyUrl: url });
+      else if (gone) {
+        // Not taken: made again next time.
+        await keep(print, { shopifyFileId: null });
+        failed.push(print.name);
       }
+    }
+    if (failed.length) {
+      throw new ShopifyError(
+        `Shopify could not use the ${failed.length === 1 ? "picture of the print" : "pictures of the prints"} ${failed.join(", ")}. Press "Send to the shop" to try again.`,
+        false,
+      );
     }
   }
   throw new ShopifyError('Shopify is still working on the pictures of the prints. Press "Send to the shop" again in a minute.', true);
+}
+
+// What is read of a product of the store before it is given the prints: the
+// page it uses, and what the store itself calls each of its colors. Those are
+// linked to the ERP's by their SKU, so the names can differ ("Gray", "Grey").
+async function storeProduct(gid: string) {
+  const { data } = await shopifyGraphql<{
+    product: { templateSuffix: string | null; variants: { nodes: { id: string; selectedOptions: { name: string; value: string }[] }[] } } | null;
+  }>(
+    `query ErpTemplate($id: ID!) {
+      product(id: $id) { templateSuffix variants(first: 250) { nodes { id selectedOptions { name value } } } }
+    }`,
+    { id: gid },
+  );
+  if (!data.product) return null;
+  const nodes = data.product.variants.nodes;
+  const ours = nodes.length
+    ? await db
+        .select({ gid: shopifyVariantLinks.shopifyVariantId, color: variants.color })
+        .from(shopifyVariantLinks)
+        .innerJoin(variants, eq(variants.id, shopifyVariantLinks.variantId))
+        .where(and(eq(shopifyVariantLinks.state, "approved"), inArray(shopifyVariantLinks.shopifyVariantId, nodes.map((one) => one.id))))
+    : [];
+  // Its name of each color → what the ERP calls it (nothing: not linked).
+  const colors = new Map<string, string>();
+  for (const one of nodes) {
+    const name = one.selectedOptions.find((option) => /colou?r|لون/i.test(option.name))?.value;
+    const ownName = ours.find((link) => link.gid === one.id)?.color;
+    if (name && !colors.get(name)) colors.set(name, ownName ?? "");
+  }
+  return { template: data.product.templateSuffix ?? "", colors };
 }
 
 export type PrintsSent = { ok: string } | { error: string } | { skipped: true };
@@ -124,32 +180,40 @@ export async function sendPrints(productId: string, site: string): Promise<Print
     const list = product.printed ? await offered() : [];
     const colors = await colorsOf(productId);
     await sendPictures(list, site);
+    // (One that is no longer in the store has nothing to be told.)
+    const there: { gid: string; template: string; colors: Map<string, string> }[] = [];
+    for (const { gid } of theirs) {
+      const found = gid ? await storeProduct(gid) : null;
+      if (gid && found) there.push({ gid, ...found });
+    }
+    if (there.length === 0) throw new ShopifyError("Shopify no longer has this product. Load the products again on Settings, Shopify.", false);
     const { data } = await shopifyGraphql<{ metafieldsSet: Said }>(
       `mutation ErpPrints($metafields: [MetafieldsSetInput!]!) {
         metafieldsSet(metafields: $metafields) { userErrors { field message } }
       }`,
       {
-        metafields: theirs.map(({ gid }) => ({
-          ownerId: gid,
+        metafields: there.map((one) => ({
+          ownerId: one.gid,
           ...FIELD,
           type: "json",
           value: JSON.stringify({
             prints: list.map((print) => ({ name: print.name, image: print.shopifyUrl })),
-            // Each color as [the cloth, the ink of the print on it].
-            colors: Object.fromEntries(colors.map((color) => [color, [clothOf(color), inkOn(clothOf(color))]])),
+            // Each color, by the name the store has for it, as [the cloth,
+            // the ink of the print on it].
+            colors: Object.fromEntries(
+              [...colors.map((color) => [color, ""] as const), ...one.colors].map(([name, ownName]) => {
+                const cloth = clothOf(name, ownName);
+                return [name, [cloth, inkOn(cloth)]];
+              }),
+            ),
           }),
         })),
       },
       { write: "products", safeToRepeat: true },
     );
     refused(data.metafieldsSet);
-    for (const { gid } of theirs) {
-      const { data: now } = await shopifyGraphql<{ product: { templateSuffix: string | null } | null }>(
-        `query ErpTemplate($id: ID!) { product(id: $id) { templateSuffix } }`,
-        { id: gid },
-      );
-      if (!now.product) continue;
-      const has = now.product.templateSuffix ?? "";
+    const pages: string[] = [];
+    for (const { gid, template: has } of there) {
       const wants = product.printed ? PRINT_TEMPLATE : has === PRINT_TEMPLATE ? "" : has;
       if (has === wants) continue;
       const { data: done } = await shopifyGraphql<{ productUpdate: Said }>(
@@ -160,12 +224,16 @@ export async function sendPrints(productId: string, site: string): Promise<Print
         { write: "products", safeToRepeat: true },
       );
       refused(done.productUpdate);
+      // (Not given back by itself when the prints are taken off: said, so
+      // that it can be chosen again in Shopify.)
+      if (product.printed && has) pages.push(has);
     }
     await db
       .update(products)
-      .set({ shopifyPrints: printsFor(product.printed, list, colors), shopifyPrintsNote: null })
+      .set({ shopifyPrints: printsFor(product.printed, list, colors, theirs.flatMap(({ gid }) => gid ?? [])), shopifyPrintsNote: null })
       .where(eq(products.id, productId));
-    return { ok: product.printed ? "The shop has the prints." : "The shop no longer offers prints on it." };
+    const before = pages.length ? ` (Its page in the shop was "${pages.join('", "')}" before.)` : "";
+    return { ok: product.printed ? `The shop has the prints.${before}` : "The shop no longer offers prints on it." };
   } catch (err) {
     const error = err instanceof ShopifyError ? err.message : "Something went wrong while sending the prints. Try again in a few minutes.";
     if (!(err instanceof ShopifyError)) console.error("Sending prints failed", err);
@@ -174,9 +242,23 @@ export async function sendPrints(productId: string, site: string): Promise<Print
   }
 }
 
-// The same for every (other) product that is printed to order: after the list
-// of prints was changed.
-export async function sendPrintsEverywhere(site: string, but?: string) {
-  const list = await db.select({ id: products.id }).from(products).where(and(eq(products.printed, true), eq(products.archived, false)));
-  for (const one of list) if (one.id !== but) await sendPrints(one.id, site);
+// The same for the other products whose prints were sent before, after the
+// list of prints was changed. (Never one that was not: its first time is
+// for the Owner to press.) Says which ones were brought up to date.
+export async function sendPrintsEverywhere(site: string, but: string) {
+  const list = await db
+    .select({ id: products.id })
+    .from(products)
+    .where(
+      and(
+        eq(products.printed, true),
+        eq(products.archived, false),
+        ne(products.id, but),
+        isNotNull(products.shopifyPrints),
+        ne(products.shopifyPrints, NOTHING),
+      ),
+    );
+  const done: string[] = [];
+  for (const one of list) if ("ok" in (await sendPrints(one.id, site))) done.push(one.id);
+  return done;
 }

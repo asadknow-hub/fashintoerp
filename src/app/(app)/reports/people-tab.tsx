@@ -3,6 +3,7 @@ import { Crown, UserCog, Users } from "lucide-react";
 import { Block } from "@/components/ui";
 import { db } from "@/db";
 import { orders, users } from "@/db/schema";
+import { refusedParcel } from "@/lib/delivery-status";
 import { formatMoney } from "@/lib/format";
 import { countsAsSale, exchangeCameBack, orderAmount, soldAmount, within } from "@/lib/order-amount";
 import type { ReportRange } from "@/lib/report-range";
@@ -15,7 +16,6 @@ export async function PeopleTab({ range, currency }: { range: ReportRange; curre
   const { since, until } = range;
   const taken = within(sql`${orders.createdAt}`, since, until);
   const mine = sql`${orders.exchangeOfId} is null`;
-  const left = sql`${orders.dispatchedAt} is not null`;
 
   const [[buyers], [ever], best, staff] = await Promise.all([
     // The customers who ordered in the period. One who had ordered before
@@ -67,13 +67,15 @@ export async function PeopleTab({ range, currency }: { range: ReportRange; curre
       limit 15`),
     db
       .select({
-        name: sql<string>`coalesce(${users.name}, 'Someone no longer here')`,
+        // (Nobody took an order that came in by itself.)
+        name: sql<string>`case when ${users.name} is not null then ${users.name}
+          when ${orders.source} = 'Shopify' then 'Online store' else 'Someone no longer here' end`,
         orders: sql<number>`(count(*) filter (where ${mine}))::int`,
         value: sql<string>`coalesce(sum(${orderAmount}) filter (where ${mine}), 0)`,
         sales: sql<string>`coalesce(sum(${soldAmount}) filter (where ${countsAsSale}), 0)`,
         reached: sql<number>`(count(*) filter (where ${mine} and ${orders.status} in ('delivered', 'returned')))::int`,
-        refused: sql<number>`(count(*) filter (where ${mine} and ${orders.status} = 'cancelled' and ${left}))::int`,
-        cancelled: sql<number>`(count(*) filter (where ${mine} and ${orders.status} = 'cancelled' and not (${left})))::int`,
+        refused: sql<number>`(count(*) filter (where ${mine} and ${refusedParcel}))::int`,
+        cancelled: sql<number>`(count(*) filter (where ${mine} and ${orders.status} = 'cancelled' and not ${refusedParcel}))::int`,
         // (the order itself, or the exchange made of it: as on the Overview)
         returned: sql<number>`(count(*) filter (where ${mine} and (${orders.status} = 'returned' or (${orders.status} = 'delivered' and ${exchangeCameBack}))))::int`,
         exchanges: sql<number>`(count(*) filter (where not (${mine}) and ${orders.status} <> 'cancelled'))::int`,
@@ -81,7 +83,7 @@ export async function PeopleTab({ range, currency }: { range: ReportRange; curre
       .from(orders)
       .leftJoin(users, eq(users.id, orders.createdBy))
       .where(taken)
-      .groupBy(users.id, users.name),
+      .groupBy(users.id, sql`1`),
   ]);
 
   const show = (value: number | string) => formatMoney(value, currency);
@@ -98,8 +100,9 @@ export async function PeopleTab({ range, currency }: { range: ReportRange; curre
         <Tile name="repeat" label="Repeat customers" value={pct(ever.repeat, ever.bought)} note={`${ever.repeat} of the ${ever.bought} who ever bought came back for more`} tone="amber" />
       </Tiles>
 
-      <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)]">
-        <div className="space-y-3">
+      {/* (The staff table is wide: beside the others only on a wide screen.) */}
+      <div className="grid items-start gap-3 2xl:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)]">
+        <div className="grid items-start gap-3 lg:grid-cols-2 2xl:grid-cols-1">
           <Block title="New and returning" subtitle={range.label} icon={<Users />}>
             {buyers.buyers === 0 ? (
               <p className="text-sm text-stone-500">No customer ordered in this time.</p>

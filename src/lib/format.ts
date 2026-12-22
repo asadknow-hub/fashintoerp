@@ -1,3 +1,5 @@
+import { NO_PRINT } from "./prints-look";
+
 // The one currency the whole system works in.
 export const CURRENCY = "AED";
 
@@ -70,7 +72,8 @@ export function ageShort(ms: number) {
 // printed to order) a print that is still to be asked for is said as well:
 // for the lists people pack from.
 type Piece = { size: string | null; color: string | null; print?: string | null; printed?: boolean | null };
-const printWords = (v: Piece) => (v.print ? `${v.print} print` : v.printed ? "print not chosen" : null);
+const printWords = (v: Piece) =>
+  v.print === NO_PRINT ? "no print" : v.print ? `${v.print} print` : v.printed ? "print not chosen" : null;
 export function variantLabel(v: Piece) {
   return [v.size, v.color, printWords(v)].filter(Boolean).join(" / ") || "One size";
 }

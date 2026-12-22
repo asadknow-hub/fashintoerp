@@ -11,6 +11,7 @@ import { pagesChanged } from "@/lib/changed";
 import { isUuid } from "@/lib/format";
 import { inFolder, isOurUrl, removeFile, sameStore } from "@/lib/media";
 import { ownAddress } from "@/lib/own-address";
+import { NO_PRINT } from "@/lib/prints-look";
 import { manages } from "@/lib/roles";
 import { sendPrints, sendPrintsEverywhere } from "@/lib/shopify/prints";
 
@@ -59,13 +60,13 @@ export async function setPrinted(productId: string, on: boolean): Promise<Action
     ok: !on
       ? "Off: it is sold as it is."
       : open.n > 0
-        ? `On. ${open.n === 1 ? "One order that has not left yet has" : `${open.n} orders that have not left yet have`} no print: choose it there with Edit items.`
+        ? `On. ${open.n === 1 ? "One order that has not left yet has" : `${open.n} orders that have not left yet have`} no print: choose it there with Edit items (or "No print" for a piece that was sold plain).`
         : "On: every order of it says its print.",
   };
 }
 
 // Gives the online store the prints as they are now: this product first,
-// the others that are printed to order after it, in the background.
+// the others whose prints were sent before after it, in the background.
 export async function sendPrintsToShop(productId: string): Promise<ActionState> {
   const user = await requireUser();
   if (!manages(user.role)) return NOT_FOR_STAFF;
@@ -81,7 +82,17 @@ export async function sendPrintsToShop(productId: string): Promise<ActionState> 
       summary: sent.ok,
       productId,
     });
-    after(() => sendPrintsEverywhere(site, productId).catch(() => {}));
+    after(async () => {
+      for (const other of await sendPrintsEverywhere(site, productId).catch(() => [])) {
+        await audit(user, {
+          area: "products",
+          action: "product.prints_sent",
+          subject: await productSubject(other),
+          summary: "The shop has the prints. (Sent along with another product's: the list is the same.)",
+          productId: other,
+        });
+      }
+    });
   }
   pagesChanged();
   if ("skipped" in sent) return { error: "It is not in Shopify yet: create it there first." };
@@ -97,6 +108,7 @@ export async function addPrint(nameTyped: string, url: string): Promise<ActionSt
   if (name.length > LONGEST) return { error: `A name has at most ${LONGEST} letters.` };
   // (These would be read as something else on a label or in a list.)
   if (/[,()[\]<>"·|]/.test(name)) return { error: "A name can't have commas, brackets or quotes." };
+  if (name.toLowerCase() === NO_PRINT.toLowerCase()) return { error: `"${NO_PRINT}" is what a piece without a print is called. Choose another name.` };
   if (typeof url !== "string" || !isOurUrl(url) || !inFolder(url, "products") || !/\.(png|webp)$/i.test(url.split("?")[0])) {
     return { error: "Choose its picture first." };
   }

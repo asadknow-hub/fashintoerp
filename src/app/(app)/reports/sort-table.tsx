@@ -106,7 +106,7 @@ export function SortTable({
                   <td
                     key={index}
                     data-label={columns[index]?.label}
-                    className={"td" + side(columns[index]?.align) + (cell.tone ? " " + tones[cell.tone] : "")}
+                    className={"td" + side(columns[index]?.align) + (columns[index]?.align === "right" ? " md:whitespace-nowrap" : "") + (cell.tone ? " " + tones[cell.tone] : "")}
                   >
                     {cell.text}
                   </td>

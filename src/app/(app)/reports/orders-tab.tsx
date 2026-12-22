@@ -3,6 +3,7 @@ import { CalendarDays, Gauge, MapPin, Route, Timer } from "lucide-react";
 import { Block } from "@/components/ui";
 import { db } from "@/db";
 import { orders } from "@/db/schema";
+import { refusedParcel, stageOf } from "@/lib/delivery-status";
 import { formatMoney } from "@/lib/format";
 import { countsAsSale, exchangeCameBack, itemShares, orderAmount, soldAmount, within } from "@/lib/order-amount";
 import type { ReportRange } from "@/lib/report-range";
@@ -51,9 +52,9 @@ export async function OrdersTab({
         delivered: n(sql`${orders.status} = 'delivered'`),
         returnedAll: n(sql`${orders.status} = 'returned' and ${orders.returnAmount} is null`),
         returnedPart: n(sql`${orders.status} = 'returned' and ${orders.returnAmount} is not null`),
-        cancelledEarly: n(sql`${orders.status} = 'cancelled' and not (${left})`),
-        refused: n(sql`${orders.status} = 'cancelled' and ${left}`),
-        opened: n(sql`${orders.status} = 'cancelled' and ${left} and coalesce(${orders.cancelFee}, 0) > 0`),
+        cancelledEarly: n(sql`${orders.status} = 'cancelled' and not ${refusedParcel}`),
+        refused: n(refusedParcel),
+        opened: n(sql`${stageOf} = 'opened'`),
         exchanged: n(sql`${orders.status} = 'delivered' and exists (
           select 1 from orders x where x.exchange_of_id = "orders"."id" and x.status <> 'cancelled'
         )`),
@@ -76,7 +77,7 @@ export async function OrdersTab({
         city: sql<string>`coalesce(nullif(trim(${orders.city}), ''), 'No city')`,
         orders: n(sql`true`),
         reached: n(sql`${orders.status} in ('delivered', 'returned')`),
-        refused: n(sql`${orders.status} = 'cancelled' and ${left}`),
+        refused: n(refusedParcel),
         returned: n(cameBack),
         open: n(sql`${orders.status} in ('new', 'confirmed', 'packed', 'shipped')`),
         revenue: sql<string>`coalesce(sum(${soldAmount}) filter (where ${countsAsSale}), 0)`,

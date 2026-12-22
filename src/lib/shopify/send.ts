@@ -14,6 +14,7 @@ import {
   variants,
 } from "@/db/schema";
 import { orderName, phoneCore } from "@/lib/format";
+import { NO_PRINT } from "@/lib/prints-look";
 import { getPrefs } from "@/lib/settings";
 import { shopifyConfig } from "./config";
 import { ShopifyError, shopifyGraphql } from "./client";
@@ -164,7 +165,7 @@ export async function planExports(orderIds: string[]): Promise<ExportPlan[]> {
       const link = linkOf.get(item.variantId);
       // (What one piece comes to after a multi-piece price.)
       const price = round((Number(item.unitPrice) * item.quantity - Number(item.discount)) / Math.max(1, item.quantity));
-      lines.push({ title: item.print ? `${item.name} (${item.print} print)` : item.name, quantity: item.quantity, price, shopifyTitle: link?.title ?? null });
+      lines.push({ title: item.print && item.print !== NO_PRINT ? `${item.name} (${item.print} print)` : item.name, quantity: item.quantity, price, shopifyTitle: link?.title ?? null });
       if (!link) {
         blocks.push(`"${item.name}" is not linked to a Shopify product (see the product links on the Shopify page).`);
       } else {
@@ -173,7 +174,7 @@ export async function planExports(orderIds: string[]): Promise<ExportPlan[]> {
           quantity: item.quantity,
           priceSet: { shopMoney: { amount: price.toFixed(2), currencyCode: currency } },
           taxable: false,
-          ...(item.print && { properties: [{ name: "Print", value: item.print }] }),
+          ...(item.print && item.print !== NO_PRINT && { properties: [{ name: "Print", value: item.print }] }),
         });
       }
     }

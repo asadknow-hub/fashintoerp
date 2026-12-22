@@ -104,7 +104,7 @@ const cents = (value) => Math.round(value * 100) / 100;
       return (await found.count()) ? num(await found.innerText()) : 0;
     };
     const got = {};
-    for (const name of ["sales", "short", "income", "goods", "gross", "marketing", "salaries", "expenses", "other-in", "net", "owners-out", "owners-in", "kept"]) got[name] = await line(name);
+    for (const name of ["sales", "short", "income", "goods", "gross", "lost", "marketing", "salaries", "expenses", "other-in", "net", "owners-out", "owners-in", "kept"]) got[name] = await line(name);
     return got;
   };
   const steps = (was, now) => Object.fromEntries(Object.keys(now).map((key) => [key, cents(now[key] - was[key])]).filter(([, value]) => Math.abs(value) > 0.004));
@@ -583,6 +583,49 @@ const cents = (value) => Math.round(value * 100) / 100;
     check("owes: once the rider gives it, it is money received", near(num(came), num(cashIn.split("|")[0]) + 50) && sql(`select sum(amount + commission) from rider_handovers where rider_id = '${rider}'`) === "390.00", came + " / " + cashIn);
     check("the activity log says who decided what", sql("select string_agg(summary, ' / ' order by at) from audit_log where action = 'rider.short_decided'").includes("AED 50.00 that the rider Montest Rider did not collect: Montest Rider owes it"));
     await phone.context().close();
+  }
+
+  /* ---------- Goods that were lost ---------- */
+  {
+    const tile = async (tab, name, period = "all") => {
+      await boss.goto(BASE + `/reports?tab=${tab}&period=${period}`);
+      return num(await main.locator(`[data-tile="${name}"] span`).nth(1).innerText());
+    };
+    const sum = async (name) => ((await main.locator(`[data-sum="${name}"] dd`).count()) ? num(await main.locator(`[data-sum="${name}"] dd`).innerText()) : 0);
+    const was = await report();
+    const refusedWas = [await tile("delivery", "refused"), await tile("returns", "refused")];
+    const goneWas = [await sum("lost"), await tile("stock", "units"), await sum("gone")];
+    // Two parcels refused at the door: one piece was never seen again, one
+    // came back spoiled. A third never left, says the ERP, but the company's
+    // file has it as opened and sent back, ten days ago.
+    for (const [ref, state] of [["FOMON11", "none"], ["FOMON12", "discarded"]]) {
+      order(ref, 100, "cancelled");
+      sql(`update orders set cancelled_at = now() where tracking_number = '${ref}'`);
+      sql(`update order_items set back_state = '${state}', back_at = now() where order_id = '${of(ref, "id")}'`);
+    }
+    order("FOMON13", 100, "cancelled");
+    sql(`update orders set dispatched_at = null, cancelled_at = now(), courier_kind = 'opened', courier_day = (now() - interval '10 days')::date where tracking_number = 'FOMON13'`);
+    // One that was delivered, came back and was thrown away: the cost of its
+    // goods is counted there already.
+    order("FOMON14", 100, "returned");
+    sql(`update orders set delivered_at = now(), returned_at = now() where tracking_number = 'FOMON14'`);
+    sql(`update order_items set back_state = 'discarded', back_at = now() where order_id = '${of("FOMON14", "id")}'`);
+    // Two pieces damaged on the shelf.
+    sql("update variants set cost = 25 where sku = 'MONTEST-1'");
+    sql("insert into stock_movements (variant_id, change, reason) select id, -2, 'damage' from variants where sku = 'MONTEST-1'");
+    const now = steps(was, await report());
+    check("lost goods: what was refused and never came back or was thrown away, and what was damaged, is taken off the net profit, once",
+      now.lost === -130 && now.goods === -40 && now.gross === -40 && now.net === -170, JSON.stringify(now));
+    const refusedNow = [await tile("delivery", "refused"), await tile("returns", "refused")];
+    const lostSum = await sum("lost");
+    check("refused at the door: the same number on Delivery and on Returns, with the one only the company's file knows of", refusedNow[0] === refusedWas[0] + 3 && refusedNow[1] === refusedWas[1] + 3 && refusedNow[0] === refusedNow[1], [refusedWas, refusedNow].join(" / "));
+    const week = [await tile("returns", "refused", 7), await tile("delivery", "refused", 7)];
+    sql("update orders set courier_day = now()::date where tracking_number = 'FOMON13'");
+    week.push(await tile("returns", "refused", 7), await tile("delivery", "refused", 7));
+    check("refused at the door: on both by the day the company gives", week[0] === week[1] && week[2] === week[0] + 1 && week[3] === week[2], week.join(" / "));
+    await tile("stock", "units");
+    const gone = await sum("gone");
+    check("lost goods: what never came back is on Returns and on Stock", lostSum >= 40 && gone === lostSum, [goneWas, lostSum, gone].join(" / "));
   }
 
   // On a phone nothing runs off the side.

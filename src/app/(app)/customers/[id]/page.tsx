@@ -26,6 +26,7 @@ import { requireUser } from "@/lib/auth";
 import { formatDate, formatMoney, isUuid } from "@/lib/format";
 import { countsAsSale, orderAmount, soldAmount } from "@/lib/order-amount";
 import { builtAt, heldPage } from "@/lib/page-life";
+import { NO_PRINT } from "@/lib/prints-look";
 import { getPrefs } from "@/lib/settings";
 
 // A number as WhatsApp wants it: with the country code, digits only. (A
@@ -82,7 +83,7 @@ export default async function CustomerPage({ params }: PageProps<"/customers/[id
         )`,
         pieces: sql<number>`(select coalesce(sum(i.quantity), 0) from order_items i where i.order_id = ${oid})::int`,
         items: sql<string>`(
-          select string_agg(p.name || coalesce(' · ' || nullif(concat_ws(' / ', v.size, v.color, i.print || ' print'), ''), '')
+          select string_agg(p.name || coalesce(' · ' || nullif(concat_ws(' / ', v.size, v.color, case when i.print = ${NO_PRINT} then 'no print' else i.print || ' print' end), ''), '')
             || case when i.quantity > 1 then ' × ' || i.quantity else '' end, ', ' order by i.id)
           from order_items i join variants v on v.id = i.variant_id join products p on p.id = v.product_id
           where i.order_id = ${oid}

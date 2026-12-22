@@ -6,7 +6,7 @@ import { db } from "@/db";
 import { customers, deliveryCompanies, deliveryReceipts, orders } from "@/db/schema";
 import { formatDateTime, formatMoney, orderName } from "@/lib/format";
 import { periodMoney } from "@/lib/order-amount";
-import { actionDay, lastUploads, stageOf } from "@/lib/delivery-status";
+import { actionDay, lastUploads, refusedParcel } from "@/lib/delivery-status";
 import { expected, LATE_MONEY_DAYS, lateOwed, owedWhere, settled } from "@/lib/receipts";
 import { type ReportRange, rangeDays } from "@/lib/report-range";
 import { riderCashSql } from "@/lib/riders";
@@ -48,8 +48,6 @@ export async function DeliveryTab({
   const ownRiders = sql`(${orders.riderId} is not null or ${orders.riderName} is not null)`;
   const company = sql<string>`case when ${deliveryCompanies.name} is not null then ${deliveryCompanies.name} when ${ownRiders} then ${sql.raw(`'${OWN_RIDERS}'`)} else 'No company chosen' end`;
   const n = (where: ReturnType<typeof sql>) => sql<number>`(count(*) filter (where ${where}))::int`;
-  // A cancelled parcel that had left: refused at the door, or sent back.
-  const refused = sql`(${orders.status} = 'cancelled' and (${orders.dispatchedAt} is not null or ${stageOf} in ('opened', 'returned')))`;
   const lateStatement = sql`${deliveryReceipts.acceptedAt} < now() - interval '${sql.raw(String(LATE_MONEY_DAYS))} days'`;
   // (Both at the very same moment: only one of the two days was known.)
   const timed = sql`(${orders.status} in ('delivered', 'returned') and ${orders.deliveredAt} > ${orders.dispatchedAt})`;
@@ -64,7 +62,7 @@ export async function DeliveryTab({
         delivered: n(sql`${orders.status} = 'delivered'`),
         swaps: n(sql`${orders.status} = 'delivered' and ${orders.exchangeOfId} is not null`),
         returned: n(sql`${orders.status} = 'returned'`),
-        refused: n(refused),
+        refused: n(refusedParcel),
         out: n(sql`${orders.status} = 'shipped'`),
         hours: sql<number | null>`avg(extract(epoch from (${orders.deliveredAt} - ${orders.dispatchedAt})) / 3600) filter (where ${timed})`,
         charge: sql<string | null>`avg(${orders.deliveryCharge}) filter (where ${orders.status} in ('delivered', 'returned') and ${orders.deliveryCharge} is not null)`,
@@ -73,7 +71,7 @@ export async function DeliveryTab({
       .leftJoin(deliveryCompanies, eq(deliveryCompanies.id, orders.deliveryCompanyId))
       .where(
         and(
-          sql`(${inArray(orders.status, ["shipped", "delivered", "returned"])} or ${refused})`,
+          sql`(${inArray(orders.status, ["shipped", "delivered", "returned"])} or ${refusedParcel})`,
           span.since ? sql`${day} >= ${span.since}::date` : undefined,
           span.until ? sql`${day} <= ${span.until}::date` : undefined,
         ),
@@ -284,7 +282,7 @@ export async function DeliveryTab({
           )}
           <How>
             Parcels count on the day they were sent out, delivered, refused or returned, whichever is where they
-            stand now. &quot;Collected&quot; and &quot;They kept&quot; are the money of this time, each amount on
+            stand now: the day the delivery company&apos;s file gives, as on Delivery Status. &quot;Collected&quot; and &quot;They kept&quot; are the money of this time, each amount on
             the day it happened. &quot;Owes now&quot; is as things stand today.
           </How>
         </div>

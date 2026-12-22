@@ -227,6 +227,50 @@ const ALL = "GZM SND QMR SNW VLT FSWF KHR HZE XYM DNE";
   const packed = await scan("FOPRT2");
   check("prints: with its print chosen it is packed", packed.startsWith("ok: ") && linesOf(unknown) === "PRHT-GRA-S:1:VLT" && sql(`select packed_at is not null from orders where id = '${unknown}'`) === "t", linesOf(unknown));
 
+  // The same rule by hand, with "Update Steps" on the order.
+  const third = sql(`insert into orders (customer_id, payment, total, cod_amount, tracking_number, country, city, area, street) values ('${who}', 'cod', 110, 110, 'FOPRT3', 'United Arab Emirates', 'Dubai', 'Business Bay', 'Tower 1') returning id`).split("\n")[0];
+  sql(`insert into order_items (order_id, variant_id, quantity, unit_price) select '${third}', id, 1, 110 from variants where sku = 'PRHT-GRA-S'`);
+  sql(`update orders set created_at = now() - interval '20 days' where id = '${unknown}'`);
+  await staff.goto(BASE + "/orders/" + third);
+  await page.locator("[data-no-print]").waitFor();
+  await page.locator('button:has-text("Update Steps")').click();
+  const progress = staff.locator('[role="dialog"]:visible');
+  await progress.waitFor();
+  await progress.locator("input[name=packed]").evaluate((box) => box.click());
+  await progress.locator("button[type=submit]").click();
+  const halted = await flat(progress.locator('[role="alert"]').first());
+  check("prints: nor can it be packed by hand", halted.includes("The print is not chosen yet") && sql(`select packed_at is null from orders where id = '${third}'`) === "t", halted);
+  await staff.keyboard.press("Escape");
+
+  // Sold plain before its customers could choose: "No print" says so.
+  await staff.goto(BASE + "/orders/" + third);
+  await page.locator('[data-order-items] button:has-text("Edit items")').click();
+  await editor.waitFor();
+  await editor.locator('[data-prints] button[aria-label="No print"]').click();
+  await editor.locator('button:has-text("Save items")').click();
+  await editor.waitFor({ state: "detached" });
+  await page.locator("[data-no-print]").waitFor({ state: "detached" });
+  const plain = await flat(page.locator("[data-order-items]"));
+  check("prints: a piece that was sold plain can be set to \"No print\"", linesOf(third) === "PRHT-GRA-S:1:Plain" && plain.includes("No print") && !plain.includes("Plain"), linesOf(third) + " / " + plain.slice(0, 300));
+  await staff.goto(BASE + "/orders/new");
+  await staff.locator('input[aria-label="Product"]:visible').first().waitFor();
+  await fill(0, "Gray", "S");
+  await line(0).locator("[data-prints]").waitFor();
+  const offeredNew = await line(0).locator('[data-prints] button[aria-label="No print"]').count();
+  check("prints: a new order is not offered \"No print\"", offeredNew === 0, String(offeredNew));
+  // An order typed in twice is noticed, also when only one of the two says
+  // the print; with another print it is another order.
+  const twins = async (print) => {
+    sql(`update orders set created_at = now() where id = '${unknown}'`);
+    sql(`update order_items set print = ${print} where order_id = '${third}'`);
+    await boss.goto(BASE + "/orders");
+    await boss.locator("main:visible [data-find-duplicates]").click();
+    await boss.locator("[data-duplicates] [data-duplicates-count]").waitFor();
+    return (await boss.locator('[data-duplicate-group="same"] [data-duplicate-order="FOPRT3"]').count()) > 0;
+  };
+  const seenTwice = [await twins("null"), await twins("'VLT'"), await twins("'SND'")];
+  check("prints: the same pieces ordered twice are noticed, also when one of the two has no print yet; not with two different prints", seenTwice.join() === "true,true,false", seenTwice.join());
+
   /* ---------- Taking a print away ---------- */
   await openProduct(boss);
   await block(boss).locator("[data-prints-edit]").click();
@@ -247,6 +291,16 @@ const ALL = "GZM SND QMR SNW VLT FSWF KHR HZE XYM DNE";
   await boss.locator("[data-ask-yes]").click();
   await boss.locator('main:visible [data-printed="no"]').waitFor();
   check("prints: switched off, the orders keep their prints", linesOf(order) === "PRHT-BLA-M:1:HZE PRHT-BLA-M:1:SND");
+  // …also when the size is changed afterwards.
+  await staff.goto(BASE + "/orders/" + order);
+  await page.locator('[data-order-items] button:has-text("Edit items")').click();
+  await editor.waitFor();
+  const sized = editor.locator("[data-edit-line]", { has: staff.locator('[data-prints] button[aria-checked="true"][aria-label="HZE"]') }).locator('select[aria-label="Size and color"]');
+  const kinds = await sized.locator("option").allInnerTexts();
+  await sized.selectOption({ index: kinds.findIndex((text) => text.startsWith("S Black")) });
+  await editor.locator('button:has-text("Save items")').click();
+  await editor.waitFor({ state: "detached" });
+  check("prints: …and when the size is changed then", linesOf(order) === "PRHT-BLA-M:1:SND PRHT-BLA-S:1:HZE", linesOf(order) + " / " + kinds.join(","));
   // (Left on, for the safety copy: a product with prints, and orders with them.)
   sql(`update products set printed = true where id = '${product}'`);
 

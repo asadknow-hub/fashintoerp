@@ -66,6 +66,9 @@ import {
   undoExchange,
 } from "@/lib/held-pieces";
 import { GIFT_SIZES, giftWords } from "@/lib/gift";
+import { printToChoose } from "@/lib/awb";
+import { NO_PRINT } from "@/lib/prints-look";
+import { type PrintPiece, samePieces } from "@/lib/same-pieces";
 import { cancelWhy, isCancelReason } from "@/lib/cancel-words";
 import { cancelOpen, inStockOrder, liveExchange, notInExport } from "@/lib/order-close";
 import { nextRefNumber } from "@/lib/order-ref";
@@ -291,9 +294,9 @@ function readLines(form: FormData): Line[] | null {
 }
 
 // The prints on the lines, set right against the products and the list of
-// prints: a product that is not printed to order carries none, and a print
-// has to be one that is offered (or, on an order that is edited, one that
-// was on it already).
+// prints: a print has to be one that is offered (or, on an order that is
+// edited, one that was on it already), and a product that is printed to order
+// has to have one.
 async function checkPrints(
   tx: Tx,
   lines: Line[],
@@ -304,14 +307,17 @@ async function checkPrints(
   const offered = await tx.select({ name: prints.name, active: prints.active }).from(prints);
   const known = new Set([
     ...offered.filter((one) => one.active).map((one) => one.name),
+    // "No print": for a piece that was sold plain, on an order there is.
+    ...(before ? [NO_PRINT] : []),
     ...(before ?? []).flatMap((one) => one.print ?? []),
   ]);
   for (const line of lines) {
     const item = found.find((one) => one.id === line.variantId);
     if (!item) continue;
-    // (A piece that has a print keeps it, whatever the product is now.)
-    if (!item.printed && !before?.some((one) => one.variantId === line.variantId && one.print === line.print)) {
-      line.print = null;
+    // A product whose customers no longer choose: a print that was chosen
+    // stays, also when the size is changed. None is asked for.
+    if (!item.printed) {
+      if (line.print && !known.has(line.print)) line.print = null;
       continue;
     }
     if (line.print && !known.has(line.print)) {
@@ -1118,11 +1124,11 @@ export async function findDuplicates(): Promise<DuplicateGroup[]> {
     )
     .orderBy(products.name, variants.createdAt);
   // What is in each order: its pieces to compare, and to read.
-  const inside = new Map<string, { pieces: Map<string, number>; said: Map<string, number> }>();
+  const inside = new Map<string, { pieces: Map<string, number>; held: PrintPiece[]; said: Map<string, number> }>();
   for (const line of lines) {
-    const entry = inside.get(line.orderId) ?? { pieces: new Map(), said: new Map() };
-    const piece = `${line.variantId} ${line.print ?? ""}`;
-    entry.pieces.set(piece, (entry.pieces.get(piece) ?? 0) + line.quantity);
+    const entry = inside.get(line.orderId) ?? { pieces: new Map(), held: [] as PrintPiece[], said: new Map() };
+    entry.pieces.set(line.variantId, (entry.pieces.get(line.variantId) ?? 0) + line.quantity);
+    entry.held.push(line);
     const label = `${line.product} ${variantLabel(line)}`.trim();
     entry.said.set(label, (entry.said.get(label) ?? 0) + line.quantity);
     inside.set(line.orderId, entry);
@@ -1166,7 +1172,16 @@ export async function findDuplicates(): Promise<DuplicateGroup[]> {
       if (!key) continue;
       bySignature.set(key, [...(bySignature.get(key) ?? []), row]);
     }
-    for (const alike of bySignature.values()) same.push(...runs(alike, 7 * DAY));
+    for (const alike of bySignature.values()) {
+      // (The same sizes and colors with another print are other pieces.)
+      const kinds: Row[][] = [];
+      for (const row of alike) {
+        const kind = kinds.find((list) => list.every((one) => samePieces(inside.get(one.id)!.held, inside.get(row.id)!.held)));
+        if (kind) kind.push(row);
+        else kinds.push([row]);
+      }
+      for (const kind of kinds) same.push(...runs(kind, 7 * DAY));
+    }
     for (const run of same) groups.push({ kind: "same", rows: run });
     // The same day, different pieces (a run that is not already listed whole).
     for (const run of runs(list, DAY)) {
@@ -1464,22 +1479,28 @@ export async function sameOrderLately(phoneTyped: string, itemsTyped: string) {
     return null;
   }
   if (!Array.isArray(raw)) return null;
-  // (The same piece with another print is another piece.)
-  const pieces = new Map<string, number>();
+  const typed: PrintPiece[] = [];
   for (const item of raw) {
     const variantId = String(item?.variantId ?? "");
     const quantity = Number(item?.quantity);
     if (!isUuid(variantId) || !Number.isInteger(quantity) || quantity < 1) return null;
-    const key = `${variantId} ${upTo(60, String(item?.print ?? ""))}`;
-    pieces.set(key, (pieces.get(key) ?? 0) + quantity);
+    typed.push({ variantId, print: upTo(60, String(item?.print ?? "")) || null, quantity });
   }
-  if (pieces.size === 0) return null;
+  if (typed.length === 0) return null;
   const customer = await customerWithPhone(db, phone);
   if (!customer) return null;
-  const said = [...pieces].sort(([a], [b]) => (a < b ? -1 : 1)).map(([id, n]) => `${id}:${n}`).join(",");
   const { timezone } = await getPrefs();
-  const [same] = await db
-    .select({ number: orders.number, ref: orders.trackingNumber, createdAt: orders.createdAt, by: users.name })
+  const lately = await db
+    .select({
+      number: orders.number,
+      ref: orders.trackingNumber,
+      createdAt: orders.createdAt,
+      by: users.name,
+      held: sql<PrintPiece[]>`(
+        select coalesce(json_agg(json_build_object('variantId', i.variant_id, 'print', i.print, 'quantity', i.quantity)), '[]'::json)
+        from order_items i where i.order_id = ${orders.id}
+      )`,
+    })
     .from(orders)
     .leftJoin(users, eq(users.id, orders.createdBy))
     .where(
@@ -1488,16 +1509,10 @@ export async function sameOrderLately(phoneTyped: string, itemsTyped: string) {
         ne(orders.status, "cancelled"),
         sql`${orders.exchangeOfId} is null`,
         sql`${orders.createdAt} > now() - interval '3 days'`,
-        sql`(
-          select string_agg(t.v || ':' || t.q, ',' order by t.v collate "C") from (
-            select i.variant_id::text || ' ' || coalesce(i.print, '') as v, sum(i.quantity)::text as q
-            from order_items i where i.order_id = ${orders.id} group by 1
-          ) t
-        ) = ${said}`,
       ),
     )
-    .orderBy(sql`${orders.createdAt} desc`)
-    .limit(1);
+    .orderBy(sql`${orders.createdAt} desc`);
+  const same = lately.find((one) => samePieces(one.held, typed));
   if (!same) return null;
   return {
     name: orderName(same.ref, same.number),
@@ -1883,6 +1898,10 @@ export async function setOrderProgress(
       // (Never both: the one that was ticked here wins over the other.)
       const packedNow = packedTouched ? packedSaid : wasPacked && !(holdTouched && holdSaid);
       const heldNow = holdTouched ? holdSaid : wasHeld && !dispatched && !(packedTouched && packedSaid);
+      // As with "Scan to pack": what is to be printed has to be known first.
+      if (packedNow && !wasPacked && (await printToChoose(tx, [orderId])).has(orderId)) {
+        throw new StockError("The print is not chosen yet, so it can't be packed. Ask the customer, then set it on the order with Edit items.");
+      }
       moved = {
         from: order.status,
         to: status,

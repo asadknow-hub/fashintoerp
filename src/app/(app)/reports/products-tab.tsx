@@ -107,6 +107,7 @@ export async function ProductsTab({ range, currency }: { range: ReportRange; cur
         refused: went?.refused ?? 0,
         returned: went?.returned ?? 0,
         exchanged: went?.exchanged ?? 0,
+        archived: product.archived,
         stock: product.units,
         stockCost: Number(product.cost),
         cover,
@@ -125,7 +126,8 @@ export async function ProductsTab({ range, currency }: { range: ReportRange; cur
     refused: sum((row) => row.refused),
     returned: sum((row) => row.returned),
     exchanged: sum((row) => row.exchanged),
-    stock: sum((row) => row.stock),
+    // (As the tile above: an archived product is not on sale any more.)
+    stock: sum((row) => (row.archived ? 0 : row.stock)),
   };
   const lasts = (row: (typeof rows)[number]) =>
     row.stock === 0
@@ -205,7 +207,7 @@ export async function ProductsTab({ range, currency }: { range: ReportRange; cur
               key: row.id,
               href: `/inventory/${row.id}`,
               cells: [
-                { text: row.name, sort: row.name },
+                { text: row.archived ? `${row.name} (archived)` : row.name, sort: row.name },
                 { text: String(row.orders), sort: row.orders },
                 { text: String(row.units), sort: row.units },
                 { text: show(row.revenue), sort: row.revenue },
@@ -256,7 +258,7 @@ export async function ProductsTab({ range, currency }: { range: ReportRange; cur
         </div>
       </Block>
 
-      <div className="grid items-start gap-3 lg:grid-cols-3">
+      <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.2fr)]">
         <Block title="Sizes that sell" subtitle={range.label} icon={<Ruler />}>
           {bySize.length === 0 ? (
             <p className="text-sm text-stone-500">Nothing was sold in this time.</p>

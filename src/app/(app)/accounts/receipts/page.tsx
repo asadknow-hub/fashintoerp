@@ -20,6 +20,7 @@ import { requireOwner } from "@/lib/auth";
 import { formatDate, formatDateTime, formatMoney, isUuid, orderName } from "@/lib/format";
 import { mediaMode } from "@/lib/media";
 import { courierCharges, courierCollected } from "@/lib/order-amount";
+import { NO_PRINT } from "@/lib/prints-look";
 import {
   eventAt,
   expected,
@@ -74,7 +75,7 @@ const boardOrder = {
     where x.exchange_of_id = ${orders.id} and x.status <> 'cancelled' limit 1
   )`,
   contents: sql<string>`coalesce((
-    select string_agg(i.quantity || ' ' || concat_ws(' ', v.size, v.color, '(' || i.print || ' print)'), ', ' order by i.id)
+    select string_agg(i.quantity || ' ' || concat_ws(' ', v.size, v.color, case when i.print = ${NO_PRINT} then '(no print)' else '(' || i.print || ' print)' end), ', ' order by i.id)
     from order_items i join variants v on v.id = i.variant_id
     where i.order_id = ${orders.id}
   ), '')`,

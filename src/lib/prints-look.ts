@@ -1,4 +1,9 @@
-import { colorDot } from "./colors";
+import { colorDot, knownColor } from "./colors";
+
+// What an order line says instead of a print when the piece goes out plain
+// although its product is printed to order (it was sold before that, say).
+// Chosen with Edit items; no print can have this name.
+export const NO_PRINT = "Plain";
 
 // How a print looks on a piece: light ink on a dark color, dark ink on a
 // light one. (Shared by the browser and the server: the online store is told
@@ -17,9 +22,17 @@ const CLOTH: Record<string, string> = {
   "navy blue": "#1d2844",
   blue: "#5a7ab2",
   green: "#3f5a47",
+  "forest green": "#3f5a47",
+  "bottle green": "#3f5a47",
   maroon: "#6a1a2d",
 };
-export const clothOf = (color: string) => CLOTH[color.trim().toLowerCase()] ?? colorDot(color);
+// `other`: what else the same color is called, for when the first name says
+// nothing (the store may call a color otherwise than the ERP).
+export function clothOf(color: string, other = "") {
+  const names = [color, other];
+  const cloth = (name: string) => CLOTH[name.trim().toLowerCase()];
+  return names.map(cloth).find(Boolean) ?? names.map(knownColor).find(Boolean) ?? colorDot(color);
+}
 
 export function inkOn(cloth: string) {
   const at = (from: number) => {

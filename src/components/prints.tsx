@@ -1,7 +1,6 @@
 "use client";
 
-import { colorDot } from "@/lib/colors";
-import { inkOn } from "@/lib/prints-look";
+import { clothOf, inkOn, NO_PRINT } from "@/lib/prints-look";
 
 // A print as it is offered: its name and its (see-through) picture.
 export type PrintChoice = { name: string; url: string };
@@ -16,7 +15,7 @@ export function PrintMark({
   color: string | null | undefined;
   className?: string;
 }) {
-  const cloth = colorDot(color ?? "black");
+  const cloth = clothOf(color ?? "black");
   const shape = `url(${JSON.stringify(url)}) center / contain no-repeat`;
   return (
     <span
@@ -33,18 +32,21 @@ export function PrintMark({
 // has to be asked.
 export function PrintPicker({
   prints,
+  plain = false,
   value,
   color,
   onChange,
 }: {
   prints: PrintChoice[];
+  // "No print" can be chosen too: on an order that holds a piece without one.
+  plain?: boolean;
   value: string | null;
   color: string | null | undefined;
   onChange: (print: string) => void;
 }) {
   // One that is no longer offered stays shown on a line that has it.
-  const shown =
-    value && !prints.some((print) => print.name === value) ? [...prints, { name: value, url: "" }] : prints;
+  const all = plain ? [...prints, { name: NO_PRINT, url: "" }] : prints;
+  const shown = value && !all.some((print) => print.name === value) ? [...all, { name: value, url: "" }] : all;
   return (
     <div role="radiogroup" aria-label="Print" data-prints className="flex flex-wrap items-center gap-1.5">
       <span className={"mr-1 text-xs font-bold " + (value ? "text-stone-600" : "text-rose-700")}>
@@ -56,8 +58,8 @@ export function PrintPicker({
           type="button"
           role="radio"
           aria-checked={print.name === value}
-          aria-label={print.name}
-          title={print.name}
+          aria-label={print.name === NO_PRINT ? "No print" : print.name}
+          title={print.name === NO_PRINT ? "Sold plain: nothing is printed on it" : print.name}
           onClick={() => onChange(print.name)}
           className={
             "flex cursor-pointer flex-col items-center gap-0.5 rounded-lg border bg-white p-1 text-[10px] leading-none font-bold " +
@@ -69,7 +71,7 @@ export function PrintPicker({
           }
         >
           {print.url ? <PrintMark url={print.url} color={color} className="h-10 w-9 max-md:h-9 max-md:w-8" /> : null}
-          {print.name}
+          {print.name === NO_PRINT ? <span className="flex h-10 items-center px-1 max-md:h-9">No print</span> : print.name}
         </button>
       ))}
     </div>

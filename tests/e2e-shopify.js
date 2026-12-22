@@ -61,6 +61,7 @@ const store = {
   files: [],
   fields: new Map(),
   templates: new Map(),
+  renamed: {},
 };
 const cost = { requestedQueryCost: 10, actualQueryCost: 10, throttleStatus: { maximumAvailable: 2000, currentlyAvailable: 1990, restoreRate: 100 } };
 const ALL_SCOPES = [
@@ -250,8 +251,16 @@ function answer(op, vars, query) {
     case "ErpPrints":
       for (const one of vars.metafields) store.fields.set(one.ownerId, one);
       return { metafieldsSet: { userErrors: [] } };
-    case "ErpTemplate":
-      return { product: { templateSuffix: store.templates.get(vars.id) ?? null } };
+    case "ErpTemplate": {
+      const made = store.products.get(vars.id);
+      return {
+        product: {
+          templateSuffix: store.templates.get(vars.id) ?? null,
+          // (The store may call a color otherwise than the ERP.)
+          variants: { nodes: made.variants.map((v) => ({ id: v.id, selectedOptions: v.options.map((o) => ({ name: o.optionName, value: store.renamed[o.name] ?? o.name })) })) },
+        },
+      };
+    }
     case "ErpProductTemplate":
       store.templates.set(vars.product.id, vars.product.templateSuffix);
       return { productUpdate: { userErrors: [] } };
@@ -1292,14 +1301,28 @@ const writes = () => store.calls.filter((c) => ["ErpSetStock", "ErpFulfil", "Erp
     await openPrinted("same");
     sql("update prints set active = false where name = 'DNE'");
     sql("update prints set position = 0 where name = 'KHR'");
+    // Meanwhile in Shopify: a color was renamed, a picture deleted from the
+    // files, and the product given a page of its own.
+    store.renamed.Gray = "Stone";
+    store.files = store.files.filter((file) => !file.source.endsWith("/snd.png"));
+    store.templates.set(printGid, "hoodie");
+    // Another product whose customers choose, never sent: not this press's business.
+    sql(`update products set printed = true where id = '${second}'`);
     await openPrinted("old");
     const behind = (await shopLine.innerText()).replace(/\s+/g, " ");
     const callsBefore = store.calls.filter((c) => c.op === "ErpPrints").length;
     await main.locator("[data-prints-send]").click();
     await main.locator('[data-prints-shop="same"]').waitFor({ timeout: 30_000 });
-    check("shopify prints: after a change of the list the page says the shop is behind; Send to the shop puts it right, without making the pictures again",
+    check("shopify prints: after a change of the list the page says the shop is behind; Send to the shop puts it right, and gives again only the picture that was deleted there",
       behind.includes("does not have the last changes") && callsBefore === 1 && given().prints.length === 9 && given().prints[0].name === "KHR" && !given().prints.some((one) => one.name === "DNE") && store.files.length === 10,
       behind + " / " + JSON.stringify(given().prints));
+    const told = sql(`select summary from audit_log where action = 'product.prints_sent' and product_id = '${printed}' order by at desc limit 1`);
+    check("shopify prints: each color looks as it should by the name the store has for it; the page the product used before is said",
+      JSON.stringify(given().colors.Stone) === '["#a8abb1","#161616"]' && store.templates.get(printGid) === "print" && told.includes("hoodie"), JSON.stringify(given().colors) + told);
+    check("shopify prints: a product whose prints were never sent is left alone",
+      sql(`select p.shopify_prints is null and p.shopify_prints_note is null and exists (select 1 from shopify_variant_links l join variants v on v.id = l.variant_id where v.product_id = p.id and l.state = 'approved') from products p where p.id = '${second}'`) === "t" && [...store.fields.keys()].join() === printGid, [...store.fields.keys()].join());
+    sql(`update products set printed = false where id = '${second}'`);
+    store.renamed = {};
 
     // Orders with a print come in with it; without one it has to be asked.
     const theirs = (sku) => store.variants.find((v) => v.sku === sku);
@@ -1312,8 +1335,8 @@ const writes = () => store.calls.filter((c) => ["ErpSetStock", "ErpFulfil", "Erp
     const idP = ercOrder(oP.id, "o.id");
     const linesP = sql(`select string_agg(v.sku || ':' || i.quantity || ':' || coalesce(i.print, 'none'), ' ' order by v.sku, i.print) from order_items i join variants v on v.id = i.variant_id where i.order_id = '${idP}'`);
     const noticeP = sql(`select coalesce(notice, '') from shopify_order_links where shopify_order_id = '${oP.id}'`);
-    check("shopify prints: an order brings the print of each piece along; one without a print is taken, and a notice says to ask the customer",
-      linesP === "SHPNP-BLA-S:1:QMR SHPNP-BLA-S:1:SND SHPNP-GRA-M:1:none SHPT-RED-S:1:none" && noticeP.includes("The print is not known") && shelf() === "SHPNP-BLA-M:10 SHPNP-BLA-S:8 SHPNP-GRA-M:9 SHPNP-GRA-S:10",
+    check("shopify prints: an order brings the print of each piece along; one without a print is taken, and a notice says to ask the customer. A print picked for a product that has none (any more) is kept too",
+      linesP === "SHPNP-BLA-S:1:QMR SHPNP-BLA-S:1:SND SHPNP-GRA-M:1:none SHPT-RED-S:1:SND" && noticeP.includes("The print is not known") && shelf() === "SHPNP-BLA-M:10 SHPNP-BLA-S:8 SHPNP-GRA-M:9 SHPNP-GRA-S:10",
       [linesP, noticeP, shelf()].join(" / "));
 
     // The page an order comes from never decides the price or the pieces: a
@@ -1323,7 +1346,8 @@ const writes = () => store.calls.filter((c) => ["ErpSetStock", "ErpFulfil", "Erp
     await until(`select state from shopify_order_links where shopify_order_id = '${oQ.id}'`, "imported");
     check("shopify prints: a print the ERP does not have is not kept, and the order says it is still to choose",
       sql(`select coalesce(i.print, 'none') from order_items i join shopify_order_links l on l.order_id = i.order_id where l.shopify_order_id = '${oQ.id}'`) === "none" &&
-        sql(`select coalesce(notice, '') from shopify_order_links where shopify_order_id = '${oQ.id}'`).includes("The print is not known"));
+        sql(`select coalesce(notice, '') from shopify_order_links where shopify_order_id = '${oQ.id}'`).includes("The print is not known") &&
+        sql(`select string_agg(n.body, ' ') from order_notes n join shopify_order_links l on l.order_id = n.order_id where l.shopify_order_id = '${oQ.id}'`).includes("NOPE"));
 
     // No longer printed to order: taken away from the store too, once pressed.
     sql(`update products set printed = false where id = '${printed}'`);

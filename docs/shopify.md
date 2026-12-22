@@ -208,19 +208,27 @@ publishing another theme): Online Store → Edit theme → Products → Create
 template, named **print**, based on *Default product*. Hide *Product
 information*, add a section *Custom Liquid*, paste the code, move it to the
 top, save. While the template is not there, such a product shows on the usual
-product page, where nobody can choose a print.
+product page, where nobody can choose a print. Read the product's description
+too: it shows on the page, and must not say that there are no prints.
 
 - The print comes with the item of the order, as its property **Print**. One
   the ERP does not know, or none (bought through a quick-add button, say), does
   not hold the order: it comes in, a notice is left, and the order says that
-  its print is still to be chosen.
+  its print is still to be chosen. What the customer had picked is in the
+  order's note.
+- **No print** can be chosen with *Edit items* on an order that holds a piece
+  without one (sold plain, before customers could choose).
 - Prices, photos, sizes and what is sold out come from the product in the
   store, so the code is not changed when they change. The photo of each color
   should be 4:5 (1600 × 2000), with the piece where it is on the first ones:
   the print is laid over it.
 - What the store is given: the field `fashinto.prints` on the product (the
-  prints with their pictures, and how each color looks), the pictures in its
-  files, and the product's template. Never a price or a stock number.
+  prints with their pictures, and how each of the store's colors looks), the
+  pictures in its files, and the product's template. Never a price or a stock
+  number. If the product had another template, the answer and the activity log
+  say which. A picture that was deleted from the store's files is given again.
+- Other products are brought up to date along with this one, but only those
+  whose prints were sent before.
 
 ## Who owns what
 

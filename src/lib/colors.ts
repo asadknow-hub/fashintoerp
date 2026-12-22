@@ -40,7 +40,8 @@ const KNOWN: [string, string][] = [
   ["gray", "#8c9099"],
 ];
 
-export function colorDot(name: string | null) {
+export function knownColor(name: string | null) {
   const wanted = (name ?? "").toLowerCase();
-  return KNOWN.find(([word]) => wanted.includes(word))?.[1] ?? "#d6d4e6";
+  return KNOWN.find(([word]) => wanted.includes(word))?.[1] ?? null;
 }
+export const colorDot = (name: string | null) => knownColor(name) ?? "#d6d4e6";

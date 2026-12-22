@@ -43,6 +43,7 @@ import { getDesk, requireUser } from "@/lib/auth";
 import { colorDot } from "@/lib/colors";
 import { formatDateTime, formatMoney, isUuid, orderName, pieceWords, starWords } from "@/lib/format";
 import { offeredPrints } from "@/lib/prints";
+import { NO_PRINT } from "@/lib/prints-look";
 import { missingCash, paidToOffice, shortDecided, shortWhy } from "@/lib/rider-short";
 import { manages } from "@/lib/roles";
 import { getPrefs } from "@/lib/settings";
@@ -278,7 +279,6 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
   const name = orderName(order.trackingNumber, order.number);
   const money = (value: string | number | null) => formatMoney(value, currency);
   const when = (date: Date | null) => (date ? formatDateTime(date, timezone) : null);
-  const what = pieceWords;
 
   /* ---------- Money ---------- */
 
@@ -286,6 +286,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
   // Pieces to be printed for which nobody knows the print yet. (Once the
   // parcel is out, or the order is closed, there is nothing left to ask.)
   const printsSettled = order.dispatchedAt !== null || !["new", "confirmed", "packed"].includes(order.status);
+  const what = (item: Parameters<typeof pieceWords>[0]) => pieceWords({ ...item, printed: item.printed && !printsSettled });
   const noPrint = printsSettled
     ? 0
     : items.reduce((sum, item) => sum + (item.printed && !item.print ? item.quantity : 0), 0);
@@ -901,7 +902,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
                                 {item.printUrl && (
                                   <PrintMark url={item.printUrl} color={item.color} className="h-9 w-8" />
                                 )}
-                                Print: {item.print}
+                                {item.print === NO_PRINT ? "No print" : `Print: ${item.print}`}
                               </span>
                             ) : (
                               item.printed &&
@@ -962,7 +963,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
               canFix={user.role !== "staff"}
               title={`Old items from Order ${orderName(replaces.ref, replaces.number)}`}
               subtitle="The pieces the customer hands back to the driver. Mark each one once it reaches you."
-              items={asBack(oldItems)}
+              items={asBack(oldItems.map((item) => ({ ...item, printed: false })))}
             />
           )}
           {earlierItems.length > 0 && (
@@ -972,7 +973,7 @@ export default async function OrderPage({ params }: PageProps<"/orders/[id]">) {
               subtitle="Pieces the customer had kept from the orders before, sent back now. Mark each one once it reaches you."
               items={earlierItems.map((item) => ({
                 id: item.id,
-                label: `${item.name} · ${what(item)} (Order ${orderName(item.ref, item.number)})`,
+                label: `${item.name} · ${what({ ...item, printed: false })} (Order ${orderName(item.ref, item.number)})`,
                 sku: item.sku,
                 quantity: item.quantity,
                 state: (item.backState as BackItem["state"]) ?? null,

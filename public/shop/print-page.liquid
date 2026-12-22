@@ -16,6 +16,8 @@ html{overscroll-behavior-y:none}
 .fi-wrap h1,.fi-wrap p,.fi-wrap fieldset,.fi-wrap legend{margin:0;padding:0;border:0;min-inline-size:0}
 .fi-wrap .fi-sr{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;appearance:none;-webkit-appearance:none;border:0}
 .fi-wrap :focus-visible{outline:3px solid #2f6fed;outline-offset:3px}
+/* (Some themes hide every box that is empty.) */
+.fi-wrap .fi-stop,.fi-wrap .fi-said,.fi-wrap .fi-live{display:block}
 
 /* The piece. The outer box scrolls down through the colors; the box of
    prints in it scrolls sideways. Both are the browser's own scrolling, so a
@@ -76,7 +78,9 @@ html{overscroll-behavior-y:none}
 .fi-wrap .fi-said:not(:empty){background:var(--fi-card);border-radius:12px;padding:12px 14px}
 .fi-text{font-size:15px;color:var(--fi-soft);padding-bottom:24px}
 
-@media(max-width:599px){html{scroll-padding-bottom:96px}}
+@media(max-width:599px){html{scroll-padding-bottom:96px}
+  /* The shop's round WhatsApp button sits in this corner. */
+  body:has(.fx-wa) .fi-wrap .fi-bar{padding-right:64px}}
 @media(min-width:600px){
   .fi-wrap{--fi-stage:max(280px,min(700px,calc(100vh - 48px)))}
   @supports(height:100svh){.fi-wrap{--fi-stage:max(280px,min(700px,calc(100svh - 48px)))}}
@@ -100,15 +104,15 @@ html{overscroll-behavior-y:none}
     "options": {{ product.options | json }},
     "start": {{ product.selected_or_first_available_variant.id | json }},
     "store": {{ product.metafields.fashinto.prints.value | json }},
+    "main": {% if product.featured_image %}{{ product.featured_image | image_url: width: 1200 | json }}{% else %}""{% endif %},
     "variants": [
       {%- for variant in product.variants -%}
-        {%- assign photo = variant.image | default: product.featured_image -%}
         {
           "id": {{ variant.id }},
           "options": {{ variant.options | json }},
           "ok": {{ variant.available | json }},
-          "price": {{ variant.price | money_without_trailing_zeros | json }},
-          "photo": {% if photo %}{{ photo | image_url: width: 1200 | json }}{% else %}""{% endif %}
+          "price": {{ variant.price | money_without_trailing_zeros | strip_html | json }},
+          "photo": {% if variant.image %}{{ variant.image | image_url: width: 1200 | json }}{% else %}""{% endif %}
         }{%- unless forloop.last -%},{%- endunless -%}
       {%- endfor -%}
     ]
@@ -162,8 +166,11 @@ html{overscroll-behavior-y:none}
     wrap.fiOn = true;
     const $ = (name) => wrap.querySelector('.fi-' + name);
     const data = JSON.parse($('data').textContent);
-    const sort = (word) => data.options.findIndex((name) => name.toLowerCase().includes(word));
-    const C = sort('olo'), Z = sort('ize');
+    // Which choice of the product is the color and which the size, also when
+    // the shop is read in Arabic. Of two, the one that is not known is the other.
+    const sort = (word) => data.options.findIndex((name) => word.test(name));
+    let C = sort(/colou?r|لون/i), Z = sort(/size|مقاس|قياس/i);
+    if (data.options.length === 2) { if (C < 0 && Z >= 0) C = 1 - Z; else if (Z < 0 && C >= 0) Z = 1 - C }
     const of = (variant, option) => (option < 0 ? '' : variant.options[option]);
     const all = (option) => [...new Set(data.variants.map((variant) => of(variant, option)))];
     const store = data.store || {}, prints = store.prints || [], cloth = store.colors || {};
@@ -171,8 +178,11 @@ html{overscroll-behavior-y:none}
       name,
       hex: (cloth[name] || [])[0] || '#8c9099',
       ink: (cloth[name] || [])[1] || '#f4f2ec',
-      photo: (data.variants.find((variant) => of(variant, C) === name && variant.photo) || { photo: '' }).photo,
+      photo: (data.variants.find((variant) => of(variant, C) === name && variant.photo) || { photo: data.main }).photo,
     }));
+    // A choice that this page can't offer: then nothing is sold here, rather
+    // than a piece nobody asked for.
+    const lost = data.options.some((_, at) => at !== C && at !== Z && all(at).length > 1);
     const sizes = all(Z);
     const stage = $('stage'), box = $('colors'), row = $('prints'), photo = $('photo'), hint = $('hint'), said = $('said'), form = $('form');
     const calm = matchMedia('(prefers-reduced-motion:reduce)'), touch = matchMedia('(pointer:coarse)'), two = matchMedia('(min-width:600px)');
@@ -255,9 +265,9 @@ html{overscroll-behavior-y:none}
       $('prev').setAttribute('aria-disabled', print === 0); $('next').setAttribute('aria-disabled', print >= prints.length - 1);
       const now = size < 0 ? data.variants.find((one) => (C < 0 || of(one, C) === c.name)) : variant(color, size);
       if (now) $('price').textContent = now.price;
-      const gone = size < 0 ? !boxes.some((_, s) => (variant(color, s) || {}).ok) : !now || !now.ok;
+      const gone = lost || (size < 0 ? !boxes.some((_, s) => (variant(color, s) || {}).ok) : !now || !now.ok);
       $('add').setAttribute('aria-disabled', gone);
-      $('add').textContent = gone ? 'Sold out' : 'Add to cart';
+      $('add').textContent = lost ? 'Message us to order' : gone ? 'Sold out' : 'Add to cart';
       const strip = $('strip'), tile = strip.children[print];
       if (tile) strip.scrollTo({ left: tile.offsetLeft - (strip.clientWidth - tile.offsetWidth) / 2, behavior: calm.matches ? 'auto' : 'smooth' });
       try { sessionStorage.setItem(KEY, JSON.stringify({ color: c.name, print: p && p.name, size: sizes[size] })) } catch {}
@@ -384,8 +394,9 @@ html{overscroll-behavior-y:none}
     let adding = false;
     form.addEventListener('submit', async (e) => {
       const c = colors[color], p = prints[print], one = size < 0 ? null : variant(color, size);
-      if (adding || !one || !one.ok) e.preventDefault();
+      if (adding || lost || !one || !one.ok) e.preventDefault();
       if (adding) return;
+      if (lost) return say('This one can\'t be ordered on this page yet. Send us a message and we will take your order.');
       if (size < 0) { $('sizes').scrollIntoView({ block: 'center', behavior: calm.matches ? 'auto' : 'smooth' }); said.textContent = 'Choose a size first.'; return }
       const what = [c.name, sizes[size]].filter(Boolean).join(', ');
       if (!one || !one.ok) return say(`${what} is sold out. Choose another size or color.`);
@@ -399,10 +410,12 @@ html{overscroll-behavior-y:none}
       $('add').textContent = 'Adding…';
       try {
         const answer = await shop.updateCart({ lines: [{ merchandiseId: String(one.id), quantity: 1, attributes: p ? [{ key: 'Print', value: p.name }] : [] }] });
-        const no = ((answer && answer.userErrors) || []).map((error) => error.message).join(' ');
+        const words = (list) => (list || []).map((one) => one.message).filter(Boolean).join(' ');
+        const no = words(answer && answer.userErrors), but = words(answer && answer.warnings);
         if (no) say(no);
         else {
-          say(`Added: ${what}${p ? `, print ${p.name}` : ''}.`);
+          // (A warning: fewer pieces than asked for went in, or none.)
+          say(but || `Added: ${what}${p ? `, print ${p.name}` : ''}.`);
           Promise.resolve(shop.openCart && shop.openCart()).catch(() => { location.href = '/cart' });
         }
       } catch { HTMLFormElement.prototype.submit.call(form) }
@@ -412,6 +425,24 @@ html{overscroll-behavior-y:none}
 
     measure();
     lock();
+
+    // The shop's own words on delivery, payment and exchange: its product
+    // page puts them there with a script that does not know this page. (Left
+    // out: what only works with that script.)
+    const info = () => {
+      const own = document.querySelector('.fx-pdp[hidden]'), line = document.querySelector('.fx-mq[hidden]');
+      if (document.querySelector('.product-details')) return;
+      if (own) {
+        own.querySelectorAll('.fx-eb,.fx-fd,.fx-shr,.fx-inf').forEach((el) => el.remove());
+        $('text').before(own);
+        const about = own.querySelector('.fx-ad');
+        if (about) about.append($('text'));
+        own.hidden = false;
+      }
+      const whole = wrap.closest('.shopify-section');
+      if (line && whole) { whole.after(line); line.hidden = false }
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', info, { once: true }); else info();
   };
   const every = () => document.querySelectorAll('[data-fi]').forEach(start);
   every();
