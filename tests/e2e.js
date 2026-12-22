@@ -2132,9 +2132,11 @@ const waMessage = (id, text) => ({
     // taken off the list again
     await row.locator('button:has-text("Update")').click();
     await spendBox.waitFor();
-    onceAsk(page, (d) => d.accept());
+    // (Two questions: to delete it, and whether the money was spent on ads all
+    // the same. It was not.)
     await spendBox.locator('button:has-text("Delete")').click();
-    await answerAsk(page);
+    await page.locator("[data-ask-yes]").click();
+    await page.locator('[role=alertdialog][aria-label="Where does the money go?"] [data-ask-no]').click();
     await spendBox.waitFor({ state: "detached" });
     await main.locator("text=No marketing spend yet").waitFor();
     check("marketing: a product can be taken off the list, with its history", sqlNow("select (select count(*) from marketing_spend) + (select count(*) from marketing_spend_log)") === "0");
