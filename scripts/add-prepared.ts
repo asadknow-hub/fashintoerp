@@ -55,14 +55,24 @@ const LOCAL = "/api/media/local/";
 // folder on this computer (development and tests).
 async function store(folder: string, file: string) {
   const bytes = await readFile(path.join(HERE, folder, file));
-  if (process.env.BLOB_READ_WRITE_TOKEN) {
-    const { url } = await put(`products/${folder}-${file}`, bytes, {
-      access: "public",
-      addRandomSuffix: true,
-      contentType: "image/jpeg",
-      abortSignal: AbortSignal.timeout(30_000),
-    });
-    return url;
+  const token = process.env.BLOB_READ_WRITE_TOKEN;
+  if (token) {
+    // (Not AbortSignal.timeout: the file store's own code takes that for a
+    // fault on the way, and tries again.)
+    const stop = new AbortController();
+    const late = setTimeout(() => stop.abort(), 30_000);
+    try {
+      const { url } = await put(`products/${folder}-${file}`, bytes, {
+        access: "public",
+        addRandomSuffix: true,
+        contentType: "image/jpeg",
+        token,
+        abortSignal: stop.signal,
+      });
+      return url;
+    } finally {
+      clearTimeout(late);
+    }
   }
   if (!process.env.MEDIA_LOCAL_DIR) throw new Error("File storage is not connected.");
   const name = `${randomUUID()}.jpg`;
@@ -73,7 +83,7 @@ async function store(folder: string, file: string) {
 
 async function forget(url: string) {
   if (url.startsWith(LOCAL)) await unlink(path.join(process.env.MEDIA_LOCAL_DIR!, url.slice(LOCAL.length)));
-  else await del(url);
+  else await del(url, { token: process.env.BLOB_READ_WRITE_TOKEN, abortSignal: AbortSignal.timeout(5_000) });
 }
 
 async function main() {
@@ -168,13 +178,18 @@ async function main() {
       } catch (err) {
         const why = err instanceof Error ? err.message : String(err);
         console.error(`Could not add ${one.name}:`, err);
+        // (The connection can be lost after it was saved and before the
+        // answer came. Its photos stay then, and also when nobody can say.)
+        const saved = await client`select 1 from products where id = ${one.id}`.catch(() => null);
+        if (!saved || saved.length > 0) kept.length = 0;
+        if (saved && saved.length > 0) continue;
         await client`insert into error_log ${client({
           path: "update",
           message: `${one.name} could not be added with its photos: ${why}`.slice(0, 500),
         })}`.catch(() => {});
       }
       // (Photos of a product that was not made after all.)
-      for (const url of kept) await forget(url).catch(() => {});
+      await Promise.all(kept.map((url) => forget(url).catch(() => {})));
     }
   } finally {
     await client.end({ timeout: 5 });
