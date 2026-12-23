@@ -455,4 +455,4 @@ html{overscroll-behavior-y:none}
   document.addEventListener('shopify:section:load', every);
 })();
 </script>
-{{ product | structured_data }}
+<script type="application/ld+json">{{ product | structured_data }}</script>

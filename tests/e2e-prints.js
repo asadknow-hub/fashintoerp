@@ -90,7 +90,7 @@ const ALL = "GZM SND QMR SNW VLT FSWF KHR HZE XYM DNE";
   await steps.locator("[data-copy-page]:enabled").click();
   await steps.locator("[data-copy-page]", { hasText: "Copied" }).waitFor();
   const copied = await boss.evaluate(() => navigator.clipboard.readText());
-  check("prints: the page's code is copied whole, and fits in Shopify's box (50 KB)", copied.includes("product.metafields.fashinto.prints") && copied.includes("properties") && copied.trim().endsWith("{{ product | structured_data }}") && copied.length < 50_000 && (await flat(steps)).includes("Name it print"), String(copied.length));
+  check("prints: the page's code is copied whole, and fits in Shopify's box (50 KB)", copied.includes("product.metafields.fashinto.prints") && copied.includes("properties") && copied.trim().endsWith('<script type="application/ld+json">{{ product | structured_data }}</script>') && copied.length < 50_000 && (await flat(steps)).includes("Name it print"), String(copied.length));
   await boss.keyboard.press("Escape");
 
   /* ---------- The list of prints ---------- */
