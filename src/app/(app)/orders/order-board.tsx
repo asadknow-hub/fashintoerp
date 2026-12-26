@@ -657,6 +657,16 @@ export function OrderBoard({
                     <span className="block truncate text-xs text-stone-600">
                       {card.customer} • {card.cod === "Paid" ? "Paid" : `COD: ${card.cod}`}
                     </span>
+                    {/* Cancelled by the store: not to be sent out by mistake. */}
+                    {card.shopifyCancelled && (
+                      <span
+                        data-shopify-cancelled
+                        title="The store cancelled it. Cancel it here too, or leave it if it should still go out."
+                        className="mt-0.5 mr-1 inline-block rounded bg-rose-100 px-1.5 py-0.5 text-[11px] font-semibold text-rose-800"
+                      >
+                        Cancelled in Shopify
+                      </span>
+                    )}
                     {/* When the customer wants it, until it is delivered. */}
                     {card.deliveryTime && card.stage !== "delivered" && (
                       <span

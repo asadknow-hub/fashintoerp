@@ -73,6 +73,8 @@ export type OrderCard = {
   // The order's state as saved, sent back with a change so that a pop-up
   // opened before someone else moved the order can't undo their change.
   status: string;
+  // The Shopify store cancelled it, and it is still open here.
+  shopifyCancelled?: boolean;
   // The order that replaced this one in an exchange, if any.
   exchangedWith: string | null;
   // "Dubai · Dubai Marina" and "2 M Black, 1 M White".

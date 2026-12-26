@@ -145,6 +145,8 @@ export default async function OrdersPage({
   const q = typeof params.q === "string" ? params.q.trim().slice(0, 80) : "";
   // The Logistics Manager has the board, and only the board.
   const logistics = user.role === "logistics";
+  // From My Actions: only the orders the store cancelled that are still open here.
+  const shopifyCancelled = params.shopify === "cancelled";
   // On the board: only the orders with one delivery company or rider.
   const withTyped = typeof params.with === "string" ? params.with : "";
   const carrier =
@@ -164,6 +166,7 @@ export default async function OrdersPage({
           ...(q && { q }),
           ...(carrier && { with: carrier }),
           ...(boardCities.length > 0 && { city: boardCities.join("|") }),
+          ...(shopifyCancelled && { shopify: "cancelled" }),
         }),
     );
   }
@@ -233,8 +236,7 @@ export default async function OrdersPage({
   // each filter can say how many orders it would show.
   const rest = and(
     inTime,
-    // From My Actions: only the orders the store cancelled that are still open here.
-    params.shopify === "cancelled" ? cancelledInShopify : undefined,
+    shopifyCancelled ? cancelledInShopify : undefined,
     only
       ? exists(
           db
@@ -695,6 +697,7 @@ export default async function OrdersPage({
     phone: row.phone,
     stage: stageOf(row.status),
     status: row.status,
+    shopifyCancelled: row.shopifyCancelled,
     exchangedWith: row.exchangedWith,
     place: [row.city, row.area].filter(Boolean).join(" · "),
     contents: said(row.id),
@@ -784,6 +787,7 @@ export default async function OrdersPage({
     const query = new URLSearchParams();
     if (next.status) query.set("status", next.status);
     if (only) query.set("product", productId!);
+    if (shopifyCancelled) query.set("shopify", "cancelled");
     if (next.q) query.set("q", next.q);
     if (change.when !== undefined) {
       if (change.when) query.set("when", change.when);
@@ -859,7 +863,7 @@ export default async function OrdersPage({
 
   // This list's own address, remembered for the way back from an order.
   const here = new URLSearchParams();
-  for (const key of ["view", "status", "product", "q", "with", "when", "from", "to", "sort", "dir", "page"]) {
+  for (const key of ["view", "status", "product", "shopify", "q", "with", "when", "from", "to", "sort", "dir", "page"]) {
     const value = params[key];
     if (typeof value === "string" && value) here.set(key, value);
   }
@@ -886,6 +890,23 @@ export default async function OrdersPage({
             Back to the product
           </Link>
           <Link href="/orders" className="ml-auto font-semibold text-brand hover:underline">
+            Show all orders
+          </Link>
+        </p>
+      )}
+
+      {shopifyCancelled && (
+        <p
+          data-shopify-cancelled-filter
+          className="card mb-3 flex flex-wrap items-center gap-2 border-brand-100 bg-brand-50 px-3 py-2 text-sm"
+        >
+          <span>
+            Showing only orders <b>cancelled in Shopify</b> that are still open here.
+          </span>
+          <Link
+            href={board ? "/orders?view=board" : "/orders"}
+            className="ml-auto font-semibold text-brand hover:underline"
+          >
             Show all orders
           </Link>
         </p>

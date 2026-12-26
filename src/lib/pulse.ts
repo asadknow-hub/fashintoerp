@@ -79,6 +79,7 @@ export const boardPulse = () =>
             || (o.packed_at is not null)::text || (o.pack_hold_at is not null)::text
             || coalesce(o.own_awb_at::text, '') || coalesce(o.gift_note, '') || coalesce(o.gift_size, '')
             || (o.starred_at is not null)::text
+            || (exists (select 1 from shopify_order_links l where l.order_id = o.id and l.cancelled_at is not null))::text
             || coalesce(o.city, '') || coalesce(o.area, '') || coalesce(o.street, '') || coalesce(o.phone2, '')
             || coalesce((select c.name || coalesce(c.phone, '') from customers c where c.id = o.customer_id), '')
             || coalesce((select string_agg(i.variant_id::text || ':' || i.quantity::text || coalesce(i.print, ''), ';' order by i.id) from order_items i where i.order_id = o.id), ''),

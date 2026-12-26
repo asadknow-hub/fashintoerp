@@ -781,6 +781,47 @@ const writes = () => store.calls.filter((c) => ["ErpSetStock", "ErpFulfil", "Erp
   said = await press(page().locator(`[data-notice="#${R}4"]`), "Dealt with");
   check("shopify updates: a notice is marked as dealt with", sql(`select notice is null from shopify_order_links where shopify_order_id = '${o4.id}'`) === "t", said);
 
+  // The order the store cancelled is tagged until it is settled here too.
+  {
+    const tagsOn = async (path, scope) => {
+      await boss.goto(BASE + path);
+      await boss.locator(`main:visible ${scope}`).first().waitFor();
+      return boss.locator("main:visible [data-shopify-cancelled]").count();
+    };
+    const actionLine = async () => {
+      await boss.goto(BASE + "/orders");
+      await boss.locator("[data-my-actions-button]:visible").click();
+      await boss.locator("[data-my-actions-panel]:visible").waitFor();
+      const line = boss.locator("[data-my-actions-panel]:visible a", { hasText: "cancelled in Shopify" });
+      return (await line.count()) ? (await line.getAttribute("href")) + " " + (await line.innerText()).replace(/\s+/g, " ").trim() : "";
+    };
+    const tagged = [
+      await tagsOn(`/orders/${id4}`, "h1"),
+      await tagsOn(`/orders?q=${ref4}`, "[data-order-controls]"),
+      await tagsOn(`/orders?view=board&q=${ref4}`, "[data-order-controls]"),
+      await tagsOn("/orders?shopify=cancelled", "[data-shopify-cancelled-filter]"),
+      await tagsOn("/orders?view=board&shopify=cancelled", "[data-shopify-cancelled-filter]"),
+    ].join(",");
+    const line4 = await actionLine();
+    check("shopify cancelled: the open order is tagged on its page, in the list and on the board, and is in My Actions",
+      tagged === "1,1,1,1,1" && line4.startsWith(`/orders/${id4} 1 order cancelled in Shopify`), `${tagged} / ${line4}`);
+    const others = await tagsOn(`/orders?q=${ercOrder(o11.id, "o.tracking_number")}`, "[data-order-controls]");
+    // Settled here (whichever way), the tag and the line in My Actions are gone.
+    const link4 = sql(`select id from shopify_order_links where shopify_order_id = '${o4.id}'`);
+    const settledTags = [];
+    for (const status of ["delivered", "returned", "cancelled"]) {
+      // (On the link's side an order of that state, so that the made-up order itself stays as it is.)
+      const spare = sql(`insert into orders (customer_id, payment, total, cod_amount, tracking_number, status) select customer_id, 'cod', 99, 99, 'SHPS${R}${status.slice(0, 3)}', '${status}' from orders where id = '${id4}' returning id`).split("\n")[0];
+      sql(`update shopify_order_links set order_id = '${spare}' where id = '${link4}'`);
+      settledTags.push(await tagsOn(`/orders/${spare}`, "h1"), await tagsOn("/orders?shopify=cancelled", "[data-shopify-cancelled-filter]"), (await actionLine()).length);
+      sql(`update shopify_order_links set order_id = '${id4}' where id = '${link4}'`);
+      sql(`delete from orders where id = '${spare}'`);
+    }
+    check("shopify cancelled: no tag on another order, nor once the order is delivered, returned or cancelled here",
+      others === 0 && settledTags.join("") === "000000000", `${others} / ${settledTags.join(",")}`);
+    await open();
+  }
+
   /* ---------- 11. Stock and fulfillments: a dry run first ---------- */
   const mode = (kind) => page().locator(`[data-shopify-mode="${kind}"]`);
   said = await press(mode("inventory"), "Dry run");
